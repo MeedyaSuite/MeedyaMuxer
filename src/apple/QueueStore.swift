@@ -18,7 +18,7 @@ struct SavedFile: Codable, Equatable {
 
 /// One job as it is kept on disk: the answers it was added with (D-350) and the frozen request for the worker.
 struct SavedJob: Codable, Equatable {
-    /// The kind of job: the raw text of `QueueJobKind` ("remux", "iamfCopy", "join", "metadataSave" or "lookupTag").
+    /// The kind of job: the raw text of `QueueJobKind` ("remux", "iamfCopy", "join", "metadataSave", "lookupTag" or "discSave").
     var kind: String
     /// Every file the job reads, in order. The first is the job's own file (a join's first clip).
     var inputs: [SavedFile]
@@ -151,8 +151,10 @@ struct QueueStore {
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         // Version 2 whenever a field only this build knows is present (D-400).
         // A queued look-up job (D-401) is also a reason: build 85 would otherwise read it as a remux.
+        // A queued disc job (D-469) is one too, for the same reason: an older build would otherwise run it as a remux.
         let everyJob = waiting + [running].compactMap { $0 } + review.map(\.job) + putBack.map(\.job)
-        let usesNew = !review.isEmpty || !putBack.isEmpty || everyJob.contains { $0.kind == QueueJobKind.lookupTag.rawValue }
+        let usesNew = !review.isEmpty || !putBack.isEmpty
+            || everyJob.contains { $0.kind == QueueJobKind.lookupTag.rawValue || $0.kind == QueueJobKind.discSave.rawValue }
             || (waiting + [running].compactMap { $0 }).contains { $0.opusLevel != nil || $0.aacEncoder != nil || $0.aacLevel != nil }
         let data = try encoder.encode(SavedQueue(version: usesNew ? 2 : 1, waiting: waiting, running: running,
                                                  review: review.isEmpty ? nil : review, putBack: putBack.isEmpty ? nil : putBack))

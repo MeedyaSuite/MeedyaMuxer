@@ -57,7 +57,7 @@ struct QueueJobsCheck {
               "metadata row")
 
         // Words.
-        check(QueueJobKind.allCases.map(\.bannerWord) == ["Remux", "IAMF copy", "Join", "Metadata", "Look up & tag"], "banner words")
+        check(QueueJobKind.allCases.map(\.bannerWord) == ["Remux", "IAMF copy", "Join", "Metadata", "Look up & tag", "Disc"], "banner words")
         check(QueueJobRules.clashMessage(a).contains("a.mkv"), "the message names the file")
         check(QueueJobRules.waitingWords(1).hasPrefix("1 job is"), "one job")
         check(QueueJobRules.waitingWords(3).hasPrefix("3 jobs are"), "three jobs")
@@ -83,6 +83,11 @@ struct QueueJobsCheck {
         check(QueueJobKind.lookupTag.rowTitle(source: "Film.mkv", clips: 0, output: "Film - library package")
               == "Look up & tag · Film.mkv → Film - library package", "lookup row")
         check(QueueJobKind.lookupTag.runningWords == "Looking up and tagging", "lookup running words")
+        // D-469: the queued disc save (the last case, so the saved words of the others never move).
+        check(QueueJobKind.discSave.rawValue == "discSave" && QueueJobKind.allCases.last == .discSave, "the saved word for the disc kind, last")
+        check(QueueJobKind.discSave.rowTitle(source: "Film.iso", clips: 0, output: "Film (Version 1, angle 1).mkv")
+              == "Disc · Film.iso → Film (Version 1, angle 1).mkv", "disc row")
+        check(QueueJobKind.discSave.runningWords == "Saving from the disc", "disc running words")
         let folder = URL(fileURLWithPath: "/tmp/queue-jobs-check/out", isDirectory: true)
         func refusal(_ name: String, chosen: [URL] = [], has: Set<String> = [], reserved: Set<String> = [],
                      existing: [QueueFiles] = []) -> String? {

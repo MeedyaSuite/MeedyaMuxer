@@ -251,6 +251,14 @@ struct LossNoticeCheck {
         expect((joinJob?["acceptedLossItems"] as? [[String: Any]])?.count == 2, "join items added")
         expect((joinJob?["acceptDetailLoss"] as? Bool) == true && joinJob?["accept_metadata_loss"] == nil, "join keys only")
 
+        // A disc save (D-469) uses the join's keys too, and keeps its own shape.
+        let saved = LossNotice.jobAdding([cosmetic, playback], to: ["--save-disc", "{\"destination\":\"/x/a.mp4\",\"version\":\"title01\"}"])
+        let savedJob = (try? JSONSerialization.jsonObject(with: Data((saved?[1] ?? "").utf8))) as? [String: Any]
+        expect(saved?.first == "--save-disc", "a disc save keeps its shape")
+        expect((savedJob?["acceptedLosses"] as? [String])?.contains("chroma") == true, "disc ids added")
+        expect((savedJob?["acceptedLossItems"] as? [[String: Any]])?.count == 2 && (savedJob?["acceptDetailLoss"] as? Bool) == true
+               && savedJob?["accept_metadata_loss"] == nil && (savedJob?["version"] as? String) == "title01", "disc save uses the join's keys only")
+
         // An older worker: plain names become items that are asked about and keep their names as ids.
         // An older worker gives only names; they become items keyed by name.
         let old = LossNotice.items(for: "MP4", lossItems: nil, detailLoss: ["MP4": ["video track 1: chroma location"]])

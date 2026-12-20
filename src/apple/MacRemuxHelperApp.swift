@@ -4905,6 +4905,8 @@ final class Workflow: ObservableObject {
         case .metadataSave: what = "a metadata save"
         case .iamfCopy: what = "an IAMF copy"
         case .lookupTag: what = "a look-up and tag"
+        // The engine's own word for a disc save (D-469).
+        case .discSave: what = "a disc save"
         }
         var wants = job.inputs.map { FileClaims.Want(path: $0.path, role: .source, what: what) }
         if !job.outputName.isEmpty {
@@ -5018,6 +5020,9 @@ final class Workflow: ObservableObject {
         // A queued look-up has no screen of its own to go back to (D-401).
         case .lookupTag:
             status = "\(job.name) is a look-up and tag job and cannot be edited. Remove it and add the file again to change it."
+        // A disc job has no screen to go back to either (D-469).
+        case .discSave:
+            status = "\(job.name) is a disc job and cannot be edited. Remove it and open the disc again to change it."
         }
     }
 

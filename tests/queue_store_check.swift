@@ -196,6 +196,13 @@ struct QueueStoreCheck {
         let lookup = job(a, name: "a - library package", kind: "lookupTag")
         check(try versionWritten(waiting: [lookup]) == 2, "a look-up job makes version 2")
         check(try versionWritten(waiting: [one], review: [], putBack: [SavedPutBack(job: lookup, note: "x")]) == 2, "a put-back look-up job makes version 2")
+        // D-469: a queued disc job makes version 2 too (an older build would run it as a remux), and it restores as a disc job.
+        let disc = job(a, name: "disc-out.mkv", kind: "discSave")
+        check(try versionWritten(waiting: [disc]) == 2, "a disc job makes version 2")
+        check(try versionWritten(waiting: [one], putBack: [SavedPutBack(job: disc, note: "x")]) == 2, "a put-back disc job makes version 2")
+        try store.save(waiting: [disc], running: nil)
+        if case .loaded(let reread) = store.load() { check(reread.waiting.first?.kind == "discSave", "a disc job is read back as a disc job") }
+        else { check(false, "the disc queue is read back") }
         let alien = job(a, name: "alien-out.mkv", kind: "somethingNew")
         let strange = QueueRestore.settle(SavedQueue(version: 2, waiting: [alien, two], running: alien), facts: facts)
         check(strange.waiting == [two], "an unknown kind does not wait")

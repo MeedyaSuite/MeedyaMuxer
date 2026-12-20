@@ -36649,8 +36649,11 @@ def save_chapters(job, tools):
 
 # The commands the user can stop. dispatch() switches stop handling on for them and the end of the program winds it down.
 # One list for both places, so a command can never be switched on and then not wound down.
+# --list-disc and --check-disc-path are here too: a stop must let the disc image go (the finally in
+# disc_bluray.mounted_image only runs when stop handling is on, so without this a stopped listing left the image attached).
 STOPPABLE_COMMANDS = (['--job'], ['--join'], ['--save-disc'], ['--join-check'], ['--auro-detect'], ['--save-chapters'],
-                      ['--metadata-edit'], ['--metadata-lookup'], ['--disc-scene-pictures'])
+                      ['--metadata-edit'], ['--metadata-lookup'], ['--disc-scene-pictures'],
+                      ['--list-disc'], ['--check-disc-path'])
 
 
 # Hold this command's claims (D-326) while it runs. wanted is a list of (path, role) pairs; a path that is missing or not

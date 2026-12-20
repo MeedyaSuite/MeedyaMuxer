@@ -14,6 +14,8 @@ enum QueueJobKind: String, CaseIterable {
     case metadataSave
     /// Look up the catalogs and save a tagged copy, for one file (D-401).
     case lookupTag
+    /// Save one version and angle (or one chosen path of scenes) of a disc as an ordinary file; made by the Disc sheet and never edited (D-469).
+    case discSave
 
     /// The words the Run Log banner uses for the job.
     var bannerWord: String {
@@ -23,6 +25,7 @@ enum QueueJobKind: String, CaseIterable {
         case .join: return "Join"
         case .metadataSave: return "Metadata"
         case .lookupTag: return "Look up & tag"
+        case .discSave: return "Disc"
         }
     }
 
@@ -34,6 +37,7 @@ enum QueueJobKind: String, CaseIterable {
         case .join: return "Join · \(clips == 1 ? "1 clip" : "\(clips) clips") → \(output)"
         case .metadataSave: return "Metadata · \(source) → \(output)"
         case .lookupTag: return "Look up & tag · \(source) → \(output)"
+        case .discSave: return "Disc · \(source) → \(output)"
         }
     }
 
@@ -45,6 +49,7 @@ enum QueueJobKind: String, CaseIterable {
         case .join: return "Joining"
         case .metadataSave: return "Saving the tags of"
         case .lookupTag: return "Looking up and tagging"
+        case .discSave: return "Saving from the disc"
         }
     }
 }

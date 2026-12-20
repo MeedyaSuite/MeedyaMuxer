@@ -307,6 +307,66 @@ enum ChapterWorker {
         }.value
     }
 
+    /// Run a command and return every line it printed (for the disc commands, which print one answer line among others).
+    /// Set up, environment, stop handling and the shared run list are exactly those of `reply`; reading is the line
+    /// cutting of `stream`, without the batching.
+    /// - Parameters:
+    ///   - script: the `remux_helper.py` file inside the app.
+    ///   - mode: the command-line switch (such as `--list-disc`).
+    ///   - argument: the one argument the switch takes.
+    ///   - owner: who asked, so that a stop request can find this run (nil means nobody in particular).
+    ///   - onLine: called from a background thread for each whole line as it arrives (nil to ignore).
+    /// - Returns: the exit status and every line, in order, without line breaks.
+    /// - Throws: `Failure` when the argument is too big, the helper cannot start, or the person stopped it.
+    static func lines(script: URL, mode: String, argument: String, owner: AnyObject? = nil,
+                      onLine: (@Sendable (String) -> Void)? = nil) async throws -> (status: Int32, lines: [String]) {
+        // Remember who asked, as an identity that does not keep the owner alive.
+        let ownerID = owner.map(ObjectIdentifier.init)
+        // The same size guard as `reply`, with a sentence that fits what is sent here.
+        guard argument.utf8.count < 900_000 else {
+            throw Failure(message: "There is too much to send to the helper in one go.")
+        }
+        // Run the blocking work off the main thread, as `reply` does.
+        return try await Task.detached(priority: .userInitiated) {
+            let worker = Process() // the child process
+            let output = Pipe() // the pipe that carries the helper's output (standard output and error together)
+            worker.executableURL = URL(fileURLWithPath: "/usr/bin/python3") // the system Python 3, as in `reply`
+            worker.arguments = ["-B", "-u", "-X", "faulthandler", script.path, mode, argument] // same flags as `reply`
+            // The same environment as `reply`.
+            var environment = FFmpegChoiceSetting.workerBase()
+            let info = Bundle.main.infoDictionary ?? [:] // the app's Info.plist as a dictionary, empty if unreadable
+            environment["MEEDYA_APP_VERSION"] = "v" + (info["CFBundleShortVersionString"] as? String ?? "unknown")
+            environment["MEEDYA_WEB_OPTIMISED"] = WebOptimisedSetting.isOn ? "1" : "0"
+            environment[RemoteSecondViewSetting.environmentKey] = RemoteSecondViewSetting.isOn ? "1" : "0"
+            environment.merge(PictureSettings.environment) { _, new in new }
+            worker.environment = environment
+            worker.currentDirectoryURL = script.deletingLastPathComponent()
+            worker.standardOutput = output
+            worker.standardError = output
+            // Register the run so a stop request (or quitting the app) can find it.
+            let running = Running(worker, ownerID)
+            registry.add(running)
+            defer { registry.remove(running) }
+            do { try worker.run() } catch { throw Failure(message: "The helper could not be started.") }
+            try? output.fileHandleForWriting.close() // close our copy of the write end so reading ends with the helper
+            var splitter = ChapterLineSplitter() // cuts the byte stream into whole lines
+            var all: [String] = [] // every line, in order
+            let handle = output.fileHandleForReading // the read end of the pipe
+            // Read until the pipe closes; an empty piece means the end.
+            while true {
+                let piece = handle.availableData
+                if piece.isEmpty { break }
+                for line in splitter.add(piece) { all.append(line); onLine?(line) }
+            }
+            // A last line with no line break.
+            if let last = splitter.finish() { all.append(last); onLine?(last) }
+            worker.waitUntilExit() // the exit status is valid only after this
+            // A stop the person asked for is reported as such.
+            if running.stopped { throw Failure(message: "Stopped at your request.") }
+            return (worker.terminationStatus, all)
+        }.value
+    }
+
     /// Run a command with a JSON job and read the reply as `Reply`.
     /// - Parameters:
     ///   - type: the type to decode the reply into (passed so Swift can infer the generic `Reply`).
