@@ -1,5 +1,10 @@
 # Handoff (current state only; overwritten, not appended)
 
+## Branch `b92-disc-angles` (disc angles, issue #635, plan `docs/plans/disc-angles-and-seamless-branching.md`)
+- Stage 1 built, not yet reviewed: test-only disc makers in `tests/disc_fixtures/` (tiny DVD folder/ISO with angles, seamless branch, command and chained titles; tiny Blu-ray folder; harmless protected-looking copies) and self-tests `tests/test_disc_fixtures.py`. Not in the app build. Next: stage 2 (Blu-ray reading). Layouts follow public descriptions; nothing checked against a real disc (stage 8). Blu-ray index/movie-object files are stubs and the clip-info entry-point map has one entry only.
+
+(Older handoff for `b91-crop` follows.)
+
 ## Where the work is
 - Branch `b91-crop` (from `b90-sing`) builds issue #618 (black-bar and crop hints, plan `docs/plans/build91-crop-hints.md`). Stages 1 to 8 are built,
   pushed, and Opus-reviewed in pieces (stages 4 to 8 and the #620 fix pass: no serious problem left). Decisions D-462 to D-473.
