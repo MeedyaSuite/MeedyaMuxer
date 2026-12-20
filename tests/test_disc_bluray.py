@@ -510,15 +510,21 @@ class ReviewFixTests(unittest.TestCase):
         self.assertIn("no readable volume", str(raised.exception))
         self.assertIn(["detach", "/dev/disk9"], calls)
 
-    def test_attach_timeout_looks_for_the_image_and_detaches_it(self):
-        """A time-out finds the image in `hdiutil info` and lets it go."""
-        info_plist = plistlib.dumps({"images": [{"image-path": "/x.iso", "system-entities": [{"dev-entry": "/dev/disk7"}]}]})
+    def test_attach_timeout_looks_for_the_image_and_detaches_only_what_is_new(self):
+        """A time-out finds the new device of the image in `hdiutil info` and lets it go; a device that was already there stays."""
+        before = plistlib.dumps({"images": [{"image-path": "/other.iso", "system-entities": [{"dev-entry": "/dev/disk3"}]}]})
+        after = plistlib.dumps({"images": [{"image-path": "/other.iso", "system-entities": [{"dev-entry": "/dev/disk3"}]},
+                                           {"image-path": "/x.iso", "system-entities": [{"dev-entry": "/dev/disk7"}]}]})
+        state = {"attached": False}
 
         def answer(arguments):
-            """Attach times out; info lists the image; detach works."""
+            """Attach times out; info lists the image only after the attach; detach works."""
             if arguments[0] == "attach":
+                state["attached"] = True
                 return None, b"", "timed out"
-            return (0, info_plist, "") if arguments[0] == "info" else (0, b"", "")
+            if arguments[0] == "info":
+                return 0, after if state["attached"] else before, ""
+            return 0, b"", ""
         patcher, calls = _fake_hdiutil(answer)
         with patcher:
             with self.assertRaises(disc_bluray.DiscFormatError) as raised:
@@ -526,6 +532,41 @@ class ReviewFixTests(unittest.TestCase):
                     self.fail("should not be mounted")
         self.assertIn("too long", str(raised.exception))
         self.assertIn(["detach", "/dev/disk7"], calls)
+        self.assertNotIn(["detach", "/dev/disk3"], calls)
+
+    def test_a_mount_somebody_else_made_is_borrowed_and_never_detached(self):
+        """The image is already attached with a volume: that folder is used, no attach is made, nothing is detached."""
+        folder = tempfile.mkdtemp(prefix="discbd-borrow-")
+        self.addCleanup(shutil.rmtree, folder, True)
+        listing = plistlib.dumps({"images": [{"image-path": "/x.iso", "system-entities": [
+            {"dev-entry": "/dev/disk5"}, {"dev-entry": "/dev/disk5s1", "mount-point": folder}]}]})
+        patcher, calls = _fake_hdiutil(lambda arguments: (0, listing, "") if arguments[0] == "info" else (0, b"", ""))
+        with patcher:
+            with disc_bluray.mounted_image("/x.iso") as mount:
+                self.assertEqual(mount, folder)
+            with self.assertRaises(ValueError):
+                with disc_bluray.mounted_image("/x.iso"):
+                    raise ValueError("boom")
+        self.assertTrue(all(call[0] == "info" for call in calls), calls)
+
+    def test_a_failed_attach_never_detaches_the_persons_own_attach(self):
+        """Their image is attached with no volume (so it cannot be borrowed); our attach is refused; theirs is left alone."""
+        theirs = plistlib.dumps({"images": [{"image-path": "/x.iso", "system-entities": [{"dev-entry": "/dev/disk5"}]}]})
+
+        def answer(arguments):
+            """Info shows their device both times; our attach is refused as busy."""
+            if arguments[0] == "attach":
+                return 1, b"", "hdiutil: attach failed - Resource busy"
+            return (0, theirs, "") if arguments[0] == "info" else (0, b"", "")
+        patcher, calls = _fake_hdiutil(answer)
+        with patcher:
+            with self.assertRaises(disc_bluray.DiscFormatError) as raised:
+                with disc_bluray.mounted_image("/x.iso"):
+                    pass
+        self.assertFalse(any(call[0] == "detach" for call in calls), calls)
+        self.assertEqual(str(raised.exception), disc_bluray.OPEN_FAILED_TEXT)
+        self.assertNotIn("hdiutil", str(raised.exception))
+        self.assertIn("Resource busy", raised.exception.detail)
 
     def test_failed_detach_is_retried_with_force(self):
         """The first detach fails, the forced one works; the block's value is the mount point."""
@@ -568,13 +609,14 @@ class ReviewFixTests(unittest.TestCase):
         self.assertEqual(calls[-1], ["detach", "/dev/disk9"])
 
     def test_attach_failure_gives_the_plain_reason(self):
-        """A failed attach shows hdiutil's own words in a plain sentence."""
+        """A failed attach is one plain sentence; hdiutil's own words are kept only in the error's detail."""
         patcher, _calls = _fake_hdiutil(lambda arguments: (1, b"", "no mountable file systems"))
         with patcher:
             with self.assertRaises(disc_bluray.DiscFormatError) as raised:
                 with disc_bluray.mounted_image("/x.iso"):
                     pass
-        self.assertIn("no mountable file systems", str(raised.exception))
+        self.assertEqual(str(raised.exception), disc_bluray.OPEN_FAILED_TEXT)
+        self.assertEqual(raised.exception.detail, "no mountable file systems")
 
     def test_shares_shape_and_new_keys(self):
         """The theatrical cut shares 6 seconds with the director's cut and differs in its last scene; new keys are present."""

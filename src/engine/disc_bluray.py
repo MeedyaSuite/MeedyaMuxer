@@ -29,6 +29,7 @@ Main entry points:
 """
 # contextlib builds the mount helper; os and re handle folders and names; struct reads big-endian numbers.
 import contextlib
+import logging
 import os
 import plistlib
 import struct
@@ -577,22 +578,54 @@ def _detach(target):
     return code == 0
 
 
-# Find the devices an image path is attached as (used when an attach timed out, so nothing is left mounted).
-# Input: the image path. Output: list of device names. Side effects: runs hdiutil.
-def _devices_of(iso_path):
-    """Whole-disk devices of the image, from `hdiutil info -plist`."""
+# What `hdiutil info` says is attached now.
+# Input: none. Output: a list of (real image path, [every device name of it], mount folder or None), or None when hdiutil could not
+# be asked. Side effects: runs hdiutil.
+def _attached_images():
+    """Parsed `hdiutil info -plist`."""
     code, out, _err = _hdiutil(["info", "-plist"], 30)
     if code != 0:
-        return []
+        return None
     try:
         images = plistlib.loads(out).get("images", [])
     except Exception:
-        return []
+        return None
     found = []
     for image in images:
-        if os.path.realpath(image.get("image-path", "")) == os.path.realpath(iso_path):
-            entities = image.get("system-entities", [])
-            found += [e["dev-entry"] for e in entities[:1] if "dev-entry" in e]
+        entities = image.get("system-entities", [])
+        mount = next((e["mount-point"] for e in entities if e.get("mount-point")), None)
+        found.append((os.path.realpath(image.get("image-path", "")), [e["dev-entry"] for e in entities if "dev-entry" in e], mount))
+    return found
+
+
+# Every device name that is attached right now, by any image (the "before" picture taken ahead of our own attach).
+# Input: none. Output: a set of device names, or None when hdiutil could not be asked. Side effects: runs hdiutil.
+def _all_devices():
+    """The set of attached device nodes."""
+    images = _attached_images()
+    return None if images is None else {device for _path, devices, _mount in images for device in devices}
+
+
+# The mount folder of an image somebody else has already attached (the person opened it in Finder, say), or None.
+# Input: the image path. Output: a folder that exists, or None. Side effects: runs hdiutil.
+def _borrowed_mount(iso_path):
+    """An existing mount of this image that we may read from but must never detach."""
+    for path, _devices, mount in _attached_images() or []:
+        if path == os.path.realpath(iso_path) and mount and os.path.isdir(mount):
+            return mount
+    return None
+
+
+# Find the devices an image path is attached as that were not there before our own attach (used when an attach timed out or was cut
+# short, so nothing of ours is left mounted). A device that was already attached (the person's own) is never listed.
+# Input: the image path and the device names that existed before our attach. Output: list of whole-disk device names. Side effects:
+# runs hdiutil.
+def _devices_of(iso_path, exclude=()):
+    """Whole-disk devices of the image, from `hdiutil info -plist`, minus those that were there before."""
+    found = []
+    for path, devices, _mount in _attached_images() or []:
+        if path == os.path.realpath(iso_path) and devices and not set(devices) & set(exclude):
+            found.append(devices[0])
     return found
 
 
@@ -604,10 +637,11 @@ def _held():
 
 
 # Let an image go, whatever happened: the stop is held back, the device (or mount folder) is detached, and if that did not
-# work every device of the image is tried. Input: the image path, the device and the mount folder. Output: True when released.
+# work every device of the image that was not there before our attach is tried (never one somebody else attached). Input: the image path, the device and the mount folder. Output: True when released.
 # Side effects: runs hdiutil.
-def _release(iso_path, device, mount):
-    """Detach for certain, even when a stop lands in the middle of the detach."""
+def _release(iso_path, device, mount, before=None):
+    """Detach for certain, even when a stop lands in the middle of the detach. `before` is the set of devices that existed before
+    our own attach; without it only the device we know of is detached, never "every device of the image"."""
     interrupted = None
     with _held():
         released = False
@@ -617,21 +651,35 @@ def _release(iso_path, device, mount):
             interrupted = stop
         if not released:
             # Every device the image still has (a time-out, a cut-short or failed detach): all must go.
-            found = _devices_of(iso_path)
+            found = _devices_of(iso_path, before) if before is not None else []
             released = bool(found) and all([_detach(each) for each in found])
     if interrupted is not None:
         raise interrupted
     return released
 
 
-# Mount a disc image read-only for the length of a `with` block and always detach it afterwards.
+# The plain sentence for an attach that failed (hdiutil's own words go to the log and to the error's `detail`, not to the person).
+OPEN_FAILED_TEXT = "The disc image could not be opened. It may be damaged or in use by another program."
+LOG = logging.getLogger(__name__)
+
+
+# Mount a disc image read-only for the length of a `with` block and always detach what WE attached afterwards.
 # Input: the ISO path. Output: the mount folder (a string). Side effects: runs hdiutil; never writes to the image.
-# Every exit path detaches (attach with no volume, attach time-out, a stop arriving at any moment, an error inside the
-# block); a detach that fails is retried with -force. If it still fails after a good run the person is told plainly to eject
-# it themselves; after a failed run (a refusal or a stop) the original problem is kept and the note goes to the error output.
+# If somebody else (the person, in Finder) already has the image attached, that mount is borrowed: it is read, never detached.
+# Every exit path detaches our own attach (attach with no volume, attach time-out, a stop arriving at any moment, an error inside the
+# block); a detach that fails is retried with -force. Only devices that were not attached before ours are ever detached by
+# searching. If it still fails after a good run the person is told plainly to eject it themselves; after a failed run (a refusal
+# or a stop) the original problem is kept and the note goes to the error output.
 @contextlib.contextmanager
 def mounted_image(iso_path):
-    """Attach with `hdiutil attach -readonly -nobrowse -noautoopen`, yield the mount point, detach in every case."""
+    """Attach with `hdiutil attach -readonly -nobrowse -noautoopen`, yield the mount point, detach ours in every case."""
+    # A mount that somebody else made is used as it is and left alone.
+    borrowed = _borrowed_mount(iso_path)
+    if borrowed:
+        yield borrowed
+        return
+    # The devices that exist before ours, so a cleanup can tell ours from anybody else's (None: could not ask, so no searching).
+    before = _all_devices()
     device, mount = None, None
     try:
         # The attach and the reading of its answer cannot be cut in half by a stop.
@@ -639,10 +687,13 @@ def mounted_image(iso_path):
             code, out, error = _hdiutil(["attach", "-readonly", "-nobrowse", "-noautoopen", "-plist", iso_path])
             if code is None:
                 # The attach may have finished after we gave up on it; look for it and let it go.
-                _release(iso_path, None, None)
+                _release(iso_path, None, None, before)
                 raise DiscFormatError("The disc image took too long to open, so it was not used.")
             if code != 0:
-                raise DiscFormatError("The disc image could not be opened (%s)." % (error or "unknown reason"))
+                LOG.debug("hdiutil attach failed: %s", error)
+                problem = DiscFormatError(OPEN_FAILED_TEXT)
+                problem.detail = error
+                raise problem
             try:
                 entities = plistlib.loads(out).get("system-entities", [])
                 devices = [e["dev-entry"] for e in entities if "dev-entry" in e]
@@ -651,23 +702,23 @@ def mounted_image(iso_path):
             except Exception:
                 pass
             if not mount:
-                _release(iso_path, device, None)
+                _release(iso_path, device, None, before)
                 raise DiscFormatError("The disc image opened but has no readable volume.")
     except BaseException:
-        # A stop that was held back arrives here when the protected block ends: let the image go before it carries on.
-        # The attach may have happened without the answer being read (a stop landed in between): look for it.
+        # A stop that was held back arrives here when the protected block ends: let our attach go before it carries on.
+        # The attach may have happened without the answer being read (a stop landed in between): look for it by what is new.
         try:
-            _release(iso_path, device, mount)
+            _release(iso_path, device, mount, before)
         except BaseException:
             pass
         raise
     try:
         yield mount
     except BaseException:
-        if not _release(iso_path, device, mount):
+        if not _release(iso_path, device, mount, before):
             sys.stderr.write("The disc image could not be released. Please eject it yourself (its volume may still be shown).\n")
         raise
-    if not _release(iso_path, device, mount):
+    if not _release(iso_path, device, mount, before):
         raise DiscFormatError("The disc image could not be released. Please eject it yourself (its volume may still be shown).")
 
 

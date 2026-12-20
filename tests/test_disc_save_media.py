@@ -406,6 +406,21 @@ class DiscSaveMediaTests(unittest.TestCase):
                     pass
         self.assertNotIn(os.path.realpath(self.iso), attached())
 
+    def test_a_disc_image_the_person_opened_is_listed_through_their_mount_and_stays_attached(self):
+        """The person has the real test disc image open in Finder: the listing works and their attachment is still there."""
+        done = subprocess.run(["/usr/bin/hdiutil", "attach", "-plist", self.iso], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        self.assertEqual(done.returncode, 0)
+        device = [e["dev-entry"] for e in plistlib.loads(done.stdout)["system-entities"] if "dev-entry" in e][0]
+        try:
+            printed = io.StringIO()
+            with mock.patch("sys.stdout", printed):
+                worker.run_disc_list(json.dumps({"type": "iso", "path": self.iso}))
+            self.assertIn("MEEDYA_DISC=", printed.getvalue())
+            self.assertIn(os.path.realpath(self.iso), attached())
+        finally:
+            subprocess.run(["/usr/bin/hdiutil", "detach", "-force", device], capture_output=True)
+        self.assertNotIn(os.path.realpath(self.iso), attached())
+
     def test_a_stop_signal_to_the_job_group_cannot_reach_hdiutil(self):
         """hdiutil runs in its own session, so the stop's signals to the job's process group miss it."""
         seen = {}

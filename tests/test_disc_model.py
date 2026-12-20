@@ -318,8 +318,8 @@ class SwiftBuiltJobsRun(unittest.TestCase):
                 break
         self.assertGreaterEqual(stopped, 1, 'could not stop the command while the image was attached')
 
-    def test_measurement_the_engines_detach_and_an_image_open_in_finder(self):
-        # Scenario (measurement, step 7): attach the image as Finder would, list it, see whether the first attachment survives.
+    def test_an_image_open_in_finder_is_listed_and_stays_attached(self):
+        # Scenario: attach the image as Finder would, list it, and the first attachment survives.
         iso = os.path.realpath(self.model.iso)
         first = subprocess.run(['/usr/bin/hdiutil', 'attach', '-plist', self.model.iso], stdout=subprocess.PIPE, text=True)
         self.assertEqual(first.returncode, 0)
@@ -327,7 +327,9 @@ class SwiftBuiltJobsRun(unittest.TestCase):
         try:
             status, lines = helper('--list-disc', json.dumps({'type': 'iso', 'path': self.model.iso}))
             still = iso in attached()
-            print('\nMEASURE finder attach: engine status %s; the person\'s own attachment still there afterwards: %s' % (status, still))
+            # Fixed on 20 December 2026 (it used to eject their mount): the listing works and their attachment survives.
+            self.assertEqual(status, 0, lines[-3:])
+            self.assertTrue(still, 'the person\'s own attachment was ejected')
         finally:
             for device in devices[:1]:
                 subprocess.run(['/usr/bin/hdiutil', 'detach', device, '-force'], capture_output=True)
