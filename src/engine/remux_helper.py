@@ -52,6 +52,9 @@ import mmap
 import logging
 # math supplies numeric helpers; here it is used for ceil (round up) when converting times to whole frames or milliseconds.
 import math
+# array holds decoded 16-bit samples compactly; operator.mul is the fast multiply used when lining sound up.
+import array
+import operator
 # os gives environment variables, file-permission checks and low-level file descriptors.
 import os
 # xml.parsers.expat names the error a damaged Info.plist can raise.
@@ -26210,7 +26213,7 @@ def trim_join_clip(source, movie, start, end, folder, packets=None, quicktime=Fa
 
 # Audio formats that can be produced to match another clip.
 # Audio formats a clip's sound can be converted to when joining needs the clips to match: code name to the name people see.
-JOIN_AUDIO_TARGETS = {'ac3': 'Dolby Digital', 'eac3': 'Dolby Digital Plus',
+JOIN_AUDIO_TARGETS = {'ac3': 'Dolby Digital', 'eac3': 'Dolby Digital Plus', 'dts': 'DTS',
                       'pcm_s16le': 'PCM 16-bit', 'pcm_s24le': 'PCM 24-bit', 'flac': 'FLAC'}
 
 
@@ -26282,6 +26285,27 @@ def join_flac_reason(track, container):
     return layout_reason or 'FLAC sound cannot be lined up in an MP4 join yet. Choose MKV, or another way to match the sound.'
 
 
+# join_dts_reason: why DTS cannot be made to match this track, or None when it can (#661, D-485). Only plain DTS (the "core" that
+# FFmpeg's encoder writes) is made: DTS-HD, DTS-ES, 96/24, Express and DTS:X are different formats that the encoder cannot write,
+# so matching one of them would quietly hand back something else. The speakers, sample rate and labels are judged by the gate.
+# Only containers FFmpeg writes and reads DTS in are offered: MKV, MP4 and MOV were each checked with a real join (20 December
+# 2026), and this app already keeps DTS in all three. Inputs: the track to match (probe dict) and the output extension.
+# Output: one plain sentence, or None.
+def join_dts_reason(track, container='.mkv'):
+    # What FFprobe calls this DTS: plain core is 'DTS' (some files give no profile at all).
+    profile = str(track.get('profile') or 'DTS')
+    # Anything else is another DTS format.
+    if profile != 'DTS' or dts_variant.is_dts_uhd(track):
+        # Plain wording that names the format.
+        return f'{profile} cannot be produced here, only plain DTS (the core format) can.'
+    # Containers that hold DTS (the output extension, lower case).
+    if container not in ('.mkv', '.mp4', '.mov'):
+        # Plain wording that names where it can go.
+        return 'DTS can only be written into MKV, MP4 or MOV files.'
+    # It can be made.
+    return None
+
+
 # join_spatial_view: a copy of a probed track in which spatial sound ffprobe does not name is named, so the central gate sees it:
 # IAMF (it is a group of streams, not a codec name) and DTS-UHD. Inputs: the track and its clip's probe dict (None when
 # unknown). Output: a track dict.
@@ -26336,7 +26360,9 @@ def join_gate(source, track, target, reference_source=None, reference_track=None
     view = dict(join_spatial_view(track, movie), channels=target.get('channels'),
                 channel_layout=join_track_signature(target)['channel_layout'])
     # Ask the gate with the track's own frame settings.
-    answer = reencode.join_target_gate(view, join_track_settings(source, track), target['codec_name'], shape=False)
+    # DTS holds fewer speaker arrangements than the other targets, so the gate judges its speakers and rate as well.
+    answer = reencode.join_target_gate(view, join_track_settings(source, track), target['codec_name'],
+                                       shape=target['codec_name'] == 'dts')
     # Only a Dolby target with a known matched file copies settings from somewhere else.
     if target['codec_name'] not in JOIN_DOLBY_BIT_RATES or reference_source is None or reference_track is None:
         # Nothing more to compare.
@@ -26400,6 +26426,17 @@ def join_label_phrases(source, track, target, clip=None, reference_source=None, 
 # The highest rate for each Dolby format used here, so a lossy target loses as little as possible.
 # Highest bit rate (bits per second) allowed by each Dolby format: 640 kbit/s for AC-3, 768 kbit/s for E-AC-3 here.
 JOIN_DOLBY_BIT_RATES = {'ac3': 640_000, 'eac3': 768_000}
+# The bit rate of every lossy format a join makes: the Dolby rates above, and 1509 kbit/s for DTS (the usual full-rate DTS core
+# figure, D-009; FFmpeg's encoder takes 32 to 3840 kbit/s and ffprobe reports 1509 as 1536).
+JOIN_TARGET_BIT_RATES = {**JOIN_DOLBY_BIT_RATES, 'dts': 1_509_000}
+# The start-up delay of each lossy encoder, in samples, measured on FFmpeg 9.1 (20 December 2026): the decoded sound comes out
+# this many samples after the sound that went in. Dolby Digital and Dolby Digital Plus 256 (5.3 ms at 48 kHz), DTS 512 (10.7 ms).
+JOIN_ENCODER_DELAY = {'ac3': 256, 'eac3': 256, 'dts': 512}
+# The encoders that do not hand back the last delay's worth of sound when they finish (measured: DTS ends 512 samples early),
+# so that many silent samples are added at the end of what they are given.
+JOIN_ENCODER_TAIL = frozenset({'dts'})
+# How far (seconds) the decoded converted sound may sit from the decoded original and still count as in sync (2 ms).
+JOIN_SYNC_TOLERANCE = Fraction(2, 1000)
 # What to tell the person when a join cannot carry a Dolby setting they have not agreed to leave out (#515).
 JOIN_SOUND_ADVICE = 'Agree to leave these out, or choose another way to match the sound.'
 
@@ -27206,7 +27243,8 @@ def unpaired_tracks(sources, movies, rows):
 def silence_format(template):
     # Use the template's own format when this app can write it and it is not object audio.
     # FLAC is a conversion target (#661) but silence is never made as FLAC: its checksum and length would differ from the clip's.
-    if template.get('codec_name') in JOIN_AUDIO_TARGETS and template.get('codec_name') != 'flac' and not has_object_audio(template):
+    # DTS is a join target too, but silence is not made as DTS either: a track with no clip behind it stays uncompressed.
+    if template.get('codec_name') in JOIN_AUDIO_TARGETS and template.get('codec_name') not in ('flac', 'dts') and not has_object_audio(template):
         # Same format.
         return template
     # Otherwise 24-bit uncompressed PCM, clearing the details that no longer apply (dict() copy with changes).
@@ -27533,6 +27571,10 @@ def compare_join_clip(source, movie, reference, speakers='keep', reference_sourc
         elif expected.get('codec_name') not in JOIN_AUDIO_TARGETS or has_object_audio(expected):
             # Block: the wanted format cannot be produced.
             blocking.append(f'{source.name} audio differs, and {join_audio_label(expected)} cannot be produced.')
+        # Only plain DTS can be made, never DTS-HD, DTS-ES or DTS:X (#661).
+        elif expected.get('codec_name') == 'dts' and (reason := join_dts_reason(expected, container)):
+            # Block: the wanted format cannot be produced.
+            blocking.append(f'{source.name} audio differs, and {reason}')
         # Dolby Digital formats hold at most 5.1 here, so more than 6 channels cannot be produced.
         elif expected.get('codec_name') in {'ac3', 'eac3'} and (expected.get('channels') or 0) > 6:
             # Block.
@@ -27866,8 +27908,8 @@ def check_join_clips(sources, movies, durations, speakers='keep', container='.mk
         summary = []
         # For each change...
         for i, track, target in changes:
-            # Dolby bit rate, if the target is Dolby.
-            rate = JOIN_DOLBY_BIT_RATES.get(target['codec_name'])
+            # The bit rate of a Dolby or DTS target.
+            rate = JOIN_TARGET_BIT_RATES.get(target['codec_name'])
             # The produced format including that rate.
             produced = dict(target, bit_rate=rate) if rate else target
             # Add a bullet line: clip, old format, new format and speaker note.
@@ -27884,6 +27926,11 @@ def check_join_clips(sources, movies, durations, speakers='keep', container='.mk
             # Say what is copied.
             summary.append('Copies the Dolby settings of the file being matched. Volume range instructions '
                            '(compr and dynrng) are not created for converted audio.')
+        # DTS is made with FFmpeg's own DTS encoder, which it marks experimental; say what it keeps.
+        if any(target['codec_name'] == 'dts' for _, _, target in changes):
+            # Plain words, as the sound check measured them.
+            summary.append('DTS is made with FFmpeg\'s DTS encoder, which is marked experimental and is the plainest of the '
+                           'choices. It writes the ordinary dialogue level, and no volume range instructions (night mode).')
         # Reassure that other audio is untouched.
         summary.append('All other audio is copied unchanged.')
         # Format names of the targets without bit depth.
@@ -28235,6 +28282,17 @@ def convert_join_audio(source, movie, conversions, reference_path, folder, speak
         if is_lossless_target(target['codec_name']):
             # Stop unless each one was agreed to; the unchanged original is never touched.
             agree_to_losses(join_label_phrases(source, track, target, clip, movie=movie), progress, JOIN_SOUND_ADVICE)
+        # DTS: the gate refuses a label it cannot write (the ordinary dialogue level is the only one), and the night-mode values
+        # it never writes are a loss the person must have agreed to (D-485, D-486).
+        elif target['codec_name'] == 'dts':
+            # The gate's answer for this track and the DTS target.
+            answer = join_gate(source, track, target, movie=movie)
+            # Refuse with its plain reasons; nothing is written.
+            if not answer['allowed']:
+                # Name the clip.
+                raise ValueError(f'{source.name}: ' + ' '.join(answer['reasons']))
+            # Stop unless each loss was agreed to.
+            agree_to_losses(join_label_phrases(source, track, target, clip, movie=movie), progress, JOIN_SOUND_ADVICE)
         # Only PCM and FLAC targets need the checks below.
         if not is_lossless_target(target['codec_name']):
             # Next conversion.
@@ -28286,18 +28344,32 @@ def convert_join_audio(source, movie, conversions, reference_path, folder, speak
                             f'-bits_per_raw_sample:{number}', str(join_flac_depth(target))))
         # Track number.
         index = track['index']
-        # The filter chain: speaker filter first, then the silence fill (only steps that exist).
-        if chain := [step for step in (mixes[index], fills[index][1] if index in fills else None) if step]:
+        # A lossy encoder's start-up delay would play the sound late (or the start of it early), so the first samples of the input
+        # are dropped by as many samples as the encoder adds, and the sound lands where it started (#661, measured below).
+        delay = JOIN_ENCODER_DELAY.get(codec, 0)
+        # The step that does it: drop `delay` samples, move the times back so the start stays where it was, and add the same
+        # number of silent samples at the end for an encoder that does not hand back its last delay's worth (DTS, measured: the
+        # sound would end 512 samples early); a Dolby encoder does.
+        trim = (f'atrim=start_sample={delay},asetpts=PTS-{delay}/{int(target["sample_rate"])}/TB'
+                + (f',apad=pad_len={delay}' if codec in JOIN_ENCODER_TAIL else '') if delay else None)
+        # The filter chain: speaker filter first, then the trim and the silence fill (only steps that exist).
+        if chain := [step for step in (mixes[index], trim, fills[index][1] if index in fills else None) if step]:
             # Set it as one comma-joined filter.
             command.extend((f'-filter:{number}', ','.join(chain)))
         # Text for the progress line about copied Dolby settings.
         note = ''
         # Bit rate for Dolby targets, if any.
-        rate = JOIN_DOLBY_BIT_RATES.get(codec)
-        # For Dolby targets...
+        rate = JOIN_TARGET_BIT_RATES.get(codec)
+        # Dolby and DTS are made at a set bit rate.
         if rate:
-            # ...set the bit rate...
+            # Set the bit rate.
             command.extend((f'-b:{number}', str(rate)))
+        # FFmpeg's DTS encoder is marked experimental and refuses to run without this.
+        if codec == 'dts':
+            # Allow it for this track only.
+            command.extend((f'-strict:{number}', '-2'))
+        # For Dolby targets...
+        if codec in JOIN_DOLBY_BIT_RATES:
             # ...work out the settings from the matched file with the full reader, refusing speakers the encoder cannot
             # hold (#515, #516)...
             settings, lost = join_dolby_plan(reference_path, target, track, codec, layout, target['sample_rate'],
@@ -28320,7 +28392,9 @@ def convert_join_audio(source, movie, conversions, reference_path, folder, speak
         progress(f'{source.name}: converting track {track["index"] + 1} from {join_audio_label(track)} '
                  f'to {join_audio_label(produced)}{note}.'
                  + (' This is a second round of lossy compression: some quality is lost for good.'
-                    if adds_second_loss(track, target) else ''))
+                    if adds_second_loss(track, target) else '')
+                 + (f' The encoder adds {delay} samples of start-up delay, which are removed so the sound stays in sync.'
+                    if delay else ''))
     # Run ffmpeg and clear stale track statistics.
     run(*command, *stale_statistic_options(tracks), str(output))
     # Output position of each source track.
@@ -28368,6 +28442,12 @@ def convert_join_audio(source, movie, conversions, reference_path, folder, speak
         original = next(track for track in tracks if track['index'] == index)
         # Target codec.
         codec = target['codec_name']
+        # A lossy conversion is checked by decoding both and lining the sound up, to 2 ms (the encoder's start-up delay).
+        if codec in JOIN_ENCODER_DELAY:
+            # Raises ValueError when the converted sound is out of step.
+            note = verify_decoded_sync(source, original, mixes[index], output, positions[index], written, folder)
+            # Say what was measured.
+            progress(f'{source.name}: track {index + 1} {note}')
         # If Dolby settings were copied...
         if index in wanted_settings:
             # ...read them back with the full reader (every setting the encoder was given, not only part of them)...
@@ -28415,6 +28495,115 @@ def convert_join_audio(source, movie, conversions, reference_path, folder, speak
     result.update({key: movie[key] for key in CARRIED_CLIP_FACTS if key in movie})
     # Return the file and its probe dict.
     return output, result
+
+
+# join_mono_samples: decodes up to the first seconds of sound as mono 16-bit samples. Inputs: the ffmpeg input words (options
+# and file, ready to follow `ffmpeg`), the track's mapping words, an optional filter, and the seconds. Output: array of samples.
+# Raises ValueError (plain wording) when ffmpeg fails. Side effect: runs ffmpeg.
+def join_mono_samples(input_words, mapping, filters=None, seconds=4):
+    # Decode quietly to raw samples on the output pipe; -t on the input limits how much is read.
+    command = [tool('ffmpeg'), '-v', 'error', '-nostdin', '-t', str(seconds), *input_words, *mapping,
+               *(('-af', filters) if filters else ()), '-ac', '1', '-c:a', 'pcm_s16le', '-f', 's16le', 'pipe:1']
+    # Run it and keep the bytes.
+    done = subprocess.run(command, capture_output=True, check=False)
+    # A failure is reported with ffmpeg's own words.
+    if done.returncode:
+        # Plain message.
+        raise ValueError('The converted sound could not be decoded to check its sync: '
+                         + done.stderr.decode(errors='replace').strip()[-300:])
+    # 16-bit samples from the bytes (array 'h' is two bytes each; any odd last byte is dropped).
+    samples = array.array('h')
+    # Fill it.
+    samples.frombytes(done.stdout[:len(done.stdout) // 2 * 2])
+    # Little-endian on every machine this runs on.
+    if sys.byteorder == 'big':
+        # Swap to be safe.
+        samples.byteswap()
+    # The samples.
+    return samples
+
+
+# join_sound_lag: how many samples later a stretch of the first sound sits in the second. Inputs: two sample arrays, the search
+# range in samples. Output: (lag, similarity 0 to 1) for the loudest of three stretches, or None when the sound is too quiet to
+# line up. Pure arithmetic, no side effects. A positive lag means the second is later.
+def join_sound_lag(first, second, reach):
+    # A stretch of this many samples is compared.
+    width = 1536
+    # Not enough sound to compare.
+    if min(len(first), len(second)) < width + 2 * reach + 8:
+        # Nothing to measure.
+        return None
+    # Three places in the sound, so a quiet start does not hide a loud middle.
+    spots = [reach + (min(len(first), len(second)) - width - 2 * reach) * part // 4 for part in (1, 2, 3)]
+    # The loudest stretch of the first sound: sum of squares.
+    energy, spot = max((sum(map(operator.mul, first[at:at + width], first[at:at + width])), at) for at in spots)
+    # Too quiet (below a level of about 30 out of 32768) to line up.
+    if energy < width * 900:
+        # Nothing to measure.
+        return None
+    # The stretch to look for.
+    piece = first[spot:spot + width]
+    # Try every lag; the dot product is largest where the two line up.
+    scores = [(sum(map(operator.mul, piece, second[spot + lag:spot + lag + width])), lag) for lag in range(-reach, reach + 1)]
+    # The top score; a steady tone scores almost the same at every whole number of its waves, so of the lags within 2% of the
+    # top the one nearest zero is taken (the sound cannot tell those apart, and in sync is the honest reading).
+    top = max(scores)
+    best = min((entry for entry in scores if entry[0] >= top[0] * 0.98), key=lambda entry: (abs(entry[1]), entry[1])) if top[0] > 0 else top
+    # How alike they are at that lag, 1 meaning the same shape: dot product over the geometric mean of the two energies.
+    other = second[spot + best[1]:spot + best[1] + width]
+    # Sum of squares of the other stretch (at least 1 so nothing divides by zero).
+    other_energy = max(1, sum(map(operator.mul, other, other)))
+    # The measured lag and similarity.
+    return best[1], best[0] / math.sqrt(energy * other_energy)
+
+
+# verify_decoded_sync: proves a converted lossy track is in sync, by decoding the original and the converted packets and lining
+# the sound up (#661, D-485). The converted packets are decoded as a bare stream, with no times and no skipped samples: that is
+# how a joined file plays them, since the join places a clip's first packet where the clip starts. Inputs: the clip's file, the
+# original track, the speaker filter used (or None), the converted file, the track's place in it, its probe dict and the work
+# folder. Output: a plain sentence for the Run Log. Raises ValueError when it is more than 2 ms out. Side effects: runs ffmpeg.
+def verify_decoded_sync(source, original, mix, output, position, written, folder):
+    # The bare stream formats ffmpeg writes: Dolby Digital, Dolby Digital Plus and DTS.
+    fmt = {'ac3': 'ac3', 'eac3': 'eac3', 'dts': 'dts'}[written['codec_name']]
+    # The converted packets as a bare stream, in the work folder.
+    bare = folder / f'sync-{position}.{fmt}'
+    # Copy the packets out without changing them.
+    run(tool('ffmpeg'), '-v', 'error', '-nostdin', '-y', '-i', str(output), '-map', f'0:{position}', '-c', 'copy', '-f', fmt,
+        str(bare))
+    # Remove the working file afterwards, whatever happens.
+    try:
+        # The original as the encoder was given it: decoded at full range, through the same speaker filter.
+        before = join_mono_samples([*full_range_decode_options([original]), '-i', str(source)], ['-map', f'0:{original["index"]}'], mix)
+        # The converted packets decoded the same way.
+        after = join_mono_samples(['-f', fmt, *full_range_decode_options([dict(written, index=0)]), '-i', str(bare)], [], None)
+    # Always remove it.
+    finally:
+        # missing_ok: nothing to remove if ffmpeg never wrote it.
+        bare.unlink(missing_ok=True)
+    # The sample rate of the sound, for turning samples into milliseconds.
+    rate = int(written['sample_rate'])
+    # Look up to 1200 samples either way (more than the 512 any encoder adds).
+    found = join_sound_lag(before, after, 1200)
+    # Silent or too short to line up: say so, never claim it was checked.
+    if found is None:
+        # Plain words for the Run Log.
+        return 'sound is silent or too short to line up, so its sync was not measured.'
+    # The lag in samples and how alike the two stretches were.
+    lag, likeness = found
+    # Too unlike to trust the lag: a conversion that changed the sound this much is not in sync-checkable shape.
+    if likeness < 0.5:
+        # Say so plainly and refuse, because the converted sound does not resemble the original.
+        raise ValueError(f'{source.name}: the converted audio does not match the original closely enough to check its sync '
+                         f'(similarity {likeness:.2f}). Nothing was saved.')
+    # Seconds late (positive) or early.
+    seconds = Fraction(lag, rate)
+    # Past 2 ms.
+    if abs(seconds) > JOIN_SYNC_TOLERANCE:
+        # Refuse with the size of the error.
+        raise ValueError(f'{source.name}: the converted audio is {abs(float(seconds)) * 1000:.1f} ms '
+                         f'{"late" if lag > 0 else "early"}, so it would be out of sync. Nothing was saved.')
+    # Say what was measured.
+    return f'was lined up by decoding it against the original: {abs(float(seconds)) * 1000:.1f} ms out (limit 2 ms).'
 
 
 # Match tracks across clips even if their container order is different.

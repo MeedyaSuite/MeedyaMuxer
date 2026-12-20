@@ -188,3 +188,11 @@ An independent Opus review found five serious faults; all are fixed in the engin
 - FLAC: each FLAC encode has its own setup data (checksum, length, block sizes), and a stream cannot change bit depth. Fixed, not withdrawn: the join compares only sample rate, channels and bits per sample; the bit depth comes from the matched FLAC (16 or 24); silence is never made as FLAC; after the join the stated length, checksum and block sizes of the FLAC track are corrected. Proved by real joins decoded sample for sample (`tests/test_join_flac_end_to_end.py`).
 - The join now knows its output container. FLAC is offered only for MKV; MOV refuses FLAC, and an MP4 join cannot line FLAC sound up (`check_join_sound`), so the reason is listed under "Not offered".
 - `check_join_clips` no longer fails when only a match of a non-majority clip is possible.
+
+## 11. Stage 3 as built (20 December 2026)
+
+- Measured on FFmpeg 9.1 (raw streams, noise 5.1 source, lined up sample by sample): start-up delay Dolby Digital 256, Dolby Digital Plus 256, DTS 512 samples. Inside an FFmpeg-written MKV the AC-3 packets carry a -5 ms first time that a join (mkvmerge append) drops, so a joined Dolby conversion was 256 samples (5.3 ms) late before this stage; DTS carries no compensation (512 late). After the trim a real join decodes in sync (0 samples) in MKV, MP4 and MOV.
+- The trim drops the first N input samples and moves times back, so the first 5.3 or 10.7 ms of a converted clip's sound are replaced by encoder start-up (a join cannot place packets before the clip starts). DTS's encoder does not return its last 512 samples, so 512 silent samples are added at the end.
+- Sync check: copies the converted packets out as a bare stream, decodes it and the original (same filters, mono) and lines them up over a 1536-sample stretch within +-1200 samples; more than 2 ms refuses the join. Silent sound is reported as not measured.
+- DTS gate: layouts mono, stereo, quad(side), 5.0(side), 5.1(side); up to 48 kHz; dialogue level only -31 dB (the header write is not built: it needs a frame patcher and an independent decoder to prove it); all other labels refuse; night-mode values are the agreed loss. Plain DTS core only as the thing to match.
+- Open: DTS header dialogue-level write (stage 3b, owner may prefer to leave it); DTS in MOV/MP4 playback in Apple players not checked.
