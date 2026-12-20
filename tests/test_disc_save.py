@@ -143,6 +143,32 @@ class PureHelperTests(unittest.TestCase):
         with self.assertRaises(disc_common.DiscError):
             disc_save.refuse_inside_source("/x/disc.iso", ["/x/disc.iso"])
 
+    def test_other_spellings_of_the_disc_folder_are_refused(self):
+        """A different-capitals spelling, a link in the middle of the path and the macOS /System/Volumes/Data alias all name
+        the disc's own folder and are refused by identity, not by text."""
+        root = os.path.join(os.path.realpath(_temp(self)), "My Disc")
+        os.makedirs(os.path.join(root, "VIDEO_TS"))
+        # Different capitals (only where the volume ignores capitals).
+        swapped = os.path.join(os.path.dirname(root), "my disc")
+        if os.path.isdir(swapped):
+            with self.assertRaises(disc_common.DiscError):
+                disc_save.refuse_inside_source(os.path.join(swapped, "VIDEO_TS", "out.mkv"), [root])
+        else:
+            print("NOTE: this volume is case-sensitive, so the capitals spelling was not tried")
+        # A link that is a PARENT of the destination's folder.
+        outer = _temp(self)
+        os.symlink(os.path.dirname(root), os.path.join(outer, "up"))
+        with self.assertRaises(disc_common.DiscError):
+            disc_save.refuse_inside_source(os.path.join(outer, "up", "My Disc", "out.mkv"), [root])
+        # The firmlink spelling of the same place (macOS).
+        alias = "/System/Volumes/Data" + root
+        if os.path.isdir(alias):
+            with self.assertRaises(disc_common.DiscError):
+                disc_save.refuse_inside_source(os.path.join(alias, "out.mkv"), [root])
+        # A folder beside the disc is still fine.
+        os.makedirs(os.path.join(os.path.dirname(root), "Other"))
+        disc_save.refuse_inside_source(os.path.join(os.path.dirname(root), "Other", "out.mkv"), [root])
+
     def test_sacd_and_dvd_audio_refused(self):
         """An SACD image and a folder with only AUDIO_TS get the plain wording."""
         folder = _temp(self)

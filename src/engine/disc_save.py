@@ -95,8 +95,19 @@ def detect_kind(root):
     raise DiscError("No BDMV or VIDEO_TS folder was found, so this does not look like a Blu-ray or DVD-Video disc.")
 
 
-# Refuse a destination that lies inside the disc, the image or the mounted image. Real paths are compared, so a link or a
-# different spelling cannot get past.
+# The identity of a path on disk: its device and file number. Two spellings of one place (other capitals on a case-insensitive
+# volume, a link, the macOS /System/Volumes/Data alias) have the same identity. Input: a path. Output: a tuple or None.
+def _identity(path):
+    """(st_dev, st_ino) or None when the path cannot be read."""
+    try:
+        found = os.stat(path)
+    except OSError:
+        return None
+    return (found.st_dev, found.st_ino)
+
+
+# Refuse a destination that lies inside the disc, the image or the mounted image. The check is by the places' own identity (so
+# a different spelling, a link or an alias cannot get past) and by real path text.
 # Input: the destination file path (or None to skip) and a list of source paths (the disc root, VIDEO_TS, BDMV, the mount
 # point, /Volumes/<name>, the image file). Output: nothing. Raises DiscError (INSIDE_TEXT). No side effects.
 def refuse_inside_source(destination, source_roots):
@@ -105,9 +116,22 @@ def refuse_inside_source(destination, source_roots):
         return
     target = os.path.realpath(os.path.dirname(os.path.abspath(destination)))
     exact = os.path.realpath(os.path.abspath(destination))
-    for root in source_roots:
-        if not root:
-            continue
+    roots = [root for root in source_roots if root]
+    wanted = {_identity(root) for root in roots} - {None}
+    # The folder and each of its parents that exists, by identity; and the destination itself when it already exists.
+    places = [exact] + [target]
+    parent = target
+    while True:
+        up = os.path.dirname(parent)
+        if up == parent:
+            break
+        places.append(up)
+        parent = up
+    if wanted and any(_identity(place) in wanted for place in places):
+        # A source that is a file (the image) is matched only by the destination itself; a folder only by the destination's
+        # folder or one of its parents (a parent of the destination can never be the image file, so no false match).
+        raise DiscError(INSIDE_TEXT)
+    for root in roots:
         real = os.path.realpath(root)
         if exact == real or target == real or target.startswith(real.rstrip(os.sep) + os.sep):
             raise DiscError(INSIDE_TEXT)
