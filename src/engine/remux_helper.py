@@ -117,6 +117,8 @@ import disc_bluray
 import disc_common
 import disc_dvd
 import disc_save
+# disc_custom_path: the person's own chosen scenes of a disc (stage 5, D-483): the scene pool, the path checks and the pieces.
+import disc_custom_path
 # chapter_sound: finds the chapter-related sound details of a file so a chapter edit can keep them.
 import chapter_sound
 # meedyameta_sidecar: keeps what a saved file cannot hold (MKV chapter pictures) in a .meedyameta file beside it, and reads one safely (#410, D-249, D-256).
@@ -34820,7 +34822,8 @@ def run_disc_list(text):
     try:
         spec = json.loads(text)
         # Ask the reader; an image is mounted and detached inside this call.
-        result = disc_save.list_disc(spec)
+        # The scene pool is added to the listing (it is built inside the same open of the disc).
+        result = disc_save.list_disc(spec, extra=disc_custom_path.scene_pool)
     # A disc problem is already worded for a person; anything else gets a plain fallback.
     except (disc_common.DiscError, ValueError, OSError) as error:
         # One line, no traceback: the app shows it.
@@ -34829,6 +34832,119 @@ def run_disc_list(text):
         raise SystemExit(1)
     # The one line the app reads back.
     print('MEEDYA_DISC=' + json.dumps(result), flush=True)
+
+
+# Print one plain "Disc: ..." line on standard error and exit 1, the way every disc command reports a problem a person can read.
+# Input: the error. Output: never returns (raises SystemExit(1)).
+def disc_command_failed(error):
+    # One line, no traceback: the app shows it.
+    line = ' '.join(''.join(c if c.isprintable() else ' ' for c in str(error)).split())
+    print(f'Disc: {line[:2000] or "the disc could not be read."}', file=sys.stderr, flush=True)
+    raise SystemExit(1)
+
+
+# --check-disc-path: check a chosen path of scenes against the disc as it is now, and say what saving it would give. Writes nothing,
+# starts no Run Log and claims nothing.
+# Input: the JSON text {source, version, scenes, chapters}. Output: one MEEDYA_DISC_PATH=<json> line (exit 0, also when the path is
+# not ok): {ok, problems, notes, durationSeconds, chapterCount, scenes, suggestedName}. A disc that cannot be read: one Disc: line, exit 1.
+def run_disc_path_check(text):
+    try:
+        request = json.loads(text)
+        if not isinstance(request, dict) or not isinstance(request.get('source'), dict):
+            raise ValueError('The disc job could not be read.')
+        spec = request['source']
+        # The disc is opened for reading only (no destination); an image is detached when the block ends.
+        with disc_save.open_source(spec) as source:
+            kind, description = disc_save.describe(source['root'])
+            pool = disc_custom_path.scene_pool(kind, source['root'], description)
+            name = disc_save.disc_name(spec, source['root'])
+        distinct = [v for v in description.get('versions', []) if v.get('duplicate_of') is None]
+        number, version = next(((n, v) for n, v in enumerate(distinct, 1) if v['id'] == str(request.get('version') or '')), (None, None))
+        if version is None:
+            raise ValueError(f'The disc has no version "{request.get("version")}".')
+        chapters = request.get('chapters', 'disc')
+        checked = disc_custom_path.check_path(pool, version, request.get('scenes'), chapters)
+        result = {'ok': checked['ok'], 'problems': checked['problems'], 'notes': [], 'durationSeconds': 0.0, 'chapterCount': 0,
+                  'scenes': len(request['scenes']) if isinstance(request.get('scenes'), list) else 0,
+                  'suggestedName': disc_custom_path.suggested_name(name, number, len(distinct))}
+        if checked['ok']:
+            resolved = checked['resolved']
+            result['notes'] = disc_custom_path.path_notes(resolved, version, kind)
+            result['durationSeconds'] = round(sum(p['seconds'] for p in resolved), 3)
+            result['chapterCount'] = len(disc_custom_path.path_chapter_starts(resolved, chapters))
+    except (disc_common.DiscError, ValueError, OSError) as error:
+        disc_command_failed(error)
+    print('MEEDYA_DISC_PATH=' + json.dumps(result), flush=True)
+
+
+# --disc-scene-pictures: make one small preview picture per chosen scene. Our own reader copies the start of each scene into a small file
+# in the folder the app gives; only that copy is given to FFmpeg (never a path on the disc), and the copy is deleted straight after.
+# Input: the JSON text {source, scenes: [{id, angle, expect}], folder, width}. Output: one MEEDYA_DISC_PICTURE=<json> line per pick as it
+# finishes ({id, angle, path} or {id, angle, error}). Side effects: the pictures in the folder; nothing else is left there. A problem with
+# the request or the disc: one Disc: line, exit 1.
+def run_disc_scene_pictures(text):
+    try:
+        request = json.loads(text)
+        if not isinstance(request, dict) or not isinstance(request.get('source'), dict) or not isinstance(request.get('scenes'), list):
+            raise ValueError('The picture request could not be read.')
+        if len(request['scenes']) > 200:
+            raise ValueError('Ask for at most 200 scene pictures at a time.')
+        width = request.get('width', 160)
+        if type(width) is not int or not 64 <= width <= 640:
+            raise ValueError('The picture width must be a whole number from 64 to 640.')
+        folder = str(request.get('folder') or '')
+        if not os.path.isabs(folder) or not os.path.isdir(folder):
+            raise ValueError('The pictures folder must be an existing folder given with its full path.')
+        with disc_save.open_source(request['source']) as source:
+            roots = [source['root'], source['mount'], source['display'], os.path.join(source['root'], 'VIDEO_TS'), os.path.join(source['root'], 'BDMV')]
+            # The pictures folder must not be on the disc, the image or its mount.
+            disc_save.refuse_inside_source(os.path.join(folder, 'x'), roots)
+            kind, description = disc_save.describe(source['root'])
+            pool = disc_custom_path.scene_pool(kind, source['root'], description)
+            disc = disc_dvd.DvdDisc(source['root']) if kind == 'dvd' else None
+            for number, wanted in enumerate(request['scenes'], 1):
+                scene_picture(kind, source['root'], pool, disc, wanted, number, folder, width)
+    except (disc_common.DiscError, ValueError, OSError) as error:
+        disc_command_failed(error)
+
+
+# Make the picture of one scene and print its line (see run_disc_scene_pictures). A problem with one scene is that scene's own error line.
+# Input: the kind, the disc root, the pool, the DvdDisc or None, the pick {id, angle, expect}, its number, the folder and the width.
+# Output: nothing; prints MEEDYA_DISC_PICTURE=<json>. Side effects: a head copy in the folder, deleted in every case.
+def scene_picture(kind, root, pool, disc, wanted, number, folder, width):
+    identity = {'id': wanted.get('id') if isinstance(wanted, dict) else None, 'angle': wanted.get('angle') if isinstance(wanted, dict) else None}
+    head = os.path.join(folder, f'.meedya-scene-head-{number}' + ('.vob' if kind == 'dvd' else '.m2ts'))
+    try:
+        # One pick checked as a one-scene path: a changed disc or a bad angle is this scene's error only.
+        checked = disc_custom_path.check_path(pool, None, [wanted], 'disc')
+        if not checked['ok']:
+            raise ValueError(checked['problems'][0])
+        pick = checked['resolved'][0]
+        name = 'scene-' + hashlib.sha1(f"{wanted['id']}|{wanted['angle']}|{wanted['expect']}".encode('utf-8')).hexdigest()[:16] + '.jpg'
+        target = os.path.join(folder, name)
+        disc_custom_path.copy_scene_head(kind, root, pick, head, disc)
+        # The time of the picture: a second in, or the middle of a short scene.
+        at_time = min(1.0, pick['seconds'] / 2)
+        made = False
+        for seek in ([['-ss', f'{at_time:.3f}'], []] if at_time > 0 else [[]]):
+            if os.path.lexists(target):
+                os.unlink(target)
+            command = [tool('ffmpeg'), '-v', 'error', '-nostdin'] + seek + ['-i', head, '-frames:v', '1', '-vf', f'scale={width}:-2',
+                                                                          '-q:v', '4', '-n', target]
+            subprocess.run(command, capture_output=True, timeout=30)
+            if os.path.isfile(target) and os.path.getsize(target) > 0:
+                made = True
+                break
+        if not made:
+            raise ValueError('No picture could be made from this scene.')
+        line = dict(identity, path=target)
+    except (disc_common.DiscError, ValueError, OSError, subprocess.SubprocessError) as error:
+        line = dict(identity, error=' '.join(str(error).split())[:500])
+    finally:
+        # The head copy never stays, also after a stop.
+        if os.path.lexists(head):
+            os.unlink(head)
+    print('MEEDYA_DISC_PICTURE=' + json.dumps(line), flush=True)
 
 
 # Read a file's streams and format with ffprobe, as plain JSON (no data hashes: the pieces are only looked at).
@@ -35076,6 +35192,8 @@ def run_disc_save_job(job, batch=False):
         extension = destination.suffix.lower()
         version_id = str(job.get('version') or '')
         angle = job.get('angle', 1)
+        # A job with a scenes list is the person's own path; one without it is a listed version, exactly as before.
+        custom = 'scenes' in job
         if type(angle) is not int or not 1 <= angle <= 9:
             raise ValueError('The angle must be a whole number from 1 to 9.')
         job_control.watch(destination)
@@ -35101,19 +35219,42 @@ def run_disc_save_job(job, batch=False):
         version = next((v for v in description['versions'] if v['id'] == version_id), None)
         if version is None:
             raise ValueError(f'The disc has no version "{version_id}".')
-        if version.get('missing_clips'):
-            raise ValueError('This version uses parts of the disc that are missing or unreadable: ' + ', '.join(version['missing_clips']) + '.')
-        if not 1 <= angle <= int(version.get('angles') or 1):
-            raise ValueError(f'This version has {version.get("angles") or 1} angle(s), so angle {angle} does not exist.')
-        # The listing the person saw must still match the disc.
         expect = job.get('expect') if isinstance(job.get('expect'), dict) else {}
-        if expect and (abs(float(expect.get('duration_seconds', version['duration_seconds'])) - version['duration_seconds']) > 0.5
-                       or int(expect.get('items', len(version['items']))) != len(version['items'])):
-            raise ValueError('The disc has changed since it was listed. List it again.')
-        for line in disc_save.run_log_lines(version, angle, kind, source['display']):
+        if custom:
+            # The person's own path: each scene is checked against the disc as it is now (the checks replace the version-level ones,
+            # because a person may route round a missing scene on purpose).
+            if angle != 1:
+                raise ValueError('Give the angle for each scene, not for the whole path.')
+            at('Checking your chosen scenes')
+            pool = disc_custom_path.scene_pool(kind, root, description)
+            checked = disc_custom_path.check_path(pool, version, job['scenes'], job.get('chapters', 'disc'))
+            if not checked['ok']:
+                raise ValueError(checked['problems'][0])
+            resolved = checked['resolved']
+            if expect and (abs(float(expect.get('duration_seconds', sum(p['seconds'] for p in resolved))) - sum(p['seconds'] for p in resolved)) > 0.5
+                           or int(expect.get('items', len(resolved))) != len(resolved)):
+                raise ValueError(disc_custom_path.STALE_TEXT)
+            log_lines = disc_custom_path.run_log_lines(resolved, version, kind, source['display'])
+        else:
+            if version.get('missing_clips'):
+                raise ValueError('This version uses parts of the disc that are missing or unreadable: ' + ', '.join(version['missing_clips']) + '.')
+            if not 1 <= angle <= int(version.get('angles') or 1):
+                raise ValueError(f'This version has {version.get("angles") or 1} angle(s), so angle {angle} does not exist.')
+            # The listing the person saw must still match the disc.
+            if expect and (abs(float(expect.get('duration_seconds', version['duration_seconds'])) - version['duration_seconds']) > 0.5
+                           or int(expect.get('items', len(version['items']))) != len(version['items'])):
+                raise ValueError('The disc has changed since it was listed. List it again.')
+            log_lines = disc_save.run_log_lines(version, angle, kind, source['display'])
+        for line in log_lines:
             progress(line)
         at('Planning the copy')
-        plan = disc_save.plan_version(kind, root, version, angle, disc)
+        if custom:
+            plan = disc_custom_path.plan_path(kind, root, resolved, disc)
+            # "A chapter at every scene" is the person's choice; otherwise the disc's own chapters (the plan holds those).
+            if job.get('chapters', 'disc') == 'every-scene':
+                plan['chapter_starts'] = disc_custom_path.path_chapter_starts(resolved, 'every-scene')
+        else:
+            plan = disc_save.plan_version(kind, root, version, angle, disc)
         # Room for the copies, the join's temporary files and the finished file.
         at('Checking the free space')
         require_room(folder, disc_save.space_needed(plan['bytes']), 'copying the disc pieces')
@@ -35123,9 +35264,9 @@ def run_disc_save_job(job, batch=False):
             stage = Path(staged_folder)
             at('Copying from the disc')
             files = disc_save.copy_plan(plan, kind, disc, str(stage), progress)
-            # The tracks of a DVD: each piece is made into an MKV with the look-ahead widened to every track our copy saw (FFmpeg's
-            # own listing misses a track whose first packet is late), and the join is told the full track layout, so a scene
-            # with no subtitles cannot stop it with a pairing question.
+            # The tracks of a DVD: each piece is made into an MKV (a track whose first packet is late is taken out by its stream
+            # number into a side file, D-482), and the join is told the full track layout, so a scene with no subtitles cannot
+            # stop it with a pairing question.
             layout = None
             if kind == 'dvd':
                 at('Listing the tracks of the copied pieces')
@@ -35151,7 +35292,9 @@ def run_disc_save_job(job, batch=False):
             else:
                 # What the copies hold, for the languages (read from the copies, never the disc).
                 first = disc_probe(files[0])['streams']
-            languages = disc_save.track_languages(first, version, kind)
+            # A Blu-ray path takes its languages from its first scene's own play item; a DVD uses the title set's lists.
+            language_source = plan.get('language_source') if custom and kind == 'bluray' else version
+            languages = disc_save.track_languages(first, language_source, kind)
             for note in languages['notes']:
                 progress(note)
             # The disc is let go before the long join starts (an image is detached here).
@@ -35176,7 +35319,8 @@ def run_disc_save_job(job, batch=False):
             # The disc's own subtitle colours (DVD picture subtitles in MKV).
             if kind == 'dvd' and extension == '.mkv':
                 at('Adding the subtitle colours')
-                words = next(iter((version.get('palette') or {}).values()), None)
+                # A chosen path uses the colours of its first scene's chain.
+                words = plan.get('palette') if custom else next(iter((version.get('palette') or {}).values()), None)
                 pairs = [disc_language_pair(code) for code in languages['subtitle']]
                 if words:
                     note = put_disc_palette(joined, stage, words, pairs, progress)
@@ -35196,9 +35340,13 @@ def run_disc_save_job(job, batch=False):
             with job_control.unstoppable():
                 library.publish_file(joined, destination)
         print('MEEDYA_PROGRESS=1.000', flush=True)
-        progress(f'Saved version {version_id}, angle {angle} of the disc: {destination}')
-        print('MEEDYA_DISC_SAVED=' + json.dumps({'destination': str(destination), 'version': version_id, 'angle': angle,
-                                                 'duration': duration}), flush=True)
+        saved_report = {'destination': str(destination), 'version': version_id, 'angle': angle, 'duration': duration}
+        if custom:
+            saved_report['scenes'] = len(resolved)
+            progress(f'Saved your own path of {len(resolved)} scenes from the disc: {destination}')
+        else:
+            progress(f'Saved version {version_id}, angle {angle} of the disc: {destination}')
+        print('MEEDYA_DISC_SAVED=' + json.dumps(saved_report), flush=True)
     # Any other error ends up here so one failure report is written.
     except Exception as error:
         report_failure(stage_name, error)
@@ -36502,7 +36650,7 @@ def save_chapters(job, tools):
 # The commands the user can stop. dispatch() switches stop handling on for them and the end of the program winds it down.
 # One list for both places, so a command can never be switched on and then not wound down.
 STOPPABLE_COMMANDS = (['--job'], ['--join'], ['--save-disc'], ['--join-check'], ['--auro-detect'], ['--save-chapters'],
-                      ['--metadata-edit'], ['--metadata-lookup'])
+                      ['--metadata-edit'], ['--metadata-lookup'], ['--disc-scene-pictures'])
 
 
 # Hold this command's claims (D-326) while it runs. wanted is a list of (path, role) pairs; a path that is missing or not
@@ -36743,6 +36891,19 @@ def dispatch():
                   (job.get('destination') if isinstance(job, dict) else None, 'output')]
         with claimed_for_job(wanted, 'a disc save'):
             run_disc_save_job(job, batch=batch)
+    # --check-disc-path: check a chosen path of scenes against the disc. Writes nothing and claims nothing.
+    elif len(sys.argv) == 3 and sys.argv[1] == '--check-disc-path':
+        run_disc_path_check(sys.argv[2])
+    # --disc-scene-pictures: small preview pictures of chosen scenes, from our own copies; it claims the image or folder it reads.
+    elif len(sys.argv) == 3 and sys.argv[1] == '--disc-scene-pictures':
+        try:
+            request = json.loads(sys.argv[2])
+        except ValueError:
+            request = None
+        source = request.get('source') if isinstance(request, dict) and isinstance(request.get('source'), dict) else {}
+        wanted = [(source.get('path') or (os.path.join('/Volumes', source['name']) if source.get('name') else None), 'source')]
+        with claimed_for_job(wanted, 'a disc scene picture run'):
+            run_disc_scene_pictures(sys.argv[2])
     # --join-check: report whether the clips could be joined, without writing media.
     elif len(sys.argv) == 3 and sys.argv[1] == '--join-check':
         # Run the check.
