@@ -378,3 +378,260 @@ def run_log_lines(version, angle, kind, source=None):
     if source:
         lines.append("Source: %s" % source)
     return lines
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Copying the chosen pieces off the disc, byte for byte. Everything the join later reads is one of these copies.
+# ---------------------------------------------------------------------------------------------------------------------
+
+# The finest step the clip information file's cut-point times are stored in (256 ticks, about 5.7 ms). A play item's in- or
+# out-time within this of a cut point counts as being on it.
+ENTRY_STEP = 256
+
+
+# Format a number of ticks as a plain decimal seconds string for the join's start/end fields (six places, exact to the tick).
+# Input: ticks (45 kHz). Output: text such as "0.500000".
+def _seconds_text(ticks):
+    """Seconds as text."""
+    return "%.6f" % (ticks / float(TICKS))
+
+
+# Find the first PAT (packet id 0) and PMT source packets of a clip, so a copy that starts in the middle can be given its
+# stream table in front. Only the first 200 packets are looked at.
+# Input: the first bytes of the clip. Output: a list of 192-byte packets (empty when none is found).
+def _psi_packets(head):
+    """The clip's first PAT packet and the first packet of the program map it names."""
+    packets = [head[i:i + PACKET] for i in range(0, min(len(head), 200 * PACKET) - PACKET + 1, PACKET)]
+    pat = next((p for p in packets if p[4] == 0x47 and (((p[5] & 0x1F) << 8) | p[6]) == 0), None)
+    if pat is None:
+        return []
+    ts = pat[4:]
+    offset = 4 + (1 + ts[4] if (ts[3] >> 4) & 2 else 0)
+    section = offset + 1 + ts[offset]
+    length = ((ts[section + 1] & 0x0F) << 8) | ts[section + 2]
+    pmt_pid = None
+    for at in range(section + 8, section + 3 + length - 4, 4):
+        if at + 4 <= len(ts) and ((ts[at] << 8) | ts[at + 1]) != 0:
+            pmt_pid = ((ts[at + 2] & 0x1F) << 8) | ts[at + 3]
+            break
+    pmt = next((p for p in packets if p[4] == 0x47 and (((p[5] & 0x1F) << 8) | p[6]) == pmt_pid), None) if pmt_pid is not None else None
+    return [pat] + ([pmt] if pmt is not None else [])
+
+
+# Plan the pieces of one Blu-ray playlist along one angle: for each play item, which clip, which bytes, and what is left to trim.
+# Input: the disc root, the playlist id ("00001") and the angle (1 to 9). Output: a list of piece dicts {kind "bluray", item,
+# clip, path, whole, start_byte, end_byte, prefix (PAT and PMT packets to put in front, or b""), trim {start, end} (seconds text
+# or None), bytes (what will be written)}. Reads only the playlist, the clip information files and the first packets of a clip
+# that is cut in the middle. Raises DiscError (plain words) when the angle does not exist, a clip is missing, or a clip used in
+# part has no usable cut points.
+def bluray_pieces(root, version_id, angle):
+    """The plan for the play items of one playlist."""
+    root, bdmv = disc_bluray._locate(root)
+    playlist_dir = disc_bluray._child(bdmv, "PLAYLIST")
+    path = disc_bluray._child(playlist_dir, version_id + ".mpls") if playlist_dir else None
+    if path is None:
+        raise DiscError("The disc has no playlist %s." % version_id)
+    playlist = disc_bluray.parse_mpls(disc_bluray._read_small(path, "The playlist " + version_id), version_id)
+    most = max([i["angles"] for i in playlist["items"]] or [1])
+    if angle < 1 or angle > most:
+        raise DiscError("This version has %d angle%s, so angle %d does not exist." % (most, "" if most == 1 else "s", angle))
+    clip_dir = disc_bluray._child(bdmv, "CLIPINF")
+    stream_dir = disc_bluray._child(bdmv, "STREAM")
+    pieces = []
+    for number, item in enumerate(playlist["items"], 1):
+        # An item with fewer angles than the one asked for plays its first (main) picture, as a disc player does.
+        clip = item["clips"][angle - 1] if angle <= item["angles"] and angle <= len(item["clips"]) else item["clips"][0]
+        clpi = disc_bluray._child(clip_dir, clip + ".clpi") if clip_dir else None
+        m2ts = disc_bluray._child(stream_dir, clip + ".m2ts") if stream_dir else None
+        if clpi is None or m2ts is None:
+            raise DiscError("The disc is missing the clip %s that play item %d needs." % (clip, number))
+        info = disc_bluray.parse_clpi(disc_bluray._read_small(clpi, "Clip information " + clip + ".clpi"), clip + ".clpi")
+        try:
+            size = os.path.getsize(m2ts)
+        except OSError:
+            raise DiscError("The disc's video %s." % disc_common.READ_ERROR_TEXT)
+        size -= size % PACKET
+        stc = info["stc"]
+        clip_start = stc[0]["start"] if stc else 0
+        clip_end = stc[-1]["end"] if stc else None
+        whole = item["in"] <= clip_start + SLACK_TICKS and (clip_end is None or item["out"] >= clip_end - SLACK_TICKS)
+        piece = {"kind": "bluray", "item": number, "clip": clip, "path": m2ts, "whole": whole, "start_byte": 0, "end_byte": size,
+                 "prefix": b"", "trim": {}, "bytes": size}
+        if not whole:
+            points = info["entry_points"]
+            if not points:
+                raise DiscError("Play item %d uses only part of clip %s, and the clip's cut points could not be read, so it "
+                                "cannot be saved exactly." % (number, clip))
+            start = [p for p in points if p[0] <= item["in"] + ENTRY_STEP]
+            start = start[-1] if start else points[0]
+            stop = next((p for p in points if p[0] >= item["out"] - ENTRY_STEP and p[1] > start[1]), None)
+            first = start is points[0]
+            piece["start_byte"] = 0 if first else start[1] * PACKET
+            if not first:
+                head = disc_bluray._read_stream_bytes(m2ts, 0, 200 * PACKET)
+                piece["prefix"] = b"".join(_psi_packets(head))
+            piece["end_byte"] = min(size, stop[1] * PACKET) if stop else size
+            origin = start[0]
+            if item["in"] > origin and item["in"] - origin > ENTRY_STEP:
+                piece["trim"]["start"] = _seconds_text(item["in"] - origin)
+            # An out-time on the next cut point, or at the clip's end, needs no end trim.
+            if (stop is None and clip_end is not None and item["out"] < clip_end - SLACK_TICKS) or \
+                    (stop is not None and stop[0] - item["out"] > ENTRY_STEP):
+                piece["trim"]["end"] = _seconds_text(item["out"] - origin)
+            piece["bytes"] = len(piece["prefix"]) + piece["end_byte"] - piece["start_byte"]
+        pieces.append(piece)
+    return pieces
+
+
+# Copy one planned Blu-ray piece into a new file, byte for byte, checking every 6144-byte unit for a copy-permission mark.
+# Input: a piece from bluray_pieces and the new file's path. Output: the number of bytes written. Side effects: creates the file
+# (and leaves it for the caller's working folder to remove if this raises). Raises DiscProtected (PROTECTED_TEXT) at the first mark
+# and DiscError for a read error.
+def copy_bluray_piece(piece, destination):
+    """Write the prefix and the byte range; refuse at the first marked unit."""
+    written = 0
+    with open(destination, "xb") as out:
+        for at in range(0, len(piece["prefix"]), PACKET):
+            if piece["prefix"][at] & 0xC0:
+                raise DiscProtected(PROTECTED_TEXT)
+        out.write(piece["prefix"])
+        written += len(piece["prefix"])
+        position = piece["start_byte"]
+        while position < piece["end_byte"]:
+            # Chunks end on unit boundaries so each unit's first byte is looked at once.
+            step = min(piece["end_byte"] - position, UNIT * 64 - position % UNIT)
+            try:
+                chunk = disc_bluray._read_stream_bytes(piece["path"], position, step)
+            except OSError:
+                raise DiscError("The disc's video %s." % disc_common.READ_ERROR_TEXT)
+            if len(chunk) != step:
+                raise DiscError("The disc's video %s." % disc_common.READ_ERROR_TEXT)
+            for offset in range(position, position + step):
+                if offset % UNIT == 0 and chunk[offset - position] & 0xC0:
+                    raise DiscProtected(PROTECTED_TEXT)
+            out.write(chunk)
+            written += step
+            position += step
+    return written
+
+
+# The clock reference (SCR base, 90 kHz) of a pack, or None when the sector is not a pack.
+# Input: the sector bytes. Output: int or None. No side effects.
+def _scr_base(sector):
+    """The base clock of the pack header at the start of a sector."""
+    if len(sector) < 10 or sector[0:4] != b"\x00\x00\x01\xba":
+        return None
+    value = int.from_bytes(sector[4:10], "big")
+    return (((value >> 43) & 0x7) << 30) | (((value >> 27) & 0x7FFF) << 15) | ((value >> 11) & 0x7FFF)
+
+
+# The clock of the last real data pack in a run of sectors (padding packs, which some discs stamp with clock zero, are skipped).
+# Input: the disc, the title set and the last run (start, end). Output: int or None. Reads at most eight sectors, through read_runs.
+def _last_clock(disc, vts, run):
+    """The highest clock among the last eight sectors that are not padding."""
+    clocks = []
+    for chunk in disc.read_runs(vts, [(max(run[0], run[1] - 7), run[1])]):
+        for at in range(0, len(chunk), SECTOR):
+            sector = chunk[at:at + SECTOR]
+            if sector[14:18] != b"\x00\x00\x01\xbe" and _scr_base(sector) is not None:
+                clocks.append(_scr_base(sector))
+    return max(clocks) if clocks else None
+
+
+# Plan the pieces of one DVD title along one angle. Consecutive scenes go in one piece; a new piece starts where the disc says
+# the time stamps break, or where the clock of the next scene's first pack is not later than the one before (the clock starts
+# again), which a flag alone would miss.
+# Input: a disc_dvd.DvdDisc, the title number, the angle. Output: a list of piece dicts {kind "dvd", vts, segments, runs, sectors,
+# bytes, trim {}}. Reads two sectors per scene through disc.read_runs only. Raises DiscError / DiscProtected from the reader.
+def dvd_pieces(disc, title_number, angle):
+    """The plan for the scenes of one title."""
+    segments = disc.angle_runs(title_number, angle)
+    if not segments:
+        raise DiscError("The disc has no scenes for title %d." % title_number)
+    pieces, previous_first, previous_last = [], None, None
+    for segment in segments:
+        vts = segment["vts"]
+        first_sector = next(disc.read_runs(vts, [(segment["runs"][0][0], segment["runs"][0][0])]))
+        first = _scr_base(first_sector)
+        restart = bool(pieces) and (
+            vts != pieces[-1]["vts"] or segment["time_stamp_break"]
+            or (first is not None and previous_first is not None and first <= previous_first)
+            or (first is not None and previous_last is not None and first < previous_last))
+        if not pieces or restart:
+            pieces.append({"kind": "dvd", "vts": vts, "segments": [], "runs": [], "sectors": 0, "bytes": 0, "trim": {}})
+        piece = pieces[-1]
+        piece["segments"].append(segment)
+        piece["runs"].extend(segment["runs"])
+        count = sum(end - start + 1 for start, end in segment["runs"])
+        piece["sectors"] += count
+        piece["bytes"] += count * SECTOR
+        previous_first = first
+        previous_last = _last_clock(disc, vts, segment["runs"][-1])
+    return pieces
+
+
+# Copy one planned DVD piece into a new file, every sector byte for byte, checking each pack for the scrambled mark.
+# Input: the disc, a piece from dvd_pieces and the new file's path. Output: sectors written. Side effects: creates the file.
+# Raises DiscProtected (PROTECTED_TEXT) at the first marked pack.
+def copy_dvd_piece(disc, piece, destination):
+    """Write the runs through the reader's own read_runs."""
+    written = 0
+    with open(destination, "xb") as out:
+        for chunk in disc.read_runs(piece["vts"], piece["runs"]):
+            for at in range(0, len(chunk), SECTOR):
+                if disc_dvd.is_scrambled(chunk[at:at + SECTOR]):
+                    raise DiscProtected(PROTECTED_TEXT)
+            out.write(chunk)
+            written += len(chunk) // SECTOR
+    return written
+
+
+# The chapter start times of one DVD title along one angle: the sum of the earlier scenes' playing times on that path.
+# Input: the version dict and the segments the path was made of (from angle_runs). Output: list of seconds, in chapter order.
+def dvd_chapter_starts(version, segments):
+    """Chapter starts for the chosen angle's own path."""
+    starts, elapsed = {}, 0.0
+    for segment in segments:
+        # An angle block's chapter is placed at the block's first cell; this segment's cell is the block's `angle`-th.
+        first_cell = segment["cell_index"] - (segment["angle"] - 1) if segment.get("angle") else segment["cell_index"]
+        starts.setdefault((segment["chain"], first_cell), elapsed)
+        starts[(segment["chain"], segment["cell_index"])] = elapsed
+        elapsed += segment["seconds"]
+    result = []
+    for chapter in version.get("chapters") or []:
+        key = (chapter.get("chain"), chapter.get("cell_index"))
+        result.append(round(starts[key], 3) if key in starts else chapter["start_seconds"])
+    return result
+
+
+# Plan the whole copy for one version and angle.
+# Input: the kind, the disc root, the version dict, the angle, and the DvdDisc (for a DVD). Output: {pieces, bytes, chapter_starts,
+# trims (one {start, end} per piece)}. Reads only what the plan functions read.
+def plan_version(kind, root, version, angle, disc=None):
+    """Pieces, total bytes, chapters and trims."""
+    if kind == "bluray":
+        pieces = bluray_pieces(root, version["id"], angle)
+        starts = [c["start_seconds"] for c in version.get("chapters") or []]
+    else:
+        pieces = dvd_pieces(disc, version["title"], angle)
+        starts = dvd_chapter_starts(version, [s for p in pieces for s in p["segments"]])
+    return {"pieces": pieces, "bytes": sum(p["bytes"] for p in pieces), "chapter_starts": starts,
+            "trims": [dict(p["trim"]) for p in pieces]}
+
+
+# Copy every planned piece into a folder as disc-piece-001.vob (or .m2ts), disc-piece-002 ... : never a name taken from the disc.
+# Input: the plan, the kind, the DvdDisc (or None), the folder, and an optional progress function. Output: the list of file paths.
+# Side effects: writes into the folder only. Raises DiscProtected / DiscError.
+def copy_plan(plan, kind, disc, folder, progress=None):
+    """Write all pieces."""
+    files = []
+    for number, piece in enumerate(plan["pieces"], 1):
+        target = os.path.join(folder, "disc-piece-%03d%s" % (number, ".m2ts" if kind == "bluray" else ".vob"))
+        if progress:
+            progress("Copying part %d of %d from the disc…" % (number, len(plan["pieces"])))
+        if kind == "bluray":
+            copy_bluray_piece(piece, target)
+        else:
+            copy_dvd_piece(disc, piece, target)
+        files.append(target)
+    return files

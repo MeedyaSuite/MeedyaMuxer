@@ -12,8 +12,7 @@ Playlists (PLAYLIST/nnnnn.mpls):
   00001 director's cut: same first three items, then 00007 with join 1 (not seamless), so both kinds of join appear
   00002 an exact copy of 00000, so duplicate playlists can be folded
 The playlist, clip-info, index and movie-object layouts follow the public descriptions (lw/BluRay wiki). The index and movie
-object files are signature-only stubs; the clip-info files hold a one-entry entry-point map, which is enough for listing but
-NOT enough for exact cuts. Both are named so stage 2 and 4 builders do not mistake them for complete files.
+object files are signature-only stubs; the clip-info files hold the clip's real entry-point map (stage 4), so cuts at a play item's in- and out-time can be tested.
 Test only; it is never shipped, and it writes no protection of any kind.
 """
 # os for folders, struct for bytes.
@@ -48,15 +47,17 @@ def _name(number):
 
 
 # Write one play item (plan section 3, "PlayItem"), with angle entries when the item has several clips.
-# Input: the clip numbers, the connection condition, the clip length in seconds. Output: bytes.
-def _play_item(clip_numbers, connection, seconds):
+# Input: the clip numbers, the connection condition, the clip length in seconds and an optional (in, out) span in seconds
+# (default: the whole clip). Output: bytes.
+def _play_item(clip_numbers, connection, seconds, span=None):
     """A play item, length field first."""
+    time_in, time_out = (int(round(span[0] * TICKS)), int(round(span[1] * TICKS))) if span else (0, seconds * TICKS)
     multi = len(clip_numbers) > 1
     body = _name(clip_numbers[0]) + b"M2TS"
     # 11 reserved bits, is-multi-angle bit, 4-bit connection condition.
     body += struct.pack(">H", (0x10 if multi else 0) | connection)
     # STC id, in time, out time, a zero user-operation mask, random-access flag, still mode, still time.
-    body += b"\x00" + struct.pack(">II", 0, seconds * TICKS) + bytes(8) + b"\x80\x00\x00\x00"
+    body += b"\x00" + struct.pack(">II", time_in, time_out) + bytes(8) + b"\x80\x00\x00\x00"
     if multi:
         # Number of angles, then flags: bit 1 different audios (off), bit 0 seamless angle change (on).
         body += bytes([len(clip_numbers), 0x01])
@@ -72,17 +73,19 @@ def _play_item(clip_numbers, connection, seconds):
 
 
 # Write a playlist file.
-# Input: the list of play items, seconds per clip. Output: .mpls bytes. Chapter marks are one at the start of every item.
+# Input: the list of play items (each (clips, connection) or (clips, connection, (in seconds, out seconds))), seconds per clip.
+# Output: .mpls bytes. Chapter marks are one at the start (in time) of every item.
 def build_mpls(items, seconds):
     """A playlist file."""
     # Header-after-start block: app info, play list, marks.
     app_info = struct.pack(">I", 14) + b"\x00\x01\x00\x00" + bytes(8) + b"\x00\x00"
-    play_items = b"".join(_play_item(clip_numbers, cc, seconds) for clip_numbers, cc in items)
+    play_items = b"".join(_play_item(item[0], item[1], seconds, item[2] if len(item) > 2 else None) for item in items)
     play_list = struct.pack(">IHHH", 6 + len(play_items), 0, len(items), 0) + play_items
     marks = b""
-    for index in range(len(items)):
-        # Reserved, entry-mark type 1, play item number, time (item start), no stream id, no duration.
-        marks += struct.pack(">BBHIHI", 0, 1, index, 0, 0xFFFF, 0)
+    for index, item in enumerate(items):
+        # Reserved, entry-mark type 1, play item number, time (item start, its in time), no stream id, no duration.
+        start = int(round(item[2][0] * TICKS)) if len(item) > 2 else 0
+        marks += struct.pack(">BBHIHI", 0, 1, index, start, 0xFFFF, 0)
     mark_block = struct.pack(">IH", 2 + len(marks), len(items)) + marks
     play_list_start = 40 + len(app_info)
     mark_start = play_list_start + len(play_list)
@@ -90,8 +93,29 @@ def build_mpls(items, seconds):
     return header + app_info + play_list + mark_block
 
 
-# Write a clip-information file for one clip (stub entry-point map: one entry at the start).
-# Input: the clip's stream bytes and its length in seconds. Output: .clpi bytes.
+# Find the random-access pictures of a clip: the first packet of every video picture that starts a new decoding point.
+# Input: the clip bytes. Output: a list of (time in 45 kHz ticks, source packet number), in order. Test-only reader of our own clips.
+def keyframes(stream):
+    """Entry points as a disc's clip information would list them."""
+    points = []
+    for number in range(len(stream) // 192):
+        ts = stream[number * 192 + 4:(number + 1) * 192]
+        pid = ((ts[1] & 0x1F) << 8) | ts[2]
+        if ts[0] != 0x47 or pid != 0x1011 or not ts[1] & 0x40 or not (ts[3] >> 4) & 2:
+            continue
+        # Adaptation field: length byte, flags byte (0x40 = random access), then the picture header after it.
+        if ts[4] == 0 or not ts[5] & 0x40:
+            continue
+        pes = ts[5 + ts[4]:]
+        if pes[:3] == b"\x00\x00\x01" and pes[7] & 0x80:
+            pts = (((pes[9] >> 1) & 7) << 30) | (pes[10] << 22) | ((pes[11] >> 1) << 15) | (pes[12] << 7) | (pes[13] >> 1)
+            points.append((pts >> 1, number))
+    return points
+
+
+# Write a clip-information file for one clip, with its real entry-point map (the picture start times and packet numbers).
+# Input: the clip's stream bytes and its length in seconds. Output: .clpi bytes. The map keeps the disc's own precision: times
+# are stored in steps of 256 ticks (about 5.7 ms). Clips shorter than about 11 s only (no coarse-table high bits are written).
 def build_clpi(stream, seconds):
     """A clip information file."""
     packets = len(stream) // 192
@@ -107,12 +131,15 @@ def build_clpi(stream, seconds):
         + struct.pack(">H", 0x1011) + bytes([5, 0x1B, 0x73, 0x30, 0, 0]) \
         + struct.pack(">H", 0x1100) + bytes([5, 0x81, 0x31]) + b"eng"
     program = struct.pack(">I", len(prog)) + prog
-    # Entry-point map (stub): type 1, one stream with one coarse and one fine entry at packet 0. After the stream's packet id
+    # Entry-point map: type 1, one stream with one coarse and one fine entry at packet 0. After the stream's packet id
     # come 10 reserved bits, a 4-bit map type, a 16-bit coarse count, an 18-bit fine count and a 32-bit address (80 bits),
     # then at that address: the fine table's start (12), one 8-byte coarse entry and one 4-byte fine entry.
-    stream_map = struct.pack(">IQ", 12, 0) + bytes(4)
+    points = keyframes(stream) or [(0, 0)]
+    assert all(t < (1 << 19) and n < (1 << 17) for t, n in points), "fixture clip too long for the single-coarse-entry map"
+    fine = b"".join(struct.pack(">I", (((t >> 8) & 0x7FF) << 17) | n) for t, n in points)
+    stream_map = struct.pack(">I", 12) + struct.pack(">II", 0, 0) + fine
     cpi_body = b"\x00\x01" + b"\x00\x01" + struct.pack(">H", 0x1011) \
-        + ((1 << 66) | (1 << 50) | (1 << 32) | 14).to_bytes(10, "big") + stream_map
+        + ((1 << 66) | (1 << 50) | (len(points) << 32) | 14).to_bytes(10, "big") + stream_map
     cpi = struct.pack(">I", len(cpi_body)) + cpi_body
     sequence_start = 40 + len(clip_info)
     program_start = sequence_start + len(sequence)
@@ -122,9 +149,9 @@ def build_clpi(stream, seconds):
 
 
 # Make the whole disc folder.
-# Input: folder to fill and seconds per clip. Output: the folder path.
+# Input: folder to fill, seconds per clip and optional extra playlists ({number: items}, same form as PLAYLISTS). Output: the folder path.
 # Side effects: writes index.bdmv, MovieObject.bdmv, PLAYLIST, CLIPINF and STREAM files; empty folders a disc usually has.
-def build_bluray(folder, seconds=2):
+def build_bluray(folder, seconds=2, extra_playlists=None):
     """Write the tiny multi-angle, multi-version Blu-ray folder and return its path."""
     bdmv = os.path.join(folder, "BDMV")
     for sub in ("PLAYLIST", "CLIPINF", "STREAM", "AUXDATA", "BACKUP", "META"):
@@ -140,7 +167,7 @@ def build_bluray(folder, seconds=2):
             handle.write(stream)
         with open(os.path.join(bdmv, "CLIPINF", "%05d.clpi" % number), "wb") as handle:
             handle.write(build_clpi(stream, seconds))
-    for number, items in PLAYLISTS.items():
+    for number, items in {**PLAYLISTS, **(extra_playlists or {})}.items():
         with open(os.path.join(bdmv, "PLAYLIST", "%05d.mpls" % number), "wb") as handle:
             handle.write(build_mpls(items, seconds))
     return folder

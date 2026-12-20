@@ -252,3 +252,188 @@ class ListingTests(unittest.TestCase):
         theatrical = disc_save.run_log_lines(by_id["00000"], 1, "bluray")
         self.assertIn("The join at 0:00:06 is not seamless on the disc; it was joined the same way.", director)
         self.assertFalse(any("not seamless" in line for line in theatrical))
+
+
+# A Blu-ray disc with the three play items that use only part of a clip, as playlist 00005 (see bluray_maker).
+PARTIAL = {5: [([2], 1, (1.0, 2.0)), ([2], 1, (0.5, 2.0)), ([3], 1, (0.0, 1.0))]}
+
+
+@unittest.skipUnless(HAVE_FFMPEG, "FFmpeg not found")
+class BlurayCopyTests(unittest.TestCase):
+    """The Blu-ray plan and copy."""
+
+    @classmethod
+    def setUpClass(cls):
+        """One disc with whole-clip and part-clip play items."""
+        cls.base = tempfile.mkdtemp(prefix="discsave-bd-")
+        cls.disc = bluray_maker.build_bluray(os.path.join(cls.base, "bd"), 2, PARTIAL)
+
+    @classmethod
+    def tearDownClass(cls):
+        """Remove the disc."""
+        shutil.rmtree(cls.base, True)
+
+    def clip(self, number):
+        """The bytes of one clip file."""
+        with open(os.path.join(self.disc, "BDMV", "STREAM", "%05d.m2ts" % number), "rb") as handle:
+            return handle.read()
+
+    def test_whole_clips_follow_the_angle(self):
+        """Angle 1, 2 and 3 take clips 2, 3 and 4 in the angle item; the other items are the same for every angle."""
+        for angle, clip in ((1, "00002"), (2, "00003"), (3, "00004")):
+            pieces = disc_save.bluray_pieces(self.disc, "00000", angle)
+            self.assertEqual([p["clip"] for p in pieces], ["00001", clip, "00005", "00006"])
+            self.assertTrue(all(p["whole"] and not p["trim"] and not p["prefix"] for p in pieces))
+
+    def test_copy_is_byte_exact_and_creates_no_name_from_the_disc(self):
+        """A whole clip is copied unchanged."""
+        folder = _temp(self)
+        plan = disc_save.plan_version("bluray", self.disc, {"id": "00000", "chapters": []}, 2)
+        files = disc_save.copy_plan(plan, "bluray", None, folder)
+        self.assertEqual([os.path.basename(f) for f in files], ["disc-piece-%03d.m2ts" % n for n in range(1, 5)])
+        for number, path in zip((1, 3, 5, 6), files):
+            with open(path, "rb") as handle:
+                self.assertEqual(handle.read(), self.clip(number))
+        self.assertEqual(plan["bytes"], sum(len(self.clip(n)) for n in (1, 3, 5, 6)))
+
+    def test_angle_that_does_not_exist_is_refused(self):
+        """Angle 4 of a three-angle version is refused in plain words."""
+        with self.assertRaises(disc_common.DiscError) as caught:
+            disc_save.bluray_pieces(self.disc, "00000", 4)
+        self.assertIn("3 angles", str(caught.exception))
+
+    def test_part_of_a_clip_starts_on_a_cut_point_without_a_trim(self):
+        """An in-time on a cut point (1 s) copies from that packet, adds the stream table in front and trims nothing."""
+        piece = disc_save.bluray_pieces(self.disc, "00005", 1)[0]
+        self.assertFalse(piece["whole"])
+        self.assertEqual(piece["trim"], {})
+        self.assertEqual(piece["start_byte"], 150 * 192)
+        self.assertEqual(len(piece["prefix"]), 2 * 192)
+        folder = _temp(self)
+        target = os.path.join(folder, "p.m2ts")
+        written = disc_save.copy_bluray_piece(piece, target)
+        with open(target, "rb") as handle:
+            data = handle.read()
+        self.assertEqual(written, len(data))
+        self.assertEqual(data, piece["prefix"] + self.clip(2)[150 * 192:])
+
+    def test_part_of_a_clip_between_cut_points_keeps_a_start_trim(self):
+        """An in-time of 0.5 s starts at the cut point before it and leaves 0.5 s to trim."""
+        piece = disc_save.bluray_pieces(self.disc, "00005", 1)[1]
+        self.assertEqual(piece["trim"], {"start": "0.500000"})
+        self.assertEqual(piece["start_byte"], 0)
+        self.assertEqual(piece["prefix"], b"")
+
+    def test_part_of_a_clip_ending_on_a_cut_point_stops_there(self):
+        """An out-time of 1 s ends at the next cut point's packet and needs no end trim."""
+        piece = disc_save.bluray_pieces(self.disc, "00005", 1)[2]
+        self.assertEqual(piece["end_byte"], 150 * 192)
+        self.assertEqual(piece["trim"], {})
+
+    def test_copy_mark_is_refused_and_named(self):
+        """A copy-permission mark in a unit stops the copy with the protected wording."""
+        copy = protected_looking.copy_disc(self.disc, os.path.join(_temp(self), "marked"))
+        protected_looking.mark_bluray_copy_bits(copy)
+        piece = disc_save.bluray_pieces(copy, "00000", 1)[0]
+        with self.assertRaises(disc_common.DiscProtected) as caught:
+            disc_save.copy_bluray_piece(piece, os.path.join(_temp(self), "x.m2ts"))
+        self.assertEqual(str(caught.exception), disc_common.PROTECTED_TEXT)
+
+    def test_source_is_unchanged_by_planning_and_copying(self):
+        """Nothing in the disc folder changes."""
+        before = _tree(self.disc)
+        plan = disc_save.plan_version("bluray", self.disc, {"id": "00005", "chapters": []}, 1)
+        disc_save.copy_plan(plan, "bluray", None, _temp(self))
+        self.assertEqual(_tree(self.disc), before)
+
+
+@unittest.skipUnless(HAVE_FFMPEG, "FFmpeg not found")
+class DvdCopyTests(unittest.TestCase):
+    """The DVD plan and copy."""
+
+    @classmethod
+    def setUpClass(cls):
+        """One DVD disc."""
+        cls.base = tempfile.mkdtemp(prefix="discsave-dvd-")
+        cls.folder = dvd_maker.build_dvd(os.path.join(cls.base, "dvd"), 1)
+
+    @classmethod
+    def tearDownClass(cls):
+        """Remove the disc."""
+        shutil.rmtree(cls.base, True)
+
+    def test_pieces_split_where_the_clock_restarts(self):
+        """The fixture's scenes each restart the clock without the break flag, so every scene is its own piece."""
+        disc = disc_dvd.DvdDisc(self.folder)
+        for title in (1, 2, 4):
+            pieces = disc_save.dvd_pieces(disc, title, 1)
+            self.assertEqual(len(pieces), 4, title)
+            self.assertTrue(all(len(p["segments"]) == 1 for p in pieces))
+
+    def test_one_piece_when_the_clock_continues(self):
+        """Two scenes whose clocks continue stay in one piece (checked with a stand-in disc)."""
+        class Fake:
+            """A disc whose scenes are 4 sectors each and whose clock only goes up."""
+            def angle_runs(self, title, angle):
+                return [{"vts": 1, "runs": [(0, 3)], "time_stamp_break": False, "seconds": 1.0},
+                        {"vts": 1, "runs": [(4, 7)], "time_stamp_break": False, "seconds": 1.0},
+                        {"vts": 1, "runs": [(8, 11)], "time_stamp_break": True, "seconds": 1.0}]
+
+            def read_runs(self, vts, runs):
+                for start, end in runs:
+                    for sector in range(start, end + 1):
+                        yield (b"\x00\x00\x01\xba" + dvd_maker._scr_bytes(sector * 90000) + b"\x01\x89\xc3\xf8" + bytes(2034))
+        pieces = disc_save.dvd_pieces(Fake(), 1, 1)
+        self.assertEqual([len(p["segments"]) for p in pieces], [2, 1])
+
+    def test_pieces_equal_read_runs_exactly(self):
+        """Every sector of a piece is the sector the reader hands out."""
+        disc = disc_dvd.DvdDisc(self.folder)
+        folder = _temp(self)
+        plan = disc_save.plan_version("dvd", self.folder, {"title": 1, "chapters": []}, 2, disc)
+        files = disc_save.copy_plan(plan, "dvd", disc, folder)
+        self.assertEqual([os.path.basename(f) for f in files], ["disc-piece-%03d.vob" % n for n in range(1, 5)])
+        for piece, path in zip(plan["pieces"], files):
+            with open(path, "rb") as handle:
+                self.assertEqual(handle.read(), b"".join(disc.read_runs(piece["vts"], piece["runs"])))
+        self.assertEqual(plan["bytes"], sum(os.path.getsize(f) for f in files))
+
+    def test_angles_give_different_data(self):
+        """Angle 1 and angle 2 differ in the angle scene and agree elsewhere."""
+        disc = disc_dvd.DvdDisc(self.folder)
+        one = disc_save.dvd_pieces(disc, 1, 1)
+        two = disc_save.dvd_pieces(disc, 1, 2)
+        self.assertEqual(one[0]["runs"], two[0]["runs"])
+        self.assertNotEqual(one[1]["runs"], two[1]["runs"])
+        self.assertEqual(one[2]["runs"], two[2]["runs"])
+
+    def test_chapter_starts_follow_the_path(self):
+        """Title 1 has chapters at 0, 1, 2 and 3 s on every angle; the chained title 4 has three."""
+        info = disc_dvd.describe_disc(self.folder)
+        by_id = {v["id"]: v for v in info["versions"]}
+        disc = disc_dvd.DvdDisc(self.folder)
+        for angle in (1, 2, 3):
+            segments = disc.angle_runs(1, angle)
+            self.assertEqual(disc_save.dvd_chapter_starts(by_id["title01"], segments), [0.0, 1.0, 2.0, 3.0])
+        self.assertEqual(disc_save.dvd_chapter_starts(by_id["title04"], disc.angle_runs(4, 1)), [0.0, 1.0, 2.0])
+
+    def test_scrambled_pack_stops_the_copy(self):
+        """A pack with the scrambled mark in a piece raises the protected wording (stand-in disc, so the reader's own check is skipped)."""
+        sector = bytearray(2048)
+        sector[0:4] = b"\x00\x00\x01\xba"
+        sector[14:18] = b"\x00\x00\x01\xe0"
+        sector[0x14] = 0x10
+
+        class Fake:
+            """Hands out one marked sector."""
+            def read_runs(self, vts, runs):
+                yield bytes(sector)
+        with self.assertRaises(disc_common.DiscProtected):
+            disc_save.copy_dvd_piece(Fake(), {"vts": 1, "runs": [(0, 0)]}, os.path.join(_temp(self), "p.vob"))
+
+    def test_marked_disc_is_refused_before_any_piece(self):
+        """The reader's own check refuses a scrambled-looking copy."""
+        copy = protected_looking.copy_disc(self.folder, os.path.join(_temp(self), "marked"))
+        protected_looking.mark_dvd_scrambled(copy)
+        with self.assertRaises(disc_common.DiscProtected):
+            disc_save.dvd_pieces(disc_dvd.DvdDisc(copy), 1, 1)

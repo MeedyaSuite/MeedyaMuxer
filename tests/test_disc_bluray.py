@@ -277,15 +277,18 @@ class DamagedAndMissingTests(unittest.TestCase):
         self.assertTrue(info["errors"])
 
     def test_clip_information_values(self):
-        """Packets, length and streams of a real clip file; the stub entry point map has one entry."""
+        """Packets, length and streams of a real clip file; the entry point map (stage 4) lists the clip's two pictures that start a decoding point, at 0 s and about 1 s."""
         stream = clips.bluray_clip("red", 2, 520)
         info = disc_bluray.parse_clpi(bluray_maker.build_clpi(stream, 2))
         self.assertEqual(info["packets"], len(stream) // 192)
         self.assertEqual(info["duration_ticks"], 2 * 45000)
         self.assertEqual([s["codec"] for s in info["streams"]], ["H.264", "Dolby Digital"])
         self.assertEqual(info["streams"][1]["language"], "eng")
-        self.assertEqual(info["entry_point_count"], 1)
-        self.assertEqual(info["entry_points"][0][1], 0)
+        self.assertEqual(info["entry_point_count"], 2)
+        # The first cut point sits after the stream tables (a few packets in); the second is one second in (45,000 ticks, in
+        # steps of 256, so 45,056).
+        self.assertEqual(info["entry_points"][0][0], 0)
+        self.assertEqual(info["entry_points"][1][0], 45056)
 
 
 @unittest.skipUnless(clips.ffmpeg_available(), "FFmpeg not found")
