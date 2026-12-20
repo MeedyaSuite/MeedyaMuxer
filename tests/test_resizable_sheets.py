@@ -51,6 +51,7 @@ SHEETS = {
     'TrimPlayerView': 'trimPlayer',
     'QueueFileEditor': 'queueFileOptions',
     'CatalogQuestionSheet': 'catalogQuestion',
+    'DiscSheet': 'discSheet',
 }
 
 # A sheet's view that only wraps another view: the wrapped view carries the modifier. Here ChapterEditorView is only a shell and

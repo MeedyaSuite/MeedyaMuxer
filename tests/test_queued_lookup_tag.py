@@ -309,7 +309,7 @@ class AppSide(unittest.TestCase):
         self.assertIn('let isTags = activeJob?.jobKind == .metadataSave || activeJob?.jobKind == .lookupTag', APP)
 
     def test_a_lookup_row_has_no_edit(self):
-        self.assertIn('if job.jobKind != .iamfCopy && job.jobKind != .lookupTag {', APP)
+        self.assertIn('if job.jobKind != .iamfCopy && job.jobKind != .lookupTag && job.jobKind != .discSave {', APP)  # a disc save row has no edit either
         self.assertIn('case .lookupTag:', block(APP, 'func editPendingJob(', 'private func editRemuxJob'))
 
     def test_the_catalog_lookup_may_ask_in_the_app_panel(self):
