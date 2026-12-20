@@ -103,7 +103,7 @@ class DvdFixtureTests(unittest.TestCase):
 
     def test_angle_slices_interleave_and_walk_back(self):
         """Following the next-slice pointers from each angle's first slice stays inside that angle, covers every slice of it,
-        ends at the cell's last slice, and the three angles never share a sector."""
+        ends at the cell's last unit, and the three angles never share a sector. Each slice is two units long."""
         walks = self.info["walks"]
         self.assertEqual(sorted(walks), [2, 3, 4, 6, 7])
         cells = {p: c for p, c in zip(self.info["chains"][0]["positions"], self.info["chains"][0]["cells"])}
@@ -111,15 +111,34 @@ class DvdFixtureTests(unittest.TestCase):
         for cell in (2, 3, 4):
             walk = walks[cell]
             self.assertEqual(len(walk), dvd_maker.ANGLE_SLICES)
-            self.assertEqual(walk[-1], cells[cell]["last_start"])
-            for nav in walk:
-                self.assertEqual(self.info["cell_of_nav"][nav], cell)
-                self.assertEqual(self.info["nav_ilvu_flag"][nav], 1)
-            self.assertFalse(used & set(walk))
-            used |= set(walk)
-        # The slices of the angles alternate: angle 1, 2, 3, 1, 2, 3 in file order.
+            # The last slice ends where the cell ends.
+            self.assertEqual(walk[-1] + self.info["nav_slice_end"][walk[-1]], cells[cell]["last_end"])
+            for start in walk:
+                end = start + self.info["nav_slice_end"][start]
+                inside = [n for n in self.info["navs"] if start <= n <= end]
+                self.assertEqual(len(inside), 2)
+                self.assertEqual([self.info["cell_of_nav"][n] for n in inside], [cell, cell])
+                # First unit 0x6000, last unit 0x5000: libdvdnav follows the angle table only at 0x5000.
+                self.assertEqual([self.info["nav_category"][n] & 0xF000 for n in inside], [0x6000, 0x5000])
+                used |= set(inside)
         order = [self.info["cell_of_nav"][n] for n in sorted(used)]
-        self.assertEqual(order, [2, 3, 4] * dvd_maker.ANGLE_SLICES)
+        self.assertEqual(order, [2, 2, 3, 3, 4, 4] * dvd_maker.ANGLE_SLICES)
+        self.assertEqual(len(used), 6 * dvd_maker.ANGLE_SLICES)
+
+    def test_next_and_previous_unit_words(self):
+        """Each unit points to the next unit of the same cell, 0x3FFFFFFF at the cell's last; previous likewise at its first."""
+        navs = self.info["navs"]
+        for cell in range(1, 8):
+            lane = [n for n in navs if self.info["cell_of_nav"][n] == cell]
+            for index, nav in enumerate(lane):
+                if index + 1 < len(lane):
+                    self.assertEqual(self.info["nav_next"][nav], 0x80000000 | (lane[index + 1] - nav))
+                else:
+                    self.assertEqual(self.info["nav_next"][nav], 0x3FFFFFFF)
+                if index:
+                    self.assertEqual(self.info["nav_prev"][nav], 0x80000000 | (nav - lane[index - 1]))
+                else:
+                    self.assertEqual(self.info["nav_prev"][nav], 0x3FFFFFFF)
 
     def test_angle_table_points_at_each_angle(self):
         """The first slice's angle table says where angles 1 to 3 continue; the other six entries are empty."""
@@ -205,12 +224,12 @@ class BlurayFixtureTests(unittest.TestCase):
                 self.assertEqual(handle.read(8), sig)
 
     def test_theatrical_playlist(self):
-        """Four items; the second has three angles with seamless angle change; joins 1, 6, 5, 6."""
+        """Four items; the second has three angles with seamless angle change; joins 1, 5, 5, 5."""
         mpls = self.playlist(0)
         self.assertEqual(mpls["signature"], b"MPLS0200")
         items = mpls["items"]
         self.assertEqual([i["clip"] for i in items], ["00001", "00002", "00005", "00006"])
-        self.assertEqual([i["connection"] for i in items], [1, 6, 5, 6])
+        self.assertEqual([i["connection"] for i in items], [1, 5, 5, 5])
         self.assertEqual([i["multi"] for i in items], [False, True, False, False])
         self.assertEqual(items[1]["angles"], ["00003", "00004"])
         self.assertTrue(items[1]["seamless_angle_change"])

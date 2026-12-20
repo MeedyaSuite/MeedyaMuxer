@@ -59,7 +59,7 @@ def read_dvd(folder):
     result["titles"] = []
     for index in range(count):
         kind, angles, chapters, _mask, vts, vts_title, _start = struct.unpack_from(">BBHHBBI", vmg, 2048 + 8 + index * 12)
-        result["titles"].append({"not_sequential": bool(kind & 1), "angles": angles, "chapters": chapters, "vts": vts,
+        result["titles"].append({"not_sequential": bool(kind & 0x40), "angles": angles, "chapters": chapters, "vts": vts,
                                  "vts_title": vts_title})
     # Chain table.
     pgci_sector = struct.unpack_from(">I", ifo, 0xCC)[0]
@@ -67,10 +67,11 @@ def read_dvd(folder):
     chain_count = struct.unpack_from(">H", ifo, base)[0]
     result["chains"] = []
     for index in range(chain_count):
-        category, offset = struct.unpack_from(">II", ifo, base + 8 + index * 8)
+        entry_id, block, _mask, offset = struct.unpack_from(">BBHI", ifo, base + 8 + index * 8)
         chain = _parse_pgc(ifo, base + offset)
-        chain["entry"] = bool(category & 0x80000000)
-        chain["title"] = (category >> 16) & 0x7F
+        chain["entry"] = bool(entry_id & 0x80)
+        chain["title"] = entry_id & 0x7F
+        chain["block_byte"] = block
         result["chains"].append(chain)
     # Chapter map.
     ptt_base = struct.unpack_from(">I", ifo, 0xC8)[0] * 2048
@@ -121,7 +122,11 @@ def read_dvd(folder):
                 raw = vob[cell["first"] * 2048:(cell["first"] + 1) * 2048]
                 result["angle_tables"][cell_number] = [struct.unpack_from(">IH", raw, 0x407 + 0xB4 + 6 * i) for i in range(9)]
     result["cell_of_nav"] = {n: vob[n * 2048 + 0x407 + 0x1B] for n in navs}
-    result["nav_ilvu_flag"] = {n: struct.unpack_from(">H", vob, n * 2048 + 0x407 + 0x20)[0] >> 15 for n in navs}
+    # Raw 16-bit category, end of slice, and the next/previous unit words of every navigation pack.
+    result["nav_category"] = {n: struct.unpack_from(">H", vob, n * 2048 + 0x407 + 0x20)[0] for n in navs}
+    result["nav_slice_end"] = {n: struct.unpack_from(">I", vob, n * 2048 + 0x407 + 0x22)[0] for n in navs}
+    result["nav_next"] = {n: struct.unpack_from(">I", vob, n * 2048 + 0x407 + 0x13A)[0] for n in navs}
+    result["nav_prev"] = {n: struct.unpack_from(">I", vob, n * 2048 + 0x407 + 0x13E)[0] for n in navs}
     return result
 
 
