@@ -399,11 +399,12 @@ class BlurayCopyTests(unittest.TestCase):
         self.assertEqual(piece["start_byte"], 0)
         self.assertEqual(piece["prefix"], b"")
 
-    def test_part_of_a_clip_ending_on_a_cut_point_stops_there(self):
-        """An out-time of 1 s ends at the next cut point's packet and needs no end trim."""
+    def test_part_of_a_clip_ending_on_a_cut_point_goes_on_to_the_next_one(self):
+        """An out-time of 1 s sits on the cut point at 1 s, so the copy goes on past it (to the next cut point, here the end of
+        the clip) and the end is trimmed exactly at 1 s."""
         piece = disc_save.bluray_pieces(self.disc, "00005", 1)[2]
-        self.assertEqual(piece["end_byte"], 150 * 192)
-        self.assertEqual(piece["trim"], {})
+        self.assertEqual(piece["end_byte"], os.path.getsize(piece["path"]) // 192 * 192)
+        self.assertEqual(piece["trim"], {"end": "1.000000"})
 
     def test_copy_mark_is_refused_and_named(self):
         """A copy-permission mark in a unit stops the copy with the protected wording."""

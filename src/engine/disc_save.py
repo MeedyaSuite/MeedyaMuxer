@@ -514,7 +514,10 @@ def bluray_pieces(root, version_id, angle):
                                 "cannot be saved exactly." % (number, clip))
             start = [p for p in points if p[0] <= item["in"] + ENTRY_STEP]
             start = start[-1] if start else points[0]
-            stop = next((p for p in points if p[0] >= item["out"] - ENTRY_STEP and p[1] > start[1]), None)
+            # Copy through the NEXT cut point after the out-time (a cut point within one step of it counts as on it): the sound
+            # and the last pictures of an item that ends on a cut point are stored after that cut point's own packet, so
+            # stopping at it would lose them. The out-time is then trimmed exactly.
+            stop = next((p for p in points if p[0] > item["out"] + ENTRY_STEP and p[1] > start[1]), None)
             first = start is points[0]
             piece["start_byte"] = 0 if first else start[1] * PACKET
             if not first:
@@ -524,9 +527,8 @@ def bluray_pieces(root, version_id, angle):
             origin = start[0]
             if item["in"] > origin and item["in"] - origin > ENTRY_STEP:
                 piece["trim"]["start"] = _seconds_text(item["in"] - origin)
-            # An out-time on the next cut point, or at the clip's end, needs no end trim.
-            if (stop is None and clip_end is not None and item["out"] < clip_end - SLACK_TICKS) or \
-                    (stop is not None and stop[0] - item["out"] > ENTRY_STEP):
+            # Only an out-time at the clip's own end (nothing follows it) needs no end trim; anywhere else the end is trimmed.
+            if not (stop is None and (clip_end is None or item["out"] >= clip_end - SLACK_TICKS)):
                 piece["trim"]["end"] = _seconds_text(item["out"] - origin)
             piece["bytes"] = len(piece["prefix"]) + piece["end_byte"] - piece["start_byte"]
         pieces.append(piece)

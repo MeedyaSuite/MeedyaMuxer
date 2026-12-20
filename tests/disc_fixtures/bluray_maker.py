@@ -148,15 +148,37 @@ def build_clpi(stream, seconds):
     return header + clip_info + sequence + program + cpi
 
 
+# Make a clip's sound arrive later in the file than its picture, as it does on real discs (the picture is sent ahead of the time it
+# is shown). Each sound packet is moved on by the number of packets that make up `lag` seconds of this clip.
+# Input: the clip bytes, its length in seconds and the lag in seconds (0 leaves it alone). Output: bytes of the same length.
+def delay_audio(stream, seconds, lag):
+    """Move every sound packet later in the file; nothing is added or removed."""
+    if not lag:
+        return stream
+    packets = [stream[at:at + 192] for at in range(0, len(stream), 192)]
+    shift = int(len(packets) / seconds * lag)
+    out, waiting = [], []
+    for number, packet in enumerate(packets):
+        pid = ((packet[5] & 0x1F) << 8) | packet[6]
+        if pid == 0x1100:
+            waiting.append((number + shift, packet))
+        else:
+            out.append(packet)
+        while waiting and waiting[0][0] <= number:
+            out.append(waiting.pop(0)[1])
+    out += [packet for _due, packet in waiting]
+    return b"".join(out)
+
+
 # Make the whole disc folder.
 # Input: folder to fill, seconds per clip and optional extra playlists ({number: items}, same form as PLAYLISTS). Output: the folder path.
 # Side effects: writes index.bdmv, MovieObject.bdmv, PLAYLIST, CLIPINF and STREAM files; empty folders a disc usually has.
-def build_bluray(folder, seconds=2, extra_playlists=None):
+def build_bluray(folder, seconds=2, extra_playlists=None, audio_lag=0.0):
     """Write the tiny multi-angle, multi-version Blu-ray folder and return its path."""
     bdmv = os.path.join(folder, "BDMV")
     for sub in ("PLAYLIST", "CLIPINF", "STREAM", "AUXDATA", "BACKUP", "META"):
         os.makedirs(os.path.join(bdmv, sub), exist_ok=True)
-    streams = {number: clips.bluray_clip(colour, seconds, pitch) for number, (colour, pitch) in CLIPS.items()}
+    streams = {number: delay_audio(clips.bluray_clip(colour, seconds, pitch), seconds, audio_lag) for number, (colour, pitch) in CLIPS.items()}
     # Signature-only stubs for the index and movie object files.
     with open(os.path.join(bdmv, "index.bdmv"), "wb") as handle:
         handle.write(b"INDX0200" + struct.pack(">II", 40, 0) + bytes(24))

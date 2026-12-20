@@ -172,7 +172,7 @@ class DiscSaveMediaTests(unittest.TestCase):
             result = self.save({"type": "folder", "path": self.bd}, "00005", 1, "part.mp4")
         self.assertIsNone(result.failed, result.failed)
         self.assertEqual([t.get("start") for t in seen[0]["trims"]], [None, "0.500000", None])
-        self.assertEqual([t.get("end") for t in seen[0]["trims"]], [None, None, None])
+        self.assertEqual([t.get("end") for t in seen[0]["trims"]], [None, None, "1.000000"])
         # MP4 can start exactly between keyframes: 1 s + 1.5 s + 1 s, within a frame of each cut.
         self.assertAlmostEqual(float(info(result.destination)["format"]["duration"]), 3.5, delta=0.1)
 
@@ -448,3 +448,69 @@ class DiscSaveMediaTests(unittest.TestCase):
         self.assertIn("Film DVD (Version 1, angle 1).mkv", names)
         self.assertEqual(os.listdir(self.out), [])
         self.assertNotIn(os.path.realpath(self.iso), attached())
+
+
+# Play items that start and end exactly on the clip's cut points (1 s and 2 s of a 3 s clip), as playlist 00007.
+ON_CUT_POINTS = {7: [([2], 1, (1.0, 2.0))], 8: [([2], 1, (0.0, 1.0)), ([2], 1, (1.0, 3.0))]}
+
+
+@unittest.skipUnless(TOOLS, "FFmpeg and MKVToolNix are needed")
+class BlurayCutPointTests(unittest.TestCase):
+    """A part-clip play item that ends exactly on a cut point keeps its last frames and sound (review item 7)."""
+
+    @classmethod
+    def setUpClass(cls):
+        """A 3-second-per-clip disc whose playlists start and end on cut points."""
+        cls.base = tempfile.mkdtemp(prefix="discsave-cut-")
+        cls.bd = bluray_maker.build_bluray(os.path.join(cls.base, "Cut BD"), 3, ON_CUT_POINTS, audio_lag=0.6)
+        # The same without the sound lag: for the join test (the sound that comes before a cut is a separate matter, issue #642).
+        cls.plain = bluray_maker.build_bluray(os.path.join(cls.base, "Plain BD"), 3, ON_CUT_POINTS)
+
+    @classmethod
+    def tearDownClass(cls):
+        """Remove the disc."""
+        shutil.rmtree(cls.base, True)
+
+    def save(self, version, name, disc=None):
+        """Save the version (an MP4 when the name says so) and return the ffprobe data."""
+        out = tempfile.mkdtemp(prefix="discsave-cutout-")
+        self.addCleanup(shutil.rmtree, out, True)
+        destination = os.path.join(out, name)
+        job = {"source": {"type": "folder", "path": disc or self.bd}, "kind": "disc", "version": version, "angle": 1,
+               "destination": destination}
+        failed = None
+        with mock.patch.object(worker, "start_run_log", return_value=(os.path.join(out, "log"), None)), \
+                mock.patch.object(worker, "close_run_log"), mock.patch("sys.stdout", io.StringIO()), \
+                mock.patch.object(worker, "report_failure") as report:
+            try:
+                worker.run_disc_save_job(job)
+            except SystemExit:
+                failed = str(report.call_args.args[1]) if report.call_args else "failed"
+        self.assertIsNone(failed, failed)
+        self.last_path = destination
+        return info(destination)
+
+    def ends(self, data):
+        """((start, end) of the picture, (start, end) of the sound) in seconds, from the packets of the saved file."""
+        found = {}
+        for kind in ("video", "audio"):
+            raw = subprocess.run(["ffprobe", "-v", "error", "-select_streams", kind[0], "-show_entries", "packet=pts_time,duration_time",
+                                  "-of", "json", self.last_path], stdout=subprocess.PIPE, check=True).stdout
+            packets = json.loads(raw)["packets"]
+            found[kind] = (min(float(p["pts_time"]) for p in packets),
+                           max(float(p["pts_time"]) + float(p.get("duration_time") or 0) for p in packets))
+        return found["video"], found["audio"]
+
+    def test_item_ending_on_a_cut_point_keeps_its_last_frames_and_sound(self):
+        """In = 1 s and out = 2 s, both on cut points: one second of picture, and the sound is as long (within a frame)."""
+        data = self.save("00007", "cut.mp4")
+        video, audio = self.ends(data)
+        self.assertAlmostEqual(video[1] - video[0], 1.0, delta=0.1)
+        self.assertGreaterEqual(audio[1], video[1] - 0.05)
+
+    def test_two_items_on_cut_points_join_with_no_gap(self):
+        """0-1 s then 1-3 s of the same clip: three seconds, no hole at the join, sound as long as the picture."""
+        data = self.save("00008", "two.mkv", self.plain)
+        video, audio = self.ends(data)
+        self.assertAlmostEqual(video[1] - video[0], 3.0, delta=0.1)
+        self.assertGreaterEqual(audio[1], video[1] - 0.05)
