@@ -29,6 +29,7 @@ Main entry points:
 """
 # contextlib builds the mount helper; os and re handle folders and names; struct reads big-endian numbers.
 import contextlib
+import hashlib
 import logging
 import os
 import plistlib
@@ -663,63 +664,206 @@ OPEN_FAILED_TEXT = "The disc image could not be opened. It may be damaged or in 
 LOG = logging.getLogger(__name__)
 
 
-# Mount a disc image read-only for the length of a `with` block and always detach what WE attached afterwards.
+# Where the per-image lock files live: the same claims folder the other file claims use (D-326), on the startup disk.
+# Input: none. Output: a folder path. No side effects. Tests replace this function with a scratch folder.
+def _lock_dir():
+    """The folder that holds `disc-image-<hash>.lock` and `.orphan` files."""
+    import file_claims
+    return str(file_claims.folder())
+
+
+# One user of an image's mount, counted by a shared file lock (D-484 follow-up). Every user (the one that attached and every one
+# that borrowed our mount) holds a SHARED lock on `disc-image-<sha1 of the real path>.lock` for the whole time it reads. When a user
+# lets go it tries an EXCLUSIVE lock without waiting: only the last user gets it, and only the last user may detach. A mount made by
+# another MeedyaMuxer helper that was still in use when its maker finished is left attached with a small `.orphan` marker file
+# that names its device, so the last user detaches it even though that user only borrowed it. A mount made by the person is never
+# in a marker and is never detached. If the lock folder cannot be used the lock is a no-op and the old rule applies (the helper
+# that attached detaches its own attach, never with -force).
+class _ImageUse:
+    """Shared-lock bookkeeping for one image path."""
+
+    # Input: the ISO path. Side effects: makes the lock folder and opens and share-locks the lock file (waits while another
+    # helper is detaching, which is brief).
+    def __init__(self, iso_path):
+        import fcntl
+        self._fcntl = fcntl
+        digest = hashlib.sha1(os.path.realpath(iso_path).encode("utf-8", "replace")).hexdigest()
+        self.fd = None
+        self.lock_path = self.orphan_path = None
+        try:
+            folder = _lock_dir()
+            os.makedirs(folder, exist_ok=True)
+            self.lock_path = os.path.join(folder, "disc-image-%s.lock" % digest)
+            self.orphan_path = os.path.join(folder, "disc-image-%s.orphan" % digest)
+            self.fd = os.open(self.lock_path, os.O_RDWR | os.O_CREAT, 0o600)
+            fcntl.flock(self.fd, fcntl.LOCK_SH)
+        except OSError:
+            if self.fd is not None:
+                os.close(self.fd)
+            self.fd = None
+
+    # Whether the lock works (False: no counting is possible).
+    def counting(self):
+        return self.fd is not None
+
+    # The device a helper of ours left attached for this image, or None. Output: a device name.
+    def orphan_device(self):
+        try:
+            with open(self.orphan_path, "r", encoding="utf-8") as handle:
+                return handle.read().strip() or None
+        except (OSError, TypeError):
+            return None
+
+    # Record that a mount of ours is still attached while others read it. Input: the device. Side effects: writes the marker.
+    def mark_orphan(self, device):
+        try:
+            with open(self.orphan_path, "w", encoding="utf-8") as handle:
+                handle.write(device or "")
+        except (OSError, TypeError):
+            pass
+
+    # Remove the marker.
+    def clear_orphan(self):
+        try:
+            os.unlink(self.orphan_path)
+        except (OSError, TypeError):
+            pass
+
+    # Let go of our shared lock and try for the exclusive one without waiting. Output: True when we are the last user (we then
+    # hold the exclusive lock until close()). With no working lock it answers True for the helper that attached (the old rule).
+    def last_user(self):
+        if self.fd is None:
+            return True
+        try:
+            self._fcntl.flock(self.fd, self._fcntl.LOCK_UN)
+            self._fcntl.flock(self.fd, self._fcntl.LOCK_EX | self._fcntl.LOCK_NB)
+            return True
+        except OSError:
+            # Someone else still reads; take the shared lock back (we are not finished until close()).
+            try:
+                self._fcntl.flock(self.fd, self._fcntl.LOCK_SH)
+            except OSError:
+                pass
+            return False
+
+    # Give up whatever lock is held and close the file.
+    def close(self):
+        if self.fd is not None:
+            try:
+                os.close(self.fd)
+            except OSError:
+                pass
+            self.fd = None
+
+
+# The devices that are attached right now as this image (so a leftover marker naming some other device is never obeyed).
+# Input: the image path. Output: a set of device names. Side effects: runs hdiutil.
+def _devices_named_for(iso_path):
+    """Every device of this image."""
+    real = os.path.realpath(iso_path)
+    return {device for path, devices, _mount in (_attached_images() or []) if path == real for device in devices}
+
+
+# Finish with a mount (ours or borrowed) once the block is over. Input: the use record, the image path, the device we attached (None
+# when we only borrowed), the mount folder, the devices that existed before ours. Output: True when nothing is left attached that
+# ours should have removed. Side effects: may detach (never with -force unless we hold the exclusive lock, i.e. we are the last user).
+def _finish_use(use, iso_path, device, mount, before):
+    """Detach only when we are the last user, and only what a MeedyaMuxer helper attached."""
+    interrupted = None
+    result = True
+    with _held():
+        try:
+            if device and use.counting():
+                # Marker first, while we still hold the shared lock, so a user that finishes between now and our own attempt
+                # sees it (see the order argued in the follow-up notes).
+                use.mark_orphan(device)
+            if use.last_user():
+                target = device or use.orphan_device()
+                if target and target in _devices_named_for(iso_path):
+                    result = _release(iso_path, target, None, before if device else None)
+                use.clear_orphan()
+        except BaseException as stop:
+            interrupted = stop
+        finally:
+            use.close()
+    if interrupted is not None:
+        raise interrupted
+    return result
+
+
+# Mount a disc image read-only for the length of a `with` block and detach it when the last user is done.
 # Input: the ISO path. Output: the mount folder (a string). Side effects: runs hdiutil; never writes to the image.
-# If somebody else (the person, in Finder) already has the image attached, that mount is borrowed: it is read, never detached.
-# Every exit path detaches our own attach (attach with no volume, attach time-out, a stop arriving at any moment, an error inside the
-# block); a detach that fails is retried with -force. Only devices that were not attached before ours are ever detached by
-# searching. If it still fails after a good run the person is told plainly to eject it themselves; after a failed run (a refusal
-# or a stop) the original problem is kept and the note goes to the error output.
+# If somebody else (the person, in Finder) already has the image attached, that mount is borrowed: it is read, never detached. If
+# another MeedyaMuxer helper has it attached, that mount is borrowed too and shared by a lock count (see _ImageUse). Every exit path
+# lets our use go (attach with no volume, attach time-out, a stop arriving at any moment, an error inside the block). If it still
+# fails after a good run the person is told plainly to eject it themselves; after a failed run (a refusal or a stop) the original
+# problem is kept and the note goes to the error output.
 @contextlib.contextmanager
 def mounted_image(iso_path):
-    """Attach with `hdiutil attach -readonly -nobrowse -noautoopen`, yield the mount point, detach ours in every case."""
-    # A mount that somebody else made is used as it is and left alone.
-    borrowed = _borrowed_mount(iso_path)
-    if borrowed:
-        yield borrowed
-        return
-    # The devices that exist before ours, so a cleanup can tell ours from anybody else's (None: could not ask, so no searching).
-    before = _all_devices()
-    device, mount = None, None
+    """Attach with `hdiutil attach -readonly -nobrowse -noautoopen`, yield the mount point, detach ours when the last user is done."""
+    use = _ImageUse(iso_path)
     try:
-        # The attach and the reading of its answer cannot be cut in half by a stop.
-        with _held():
-            code, out, error = _hdiutil(["attach", "-readonly", "-nobrowse", "-noautoopen", "-plist", iso_path])
-            if code is None:
-                # The attach may have finished after we gave up on it; look for it and let it go.
-                _release(iso_path, None, None, before)
-                raise DiscFormatError("The disc image took too long to open, so it was not used.")
-            if code != 0:
-                LOG.debug("hdiutil attach failed: %s", error)
-                problem = DiscFormatError(OPEN_FAILED_TEXT)
-                problem.detail = error
-                raise problem
+        borrowed = _borrowed_mount(iso_path)
+        if borrowed:
+            # Borrowed: a person's mount (never detached) or an orphan of ours that the last user detaches.
             try:
-                entities = plistlib.loads(out).get("system-entities", [])
-                devices = [e["dev-entry"] for e in entities if "dev-entry" in e]
-                device = devices[0] if devices else None
-                mount = next((e["mount-point"] for e in entities if e.get("mount-point")), None)
-            except Exception:
-                pass
-            if not mount:
-                _release(iso_path, device, None, before)
-                raise DiscFormatError("The disc image opened but has no readable volume.")
-    except BaseException:
-        # A stop that was held back arrives here when the protected block ends: let our attach go before it carries on.
-        # The attach may have happened without the answer being read (a stop landed in between): look for it by what is new.
+                yield borrowed
+            except BaseException:
+                _finish_use(use, iso_path, None, borrowed, None)
+                raise
+            if not _finish_use(use, iso_path, None, borrowed, None):
+                raise DiscFormatError("The disc image could not be released. Please eject it yourself (its volume may still be shown).")
+            return
+        # The devices that exist before ours, so a cleanup can tell ours from anybody else's (None: could not ask, so no searching).
+        before = _all_devices()
+        device, mount = None, None
         try:
-            _release(iso_path, device, mount, before)
+            # The attach and the reading of its answer cannot be cut in half by a stop.
+            with _held():
+                code, out, error = _hdiutil(["attach", "-readonly", "-nobrowse", "-noautoopen", "-plist", iso_path])
+                if code is None:
+                    # The attach may have finished after we gave up on it; look for it and let it go.
+                    _release(iso_path, None, None, before)
+                    raise DiscFormatError("The disc image took too long to open, so it was not used.")
+                if code != 0:
+                    LOG.debug("hdiutil attach failed: %s", error)
+                    problem = DiscFormatError(OPEN_FAILED_TEXT)
+                    problem.detail = error
+                    raise problem
+                try:
+                    entities = plistlib.loads(out).get("system-entities", [])
+                    devices = [e["dev-entry"] for e in entities if "dev-entry" in e]
+                    device = devices[0] if devices else None
+                    mount = next((e["mount-point"] for e in entities if e.get("mount-point")), None)
+                except Exception:
+                    devices = []
+                # An image that was attached without a volume gives back the SAME device: it is somebody else's, never ours.
+                if before is not None and set(devices) & set(before):
+                    device = None
+                    if not mount:
+                        raise DiscFormatError("The disc image opened but has no readable volume.")
+                elif not mount:
+                    _release(iso_path, device, None, before)
+                    raise DiscFormatError("The disc image opened but has no readable volume.")
         except BaseException:
-            pass
-        raise
-    try:
-        yield mount
-    except BaseException:
-        if not _release(iso_path, device, mount, before):
-            sys.stderr.write("The disc image could not be released. Please eject it yourself (its volume may still be shown).\n")
-        raise
-    if not _release(iso_path, device, mount, before):
-        raise DiscFormatError("The disc image could not be released. Please eject it yourself (its volume may still be shown).")
+            # A stop that was held back arrives here when the protected block ends: let our attach go before it carries on.
+            # The attach may have happened without the answer being read (a stop landed in between): look for it by what is new.
+            try:
+                _release(iso_path, device, mount, before)
+            except BaseException:
+                pass
+            use.close()
+            raise
+        try:
+            yield mount
+        except BaseException:
+            if not _finish_use(use, iso_path, device, mount, before):
+                sys.stderr.write("The disc image could not be released. Please eject it yourself (its volume may still be shown).\n")
+            raise
+        if not _finish_use(use, iso_path, device, mount, before):
+            raise DiscFormatError("The disc image could not be released. Please eject it yourself (its volume may still be shown).")
+    finally:
+        use.close()
 
 
 # The key that says two playlists are the same: every play item's clips, times and join type.
