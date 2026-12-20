@@ -26184,12 +26184,87 @@ def trim_join_clip(source, movie, start, end, folder, packets=None, quicktime=Fa
 # Audio formats that can be produced to match another clip.
 # Audio formats a clip's sound can be converted to when joining needs the clips to match: code name to the name people see.
 JOIN_AUDIO_TARGETS = {'ac3': 'Dolby Digital', 'eac3': 'Dolby Digital Plus',
-                      'pcm_s16le': 'PCM 16-bit', 'pcm_s24le': 'PCM 24-bit'}
+                      'pcm_s16le': 'PCM 16-bit', 'pcm_s24le': 'PCM 24-bit', 'flac': 'FLAC'}
 
 
 # A lossless target avoids adding a second round of lossy compression to any clip.
 # -1 is a marker meaning 'lossless', as opposed to a real bit rate.
 LOSSLESS_AUDIO = -1
+# The same idea for lossless FLAC (#661): the choice that converts every differing track to FLAC, which keeps the sound exactly and is
+# about half the size of PCM.
+LOSSLESS_FLAC = -2
+# Both lossless choices; neither is a clip number.
+LOSSLESS_CHOICES = (LOSSLESS_AUDIO, LOSSLESS_FLAC)
+
+
+# is_lossless_target: True when a join audio target keeps the sound exactly (PCM or FLAC). Input: codec name.
+def is_lossless_target(codec):
+    # PCM comes in many widths, all named pcm_...; FLAC is the one other lossless target.
+    return str(codec).startswith('pcm_') or codec == 'flac'
+
+
+# Frame settings read from a source track, kept so the gate does not run ffprobe again for the same track (#661).
+JOIN_GATE_SETTINGS = {}
+
+
+# join_track_settings: the unique-feature settings (dialogue level, marks, downmix levels) of a Dolby or DTS track, or {} when
+# the track is not one of those or cannot be read. Inputs: the file and its probed track. Side effect: runs ffprobe once per
+# track, then remembers the answer.
+def join_track_settings(path, track):
+    # Only Dolby and DTS frames state these settings; for everything else there is nothing to read.
+    if track.get('codec_name') not in ('ac3', 'eac3', 'dts'):
+        # Nothing stated.
+        return {}
+    # Remember by file, track and the file's size and time, so a rewritten file is read again.
+    try:
+        stat = Path(path).stat()
+        key = (str(path), track['index'], stat.st_size, stat.st_mtime_ns)
+    # A file that is not there (a test, or a moved file) is read each time and never remembered.
+    except OSError:
+        key = None
+    # Already read.
+    if key in JOIN_GATE_SETTINGS:
+        # Reuse it.
+        return JOIN_GATE_SETTINGS[key]
+    # Read the first frame with the full reader; None means it could not be read.
+    found = reencode.first_settings(tool('ffmpeg'), tool('ffprobe'), path, track['index'], track['codec_name']) or {}
+    # Remember it when the file exists.
+    if key:
+        # Store.
+        JOIN_GATE_SETTINGS[key] = found
+    # Return the settings.
+    return found
+
+
+# join_gate: asks the central gate (audio_reencode.join_target_gate) whether a track may be converted to the format of the
+# track it must match. Inputs: the file, the clip's track and the target track. Output: the gate's answer. The speaker
+# arrangement and sample rate are judged by the join's own checks, so the gate looks at the sound's labels and spatial sound only.
+# Auro-3D tracks are decided by auro_blocker (they survive in same-rate 24-bit PCM), so they are not judged here.
+def join_gate(source, track, target):
+    # Not a format the table knows (or generated silence, which has no labels): nothing to judge.
+    if target['codec_name'] not in reencode.JOIN_TARGET_CARRIES or track.get('generated') or auro_protection(track):
+        # Allowed, nothing to list.
+        return {'allowed': True, 'reasons': [], 'losses': []}
+    # The track as it will be written: the target's speakers, the track's own sound.
+    view = dict(track, channels=target.get('channels'), channel_layout=join_track_signature(target)['channel_layout'])
+    # Ask the gate with the track's own frame settings.
+    return reencode.join_target_gate(view, join_track_settings(source, track), target['codec_name'], shape=False)
+
+
+# join_label_phrases: the loss phrases for the labels a lossless target (PCM or FLAC) cannot hold for one converted track (D-489).
+# Inputs: the file, the clip's track and the target track. Output: list of phrases in the form the loss list reads. Empty for
+# lossy targets (their labels are carried or the conversion is refused) and for tracks with no such labels.
+def join_label_phrases(source, track, target):
+    # Only the uncompressed-equivalent targets list labels as losses.
+    if not is_lossless_target(target['codec_name']):
+        # Nothing to list.
+        return []
+    # The gate's losses, less the two that other text already covers (second compression cannot apply to a lossless target,
+    # and night-mode values are named in the box's own note).
+    answer = join_gate(source, track, target)
+    # One phrase for each lost label.
+    return [f'audio track {track["index"] + 1}: {item["heading"].lower()} ({JOIN_AUDIO_TARGETS[target["codec_name"]]} cannot hold it)'
+            for item in answer['losses'] if item['heading'] not in ('Re-encoded', 'Dynamic range compression values')]
 # The highest rate for each Dolby format used here, so a lossy target loses as little as possible.
 # Highest bit rate (bits per second) allowed by each Dolby format: 640 kbit/s for AC-3, 768 kbit/s for E-AC-3 here.
 JOIN_DOLBY_BIT_RATES = {'ac3': 640_000, 'eac3': 768_000}
@@ -26636,7 +26711,7 @@ def adds_second_loss(track, target):
         # False.
         return False
     # Lossy only matters when the target is not PCM and the source is not lossless.
-    return not target['codec_name'].startswith('pcm_') and not is_lossless_source(track)
+    return not is_lossless_target(target['codec_name']) and not is_lossless_source(track)
 
 
 # join_audio_label: short label such as 'Dolby Digital 5.1 448 kbit/s' for a track. Input: track dict.
@@ -27342,6 +27417,10 @@ def compare_join_clip(source, movie, reference, speakers='keep'):
         elif blocker := speaker_blocker(source, track, expected, speakers) or auro_blocker(source, track, expected):
             # Block with that message.
             blocking.append(blocker)
+        # The central gate refuses spatial sound and any label the target cannot carry (D-485, D-486), with its plain reason.
+        elif not (gate := join_gate(source, track, expected))['allowed']:
+            # Block with each reason, naming the clip.
+            blocking.extend(f'{source.name}: {reason}' for reason in gate['reasons'])
         # Everything checks out.
         else:
             # Record the pair: this track is to be converted to the reference track's format.
@@ -27353,8 +27432,9 @@ def compare_join_clip(source, movie, reference, speakers='keep'):
 # Plan one lossless PCM format for every audio track that differs between clips. Returns, for each clip, a list of (track, target) conversions, and the messages that block. PCM is lossless, so it adds no second round of loss to any clip.
 # Plan one lossless PCM format for every audio track that differs between clips.
 # plan_lossless_audio: plans one PCM format for every audio track that differs between clips. Inputs: sources, probe
-# dicts, reference clip number, speaker mode. Output: (per clip list of (track, target), blocking messages).
-def plan_lossless_audio(sources, movies, reference, speakers='keep'):
+# dicts, reference clip number, speaker mode, and flac=True to plan FLAC instead of PCM (#661). Output: (per clip list of
+# (track, target), blocking messages).
+def plan_lossless_audio(sources, movies, reference, speakers='keep', flac=False):
     # One empty plan per clip.
     plans = [[] for _ in movies]
     # Blocking messages.
@@ -27413,7 +27493,7 @@ def plan_lossless_audio(sources, movies, reference, speakers='keep'):
         # Layout shape: the reference's when mixing, otherwise the track with the most channels (the reference wins ties).
         shape = expected if speakers == 'mix' else max(found, key=lambda t: (t.get('channels') or 0, t is expected))
         # The target format: the reference's dict with the chosen channel count, PCM codec, and the lossy details cleared.
-        target = dict(expected, channels=shape.get('channels'), codec_name=f'pcm_s{24 if deep else 16}le', profile=None, extradata_hash=None,
+        target = dict(expected, channels=shape.get('channels'), codec_name='flac' if flac else f'pcm_s{24 if deep else 16}le', profile=None, extradata_hash=None,
                       bits_per_raw_sample=None, bit_rate=None, channel_layout=speaker_layout(shape),
                       sample_rate=str(expected.get('sample_rate')))
         # Tracks whose codec, rate or channels differ from the target need converting.
@@ -27424,6 +27504,13 @@ def plan_lossless_audio(sources, movies, reference, speakers='keep'):
         if lines := [line for i, track in changing
                      if (line := speaker_blocker(sources[i], track, target, speakers)
                          or auro_blocker(sources[i], track, target))]:
+            # Report them all.
+            blocking.extend(lines)
+            # Skip this track.
+            continue
+        # The central gate also refuses spatial sound such as IAMF or DTS-UHD, which the checks above do not name (D-486).
+        if lines := [f'{sources[i].name}: {reason}' for i, track in changing
+                     for reason in join_gate(sources[i], track, target)['reasons']]:
             # Report them all.
             blocking.extend(lines)
             # Skip this track.
@@ -27559,8 +27646,10 @@ def check_join_clips(sources, movies, durations, speakers='keep'):
         phrases, refusals = [], []
         # Each change whose target is Dolby.
         for i, track, target in changes:
-            # PCM targets keep every setting and every speaker.
+            # PCM and FLAC targets keep every speaker but cannot hold labels: list each one as a loss to agree to (D-489).
             if target['codec_name'] not in JOIN_DOLBY_BIT_RATES:
+                # One loss item for each label this clip's track would lose.
+                phrases.extend((phrase, sources[i].name) for phrase in join_label_phrases(sources[i], track, target))
                 # Next change.
                 continue
             # Plan it as the join will.
@@ -27638,18 +27727,27 @@ def check_join_clips(sources, movies, durations, speakers='keep'):
                   'losses': [loss_items.make_item(phrase, movies[reference], 'MKV', name) for phrase, name in phrases]}
         # Add the option.
         matches.append(option)
-        # Remember the option that matches the majority format and has no warning.
-        if join_audio_format(movies[reference]) == join_audio_format(movies[majority]) and not warning:
+        # Remember the option that matches the format of most of the running time. It is pre-selected even when some clips are
+        # compressed a second time (D-485); the box says so and offers the lossless choices beside it.
+        if join_audio_format(movies[reference]) == join_audio_format(movies[majority]):
             # Store it.
             majority_option = option
-    # Plan a single lossless PCM option too.
-    plans, blocked = plan_lossless_audio(sources, movies, majority, speakers)
-    # No PCM option yet.
-    pcm_option = None
-    # Only when something changes and nothing is blocked.
-    if any(plans) and not blocked:
-        # Lines and the extra bytes needed.
-        lines, added = [], 0
+    # The lossless choices beside the format matches: PCM, and FLAC (about half the size of PCM), both keeping the sound exactly.
+    lossless_options = []
+    # Why a lossless choice could not be offered, kept so the box can say so.
+    lossless_refusals = []
+    # One option for each lossless format; a failing one is left out and its reasons are listed.
+    for flac in (False, True):
+        # Plan every differing track.
+        plans, blocked = plan_lossless_audio(sources, movies, majority, speakers, flac)
+        # Nothing to change, or something blocks it.
+        if not any(plans) or blocked:
+            # Remember why, once for each line.
+            lossless_refusals.extend(line for line in blocked if line not in lossless_refusals)
+            # Next format.
+            continue
+        # Lines, the extra bytes needed and the labels each converted track would lose.
+        lines, added, label_phrases = [], 0, []
         # For each clip's conversions...
         for i, conversions in enumerate(plans):
             # ...each track and target.
@@ -27657,22 +27755,34 @@ def check_join_clips(sources, movies, durations, speakers='keep'):
                 # Add a bullet line.
                 lines.append(f'• {sources[i].name}: {join_audio_label(track)} → {join_audio_label(target)}'
                              f'{speaker_note(track, target, speakers)}')
-                # Add the size of the PCM data (bytes) for that track.
-                added += pcm_bytes(target, durations[i])
-        # The PCM option dict.
-        pcm_option = {'reference': LOSSLESS_AUDIO, 'label': 'Convert to lossless PCM', 'recommended': False,
-                      'title': 'Convert to uncompressed audio (PCM)', 'button': 'Convert to PCM',
-                      'summary': reencoded_summary({i for i, found in enumerate(plans) if found}, durations)
-                      + f' Needs about {added // 1_000_000} MB for the audio.',
-                      'detail': '\n'.join(lines + [
-                          pcm_quality_note(plans),
-                          'PCM cannot carry Dolby settings such as dialogue level or volume range.'])}
-    # Otherwise report why PCM is not possible.
-    else:
-        # Add those lines once.
-        differences.extend(line for line in blocked if line not in differences)
+                # Add the size of the PCM data (bytes) for that track; FLAC is smaller, so this is an upper bound.
+                added += pcm_bytes(dict(target, codec_name='pcm_s24le') if flac else target, durations[i])
+                # The labels this track would lose, to agree to (D-489).
+                label_phrases.extend((phrase, sources[i].name) for phrase in join_label_phrases(sources[i], track, target))
+        # The name people see.
+        name = 'FLAC' if flac else 'PCM'
+        # Say plainly which labels are not kept, so nothing is lost silently.
+        lost_note = (f'Not kept, and listed to agree to: {"; ".join(sorted({phrase.split(": ", 1)[1].split(" (")[0] for phrase, _ in label_phrases}))}.'
+                     if label_phrases else '')
+        # The option dict.
+        lossless_options.append({
+            'reference': LOSSLESS_FLAC if flac else LOSSLESS_AUDIO,
+            'label': f'Convert to lossless {name}', 'recommended': False,
+            'title': 'Convert to lossless audio (FLAC)' if flac else 'Convert to uncompressed audio (PCM)',
+            'button': f'Convert to {name}',
+            'summary': reencoded_summary({i for i, found in enumerate(plans) if found}, durations)
+            + (f' Needs up to about {added // 1_000_000} MB for the audio (FLAC is usually about half that).' if flac
+               else f' Needs about {added // 1_000_000} MB for the audio.'),
+            'detail': '\n'.join(lines + [pcm_quality_note(plans),
+                                         f'{name} cannot carry Dolby settings such as dialogue level or volume range.']
+                                + ([lost_note] if lost_note else [])),
+            'losses': [loss_items.make_item(phrase, movies[majority], 'MKV', file) for phrase, file in label_phrases]})
+    # The PCM option is the fallback recommendation, as before.
+    pcm_option = next((option for option in lossless_options if option['reference'] == LOSSLESS_AUDIO), None)
+    # Report why a lossless choice is missing, once for each line (the box lists them as 'Not offered').
+    differences.extend(line for line in lossless_refusals if line not in differences)
     # All options: format matches, then PCM.
-    options = matches + ([pcm_option] if pcm_option else [])
+    options = matches + lossless_options
     # If non-audio problems exist...
     if other_blocks:
         # ...show them, and offer no conversion.
@@ -27682,15 +27792,17 @@ def check_join_clips(sources, movies, durations, speakers='keep'):
     # If there are options...
     if options:
         # The recommended one: the majority match, else PCM.
-        best = majority_option or pcm_option
+        best = majority_option or pcm_option or lossless_options[0]
         # If there is one...
         if best:
             # Mark it recommended.
             best['recommended'] = True
             # Put it first (False sorts before True).
             options.sort(key=lambda option: not option['recommended'])
-        # Show the first option's detail lines as the differences.
-        differences = options[0]['detail'].split('\n')
+        # The reasons a choice was left out (a label or spatial sound it cannot keep, a speaker layout it cannot hold).
+        left_out = [f'Not offered: {line}' for line in differences if not line.startswith('•')]
+        # Show the first option's detail lines as the differences, then why other choices are not offered.
+        differences = options[0]['detail'].split('\n') + left_out
     # The result: not ready, with lines, options and whether the person must choose a speaker mode.
     return {'ready': False, 'differences': differences, 'options': options,
             'askSpeakers': speakers_differ(movies)}
@@ -27700,7 +27812,7 @@ def check_join_clips(sources, movies, durations, speakers='keep'):
 # pcm_quality_note: the sentence about quality for the PCM option. Input: the plans. Output: text.
 def pcm_quality_note(plans):
     # If any source deeper than 24 bits goes to 24-bit PCM...
-    if any(int(track.get('bits_per_raw_sample') or 0) > 24 and target.get('codec_name') == 'pcm_s24le'
+    if any(int(track.get('bits_per_raw_sample') or 0) > 24 and target.get('codec_name') in ('pcm_s24le', 'flac')
            for conversions in plans for track, target in conversions):
         # ...say it reduces to 24 bits.
         return 'Reduces 32-bit sound to 24-bit, which is the most this uncompressed format holds here.'
@@ -27926,8 +28038,12 @@ def convert_join_audio(source, movie, conversions, reference_path, folder, speak
         if str(track.get('sample_rate')) != str(target['sample_rate']):
             # Refuse.
             raise ValueError(f'{source.name}: Joining does not change the audio sample rate.')
-        # Only PCM targets need the checks below.
-        if not target['codec_name'].startswith('pcm_'):
+        # Labels a PCM or FLAC target cannot hold are a loss the person must have agreed to (D-489).
+        if is_lossless_target(target['codec_name']):
+            # Stop unless each one was agreed to; the unchanged original is never touched.
+            agree_to_losses([phrase for phrase in join_label_phrases(source, track, target)], progress, JOIN_SOUND_ADVICE)
+        # Only PCM and FLAC targets need the checks below.
+        if not is_lossless_target(target['codec_name']):
             # Next conversion.
             continue
         # PCM needs an unbroken audio timeline.
@@ -27999,7 +28115,9 @@ def convert_join_audio(source, movie, conversions, reference_path, folder, speak
         produced = dict(target, bit_rate=rate) if rate else target
         # Tell the person which track is converted from what to what.
         progress(f'{source.name}: converting track {track["index"] + 1} from {join_audio_label(track)} '
-                 f'to {join_audio_label(produced)}{note}.')
+                 f'to {join_audio_label(produced)}{note}.'
+                 + (' This is a second round of lossy compression: some quality is lost for good.'
+                    if adds_second_loss(track, target) else ''))
     # Run ffmpeg and clear stale track statistics.
     run(*command, *stale_statistic_options(tracks), str(output))
     # Output position of each source track.
@@ -28072,11 +28190,13 @@ def convert_join_audio(source, movie, conversions, reference_path, folder, speak
             if abs(wanted - found) > Fraction(2, 1000):
                 # Refuse.
                 raise ValueError(f'{source.name}: the converted audio changed sync with the video.')
-            # Bytes per sample frame: bit depth from the codec name (pcm_s24le) over 8, times channels.
-            width = int(codec[5:7]) // 8 * int(target['channels'])
+            # The raw format both sides are compared in: the PCM target itself, or 24-bit for FLAC.
+            raw = 'pcm_s24le' if codec == 'flac' else codec
+            # Bytes per sample frame: bit depth from the raw format name (pcm_s24le) over 8, times channels.
+            width = int(raw[5:7]) // 8 * int(target['channels'])
             # Prove the samples are the original ones, with silence only before and after.
-            verify_filled_samples(decoded_samples(source, index, original, codec, mixes[index]),
-                                  decoded_samples(output, positions[index], written, codec), lead * width)
+            verify_filled_samples(decoded_samples(source, index, original, raw, mixes[index]),
+                                  decoded_samples(output, positions[index], written, raw), lead * width)
     # Copy facts from the planned tracks into the result.
     for position, track in enumerate(tracks):
         # A converted track's times are those of its new packets.
@@ -32372,8 +32492,8 @@ def join_space_estimate(sources, movies, trims, methods, choices, extension, lay
             extra = recompression_bytes(movie, choice['frames']) if method == exact_starts.RECOMPRESS else 0
             # Bytes of converted sound, if any.
             sound = 0
-            # Only when the target keeps sound lossless (LOSSLESS_AUDIO).
-            if reference == LOSSLESS_AUDIO:
+            # Only when the target keeps sound lossless (PCM or FLAC; FLAC is sized as PCM, an upper bound).
+            if reference in LOSSLESS_CHOICES:
                 # Seconds of sound kept, scaled by the share of the file that is kept.
                 length = Fraction(movie['format'].get('duration') or 0) * Fraction(size, max(source.stat().st_size, 1))
                 # Bytes of uncompressed 24-bit sound for every audio track.
@@ -33604,13 +33724,13 @@ def build_join(sources, movies, trims, methods, attempt_folder, plan, early):
         if reference is not None:
             # Name the stage now running, for the progress display and any failure report.
             at('Converting the approved audio')
-            # Lossless means converting to PCM.
-            if reference == LOSSLESS_AUDIO:
+            # Lossless means converting to PCM, or to FLAC.
+            if reference in LOSSLESS_CHOICES:
                 # The clip whose format covers the most running time is the reference.
                 majority = clips_by_format_coverage(
                     movies, [Fraction(movie['format'].get('duration') or 0) for movie in movies])[0]
                 # Plan the PCM conversions and the differences that block the join.
-                plans, blocked = plan_lossless_audio(sources, movies, majority, speakers)
+                plans, blocked = plan_lossless_audio(sources, movies, majority, speakers, reference == LOSSLESS_FLAC)
                 # Reference file the others are made to match.
                 reference_path = staged[majority]
             else:
@@ -34373,7 +34493,7 @@ def run_join_job(job, nested=False, staged=False, batch=False):
             # How each section starts. A start between keyframes that no method can make moves back to one.
             choices = join_start_choices(sources, original_movies, trims, extension,
                                          forecast_reordered(original_movies, sources, layout), layout,
-                                         reference is not None, reference == LOSSLESS_AUDIO,
+                                         reference is not None, reference in LOSSLESS_CHOICES,
                                          {number: start_preference(job, number, extension)
                                           for number in range(len(sources))})
             # The start method chosen for each section, or keyframe when no choice was made.

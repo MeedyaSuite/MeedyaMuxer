@@ -662,13 +662,14 @@ def unique_features(settings):
     return found
 
 
-def join_target_gate(track, settings, target):
+def join_target_gate(track, settings, target, shape=True):
     """May this probed audio `track` (with the frame `settings` read from it, {} when unknown) be turned into `target`
     (a key of JOIN_TARGET_CARRIES) so joined clips match? Returns {'allowed': bool, 'reasons': [plain sentences, empty
     when allowed], 'losses': [{heading, effect}] the person must agree to when allowed}. Spatial sound, a layout or rate
     the encoder cannot hold, and any unique feature a lossy target cannot carry refuse it (D-485, D-486). Labels an
     uncompressed target (PCM, FLAC) cannot carry, night-mode values and the second round of compression are listed
-    losses, never refusals (D-489). Sample rate is never changed here."""
+    losses, never refusals (D-489). Sample rate is never changed here. With `shape=False` the speaker arrangement and
+    sample rate are not judged (a caller that has its own checks for them passes it)."""
     entry = JOIN_TARGET_CARRIES.get(target)
     if entry is None:
         return {'allowed': False, 'reasons': [f'{target} is not a format a join can convert audio to.'], 'losses': []}
@@ -679,12 +680,14 @@ def join_target_gate(track, settings, target):
                        f'{name} would lose that, so it is left as it is.')
     layout, channels = track.get('channel_layout'), track.get('channels') or 0
     layout = layout or {1: 'mono', 2: 'stereo'}.get(channels)
-    if entry['layouts'] is not None and layout not in entry['layouts']:
+    if not shape:
+        pass
+    elif entry['layouts'] is not None and layout not in entry['layouts']:
         reasons.append(f'{name} cannot hold the speaker arrangement of this track ({layout or f"{channels} channels"}).')
     elif channels > entry['max_channels']:
         reasons.append(f'{name} cannot hold {channels} channels.')
     rate = int(track.get('sample_rate') or 0)
-    if entry['rates'] is not None and rate not in entry['rates']:
+    if shape and entry['rates'] is not None and rate not in entry['rates']:
         reasons.append(f'{name} cannot be made at {rate} Hz, and a join never changes the sample rate.')
     label_losses = []
     feature_headings = {'dialnorm': 'Dialogue level', 'surround_mark': 'Dolby Surround mark', 'headphone_mark': 'Headphone mark',

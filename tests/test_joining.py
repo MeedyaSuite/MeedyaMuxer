@@ -428,8 +428,9 @@ class AuroTrackJoinTests(unittest.TestCase):
 
         # Without a choice, option 1 (lossy) is offered.
         self.assertIn(1, offered([[], []]))
-        # With track 1 protected, only the lossless option is offered.
-        self.assertEqual(offered([[1], []]), [worker.LOSSLESS_AUDIO])
+        # With track 1 protected, the lossy option (1) is never offered: only PCM, and the choices that make the Dolby sound
+        # lossless FLAC and leave the protected FLAC track as it is (#661).
+        self.assertEqual(offered([[1], []]), [worker.LOSSLESS_AUDIO, 0, worker.LOSSLESS_FLAC])
 
     # Scenario: the app asks the worker (run as a separate program) for a clip's track list.
     def test_the_app_can_ask_for_a_clips_tracks(self):
@@ -618,19 +619,23 @@ class MatchingTests(unittest.TestCase):
         result = self.check(audio('pcm_s16le', None), audio('ac3', bit_rate='224000'))
         # The first option points at clip 1 (the ac3 one) as the format to match.
         self.assertEqual([option['reference'] for option in result['options']][0], 1)
-        # Only the first option is marked recommended.
-        self.assertEqual([option['recommended'] for option in result['options']], [True, False])
+        # Only the first option is marked recommended; PCM and FLAC are offered beside it (#661).
+        self.assertEqual([option['recommended'] for option in result['options']], [True, False, False])
         # The detail text mentions 640 kbit/s (the bit rate of the converted sound; see the worker for how it is chosen).
         self.assertIn('640 kbit/s', result['options'][0]['detail'])
 
-    # Scenario: two lossy clips (aac and ac3). The recommended choice is lossless; matching the other clip is offered only as 'Convert anyway'.
+    # Scenario: two lossy clips (aac and ac3). The format of most of the running time is pre-selected (D-485) even though it is a second
+    # round of compression, so it is offered only as 'Convert anyway'; the lossless choices are one click away.
     def test_lossy_conversion_is_offered_only_as_convert_anyway(self):
         # Run the check.
         result = self.check(audio('aac'), audio('ac3'))
-        # First option is the lossless conversion.
-        self.assertEqual(result['options'][0]['reference'], worker.LOSSLESS_AUDIO)
+        # First option matches the clip with most of the running time (clip 1, ac3).
+        self.assertEqual(result['options'][0]['reference'], 1)
         # And it is the recommended one.
         self.assertTrue(result['options'][0]['recommended'])
+        # PCM and FLAC are offered and not recommended.
+        self.assertEqual([(option['reference'], option['recommended']) for option in result['options'][1:]],
+                         [(worker.LOSSLESS_AUDIO, False), (worker.LOSSLESS_FLAC, False)])
         # The lossy option carries the warning label.
         self.assertIn('Convert anyway: match b.mkv', [option['label'] for option in result['options']])
 
@@ -638,8 +643,9 @@ class MatchingTests(unittest.TestCase):
     def test_unproducible_majority_defaults_to_pcm_and_offers_the_other_clip(self):
         # Run the check.
         result = self.check(audio('ac3'), audio('truehd'))
-        # Options: lossless, then match clip 0.
-        self.assertEqual([option['reference'] for option in result['options']], [worker.LOSSLESS_AUDIO, 0])
+        # Options: PCM (recommended), match clip 0, then FLAC.
+        self.assertEqual([option['reference'] for option in result['options']],
+                         [worker.LOSSLESS_AUDIO, 0, worker.LOSSLESS_FLAC])
 
     # Scenario: three clips, two PCM and one ac3. The PCM format wins because two clips use it.
     def test_majority_counts_all_clips_in_a_format(self):
@@ -660,15 +666,16 @@ class MatchingTests(unittest.TestCase):
         marked['tags'] = {'language': 'eng', 'title': 'Auro-3D 9.1'}
         # Check against an ac3 clip.
         result = self.check(marked, audio('ac3'))
-        # Only the lossless option is offered.
-        self.assertEqual([option['reference'] for option in result['options']], [worker.LOSSLESS_AUDIO])
+        # Never the lossy match (clip 1): only PCM, and the choices that convert the Dolby sound to FLAC and leave the Auro track alone.
+        self.assertEqual([option['reference'] for option in result['options']],
+                         [worker.LOSSLESS_AUDIO, 0, worker.LOSSLESS_FLAC])
         # A flac track protected by the explicit choice instead.
         chosen = audio('flac')
         # Mark it protected as the job would.
         chosen['auro'] = True
-        # The same single lossless option.
+        # The same choices.
         self.assertEqual([o['reference'] for o in self.check(chosen, audio('ac3'))['options']],
-                         [worker.LOSSLESS_AUDIO])
+                         [worker.LOSSLESS_AUDIO, 0, worker.LOSSLESS_FLAC])
 
     # Scenario: plan_lossless_audio converts both clips to 24-bit PCM; a lossy source is decoded into 24 bits so no quality is thrown away.
     def test_lossless_plan_keeps_lossy_decodes_in_24_bits(self):
