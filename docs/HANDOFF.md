@@ -1,7 +1,8 @@
 # Handoff (current state only; overwritten, not appended)
 
 ## Branch `b92-disc-angles` (disc angles, issue #635, plan `docs/plans/disc-angles-and-seamless-branching.md`)
-- Stage 1 built, not yet reviewed: test-only disc makers in `tests/disc_fixtures/` (tiny DVD folder/ISO with angles, seamless branch, command and chained titles; tiny Blu-ray folder; harmless protected-looking copies) and self-tests `tests/test_disc_fixtures.py`. Not in the app build. Next: stage 2 (Blu-ray reading). Layouts follow public descriptions; nothing checked against a real disc (stage 8). Blu-ray index/movie-object files are stubs and the clip-info entry-point map has one entry only.
+- Stage 1 built, not yet reviewed: test-only disc makers in `tests/disc_fixtures/` (tiny DVD with angles, seamless branch, command and chained titles; tiny Blu-ray; harmless protected-looking copies), self-tests `tests/test_disc_fixtures.py`, and cross-checks `tests/test_disc_crosscheck.py` (D-479: installed libdvdread via ctypes, libbluray `bd_list_titles`/`bd_info`, `mkvmerge -J`; test-time only, plain generated discs only). Spec-check fixes applied (title type bit 0x40, chain entry byte, VMG attribute table, DSI next/prev unit, slice categories, PCI times, CLPI entry-point map). Next: stage 2 (Blu-ray reading).
+- Not done / open: no real disc (stage 8); `index.bdmv` is a stub (libbluray says "incomplete image"); cell address table has one spanning entry per interleaved cell (open question: one per contiguous piece); libdvdnav not run.
 
 (Older handoff for `b91-crop` follows.)
 
