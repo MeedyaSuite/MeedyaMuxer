@@ -34838,63 +34838,93 @@ def disc_probe(path):
     return json.loads(run(tool('ffprobe'), '-v', 'error', '-show_streams', '-show_format', '-of', 'json', str(path)))
 
 
-# FFmpeg lists a disc piece's tracks from the first few megabytes it reads, so a track whose first packet comes later (a subtitle that
-# first appears deep into a long scene) is missed. This gives the look-ahead settings that reach the last first packet our own copy saw.
-# Input: the byte where the latest-starting track first appears. Output: the FFmpeg arguments (list). No side effects.
-def disc_look_ahead(last_first_byte):
-    # At least FFmpeg's own 5 MB, and 8 MB past the last first packet; the time limit is one hour (in microseconds).
-    return ['-probesize', str(max(5_000_000, int(last_first_byte) + 8_000_000)), '-analyzeduration', '3600000000']
-
-
 # The number of packets of each stream of a file, by stream index (counting reads the whole file once).
-# Input: the file and extra FFprobe arguments. Output: {stream index: packets}.
-def disc_packet_counts(path, arguments):
+# Input: the file. Output: {stream index: packets}.
+def disc_packet_counts(path):
     # FFprobe counts the packets it reads for each stream.
-    data = json.loads(run(tool('ffprobe'), '-v', 'error', *arguments, '-count_packets', '-show_entries',
-                          'stream=index,nb_read_packets', '-of', 'json', str(path)))['streams']
+    data = json.loads(run(tool('ffprobe'), '-v', 'error', '-count_packets', '-show_entries', 'stream=index,nb_read_packets',
+                          '-of', 'json', str(path)))['streams']
     # Streams with no packets have no count: they count as 0.
     return {t['index']: int(t.get('nb_read_packets') or 0) for t in data}
 
 
-# Copy a disc piece into a Matroska file (every picture, sound and subtitle track, no re-encoding) with the look-ahead widened to
-# every track our own copy saw, check that every track came across with the same number of packets, and say which stream id each new
-# track is. Raises ValueError (plain words) when a track the copy saw cannot be listed or did not come across, so nothing is
-# ever left out silently.
+# The tracks of a file that a disc piece should carry: pictures, sound and subtitles (navigation data is not a track).
+# Input: ffprobe's stream list. Output: the list of those streams in the file's own order.
+def disc_tracks(listing):
+    return [t for t in listing if t.get('codec_type') in ('video', 'audio', 'subtitle') and not t.get('disposition', {}).get('attached_pic')]
+
+
+# Copy a disc piece into a Matroska file (every picture, sound and subtitle track, no re-encoding), check that every track came across
+# with the same number of packets, and say which stream id each new track is.
+# FFmpeg lists a piece's tracks from the first few megabytes (or seconds) it reads, so a track whose first packet comes later is not
+# listed, and widening that look-ahead costs memory in proportion to everything read (gigabytes on a film), several times over. So the
+# look-ahead is NOT widened: each track our own copy saw but FFmpeg did not list is taken out of the piece by its stream id into a small
+# file of its own (every sector of that stream, byte for byte), which FFmpeg lists at once, and is added as a second input with its
+# times kept in step. Raises ValueError (plain words) when a track cannot be brought across, so nothing is ever left out silently.
 # Input: the piece file, {stream id: first byte} from the copy, the new .mkv path. Output: {(kind, stream id): track number}.
-# Side effects: writes the .mkv.
+# Side effects: writes the .mkv and, beside it, small side files that are removed again.
 def stage_disc_piece(path, first_seen, destination):
-    # The look-ahead that reaches every first packet the copy saw.
-    window = disc_look_ahead(max(first_seen.values(), default=0))
-    # Every track FFmpeg can now list.
-    listing = json.loads(run(tool('ffprobe'), '-v', 'error', *window, '-show_streams', '-of', 'json', str(path)))['streams']
-    # The tracks to carry: pictures, sound and subtitles (navigation data is not a track).
-    keep = [t for t in listing if t.get('codec_type') in ('video', 'audio', 'subtitle')
-            and not t.get('disposition', {}).get('attached_pic')]
-    # Pictures first, then sound, then subtitles (the order the join and the finished file use), each in the file's own order.
-    keep.sort(key=lambda t: ('video', 'audio', 'subtitle').index(t['codec_type']))
+    # Everything FFmpeg lists with its ordinary look-ahead.
+    listing = json.loads(run(tool('ffprobe'), '-v', 'error', '-show_streams', '-show_format', '-of', 'json', str(path)))
+    keep = disc_tracks(listing['streams'])
     # The stream id of each, as the disc numbers them.
-    found = [(t['codec_type'], int(str(t['id']), 0)) for t in keep]
-    # Everything the copy saw must be listed now.
-    for ident in sorted(first_seen):
-        # A track the copy saw but FFmpeg cannot list.
-        if (disc_save.stream_kind(ident), ident) not in found:
-            # Say which, in plain words.
-            raise ValueError(f'The disc has a {disc_save.stream_kind(ident)} track (stream {ident & 0xFF:#04x}) that could not be read out '
-                             'of the copied video, so nothing was saved rather than leave it out.')
-    # Write the Matroska copy: every kept track in file order, without re-encoding.
-    # (+genpts: the disc's sound packets that carry no time of their own are given one, as the join's own copy does.)
-    command = [tool('ffmpeg'), '-v', 'error', '-nostdin', *window, '-fflags', '+genpts', '-i', str(path)]
-    for track in keep:
-        command += ['-map', f'0:{track["index"]}']
-    run(*command, '-c', 'copy', str(destination))
-    # Each kept track must hold as many packets as the source had.
-    before, after = disc_packet_counts(path, window), disc_packet_counts(destination, [])
-    for number, track in enumerate(keep):
-        # A difference means a track was damaged or cut short in the copy.
-        if before.get(track['index']) != after.get(number):
-            raise ValueError('A track of the disc did not come across the copy whole, so nothing was saved.')
-    # Which stream id each new track is.
-    return {key: number for number, key in enumerate(found)}
+    listed = {int(str(t['id']), 0): t for t in keep}
+    # The tracks our copy saw that FFmpeg did not list.
+    late = sorted(ident for ident in first_seen if ident not in listed)
+    side = []
+    try:
+        # (start time of the piece, the side file path, its streams) for each late track.
+        extras = []
+        for ident in late:
+            # The side file holds only this stream's sectors.
+            target = Path(destination).with_name(f'{Path(destination).stem}-stream-{ident:#05x}.vob')
+            side.append(target)
+            with open(path, 'rb') as source, open(target, 'xb') as out:
+                # Read the piece in whole sectors, a few at a time (bounded memory).
+                while True:
+                    chunk = source.read(2048 * 256)
+                    if not chunk:
+                        break
+                    for at in range(0, len(chunk), 2048):
+                        sector = chunk[at:at + 2048]
+                        if disc_save.sector_stream_id(sector) == ident:
+                            out.write(sector)
+            found = json.loads(run(tool('ffprobe'), '-v', 'error', '-show_streams', '-show_format', '-of', 'json', str(target)))
+            tracks = disc_tracks(found['streams'])
+            # The side file must list exactly that stream.
+            if len(tracks) != 1 or int(str(tracks[0]['id']), 0) != ident:
+                # Say which, in plain words.
+                raise ValueError(f'The disc has a {disc_save.stream_kind(ident)} track (stream {ident & 0xFF:#04x}) that could not be read out '
+                                 'of the copied video, so nothing was saved rather than leave it out.')
+            extras.append((ident, target, tracks[0], found))
+        # The output order: pictures, sound, then subtitles; within a kind by stream number.
+        entries = [(t['codec_type'], int(str(t['id']), 0), 0, t) for t in keep] + [(t['codec_type'], i, n, t) for n, (i, _f, t, _x) in enumerate(extras, 1)]
+        entries.sort(key=lambda e: (('video', 'audio', 'subtitle').index(e[0]), e[1]))
+        # (+genpts: the disc's sound packets that carry no time of their own are given one, as the join's own copy does.)
+        command = [tool('ffmpeg'), '-v', 'error', '-nostdin', '-fflags', '+genpts', '-i', str(path)]
+        start = float(listing['format'].get('start_time') or 0)
+        for ident, target, _t, found in extras:
+            # The side file's times are shifted so that they line up with the piece's (FFmpeg starts every input at 0).
+            command += ['-itsoffset', f'{float(found["format"].get("start_time") or 0) - start:.6f}', '-fflags', '+genpts', '-i', str(target)]
+        for kind, ident, number, track in entries:
+            command += ['-map', f'{number}:{track["index"]}']
+        run(*command, '-c', 'copy', str(destination))
+        # Each track must hold as many packets as its source had.
+        after = disc_packet_counts(destination)
+        before = {0: disc_packet_counts(path)}
+        for number, (ident, target, _t, _f) in enumerate(extras, 1):
+            before[number] = disc_packet_counts(target)
+        for position, (kind, ident, number, track) in enumerate(entries):
+            # A difference means a track was damaged or cut short in the copy.
+            if before[number].get(track['index']) != after.get(position):
+                raise ValueError('A track of the disc did not come across the copy whole, so nothing was saved.')
+        # Which stream id each new track is.
+        return {(kind, ident): position for position, (kind, ident, _n, _t) in enumerate(entries)}
+    finally:
+        # The side files are our own temporary files.
+        for target in side:
+            if target.exists():
+                target.unlink()
 
 
 # The two language codes MKVToolNix and MP4 want for one disc language (two letters from a DVD, three from a Blu-ray).

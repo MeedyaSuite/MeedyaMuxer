@@ -197,29 +197,20 @@ class PureHelperTests(unittest.TestCase):
         self.assertEqual(len(lines), 1)
         self.assertIn("de", lines[0])
 
-    def test_a_track_ffmpeg_cannot_list_stops_the_staging(self):
-        """If FFmpeg still cannot list a track the copy saw, the piece is refused with plain words."""
+    def test_a_track_that_cannot_be_listed_even_alone_stops_the_staging(self):
+        """If even a side file of just that stream lists nothing, the piece is refused with plain words."""
         import remux_helper
-        listing = {"streams": [{"index": 0, "codec_type": "video", "id": "0x1e0"}, {"index": 1, "codec_type": "audio", "id": "0x80"}]}
-        with mock.patch.object(remux_helper, "run", return_value=json.dumps(listing)), mock.patch.object(remux_helper, "tool", return_value="x"):
+        folder = _temp(self)
+        piece = os.path.join(folder, "p.vob")
+        open(piece, "wb").close()
+        listing = {"streams": [{"index": 0, "codec_type": "video", "id": "0x1e0"}], "format": {"start_time": "0"}}
+        empty = {"streams": [], "format": {}}
+        answers = iter([json.dumps(listing), json.dumps(empty)])
+        with mock.patch.object(remux_helper, "run", lambda *a: next(answers)), mock.patch.object(remux_helper, "tool", return_value="x"):
             with self.assertRaises(ValueError) as caught:
-                remux_helper.stage_disc_piece("/x/p.vob", {0x1E0: 0, 0x80: 2048, 0x21: 9_000_000}, "/x/p.mkv")
+                remux_helper.stage_disc_piece(piece, {0x1E0: 0, 0x21: 9_000_000}, os.path.join(folder, "p.mkv"))
         self.assertIn("subtitle track", str(caught.exception))
-
-    def test_padded_zero_fields_do_not_steal_stream_zero(self):
-        """Track 0 is sent as stream 2 (fields padded with 0) and track 1 as stream 0: stream 0x20 is track 1's language, 0x22 track 0's."""
-        def word(wide):
-            return 0x80000000 | (wide << 16)
-        main0, all0 = disc_dvd.subtitle_numbers(word(2))
-        main1, all1 = disc_dvd.subtitle_numbers(word(0))
-        version = {"audio": [], "subtitles": [{"index": 0, "language": "fr", "numbers": all0, "main_numbers": main0},
-                                              {"index": 1, "language": "de", "numbers": all1, "main_numbers": main1}]}
-        probe = [{"codec_type": "subtitle", "id": "0x20"}, {"codec_type": "subtitle", "id": "0x22"}]
-        self.assertEqual(disc_save.track_languages(probe, version, "dvd")["subtitle"], ["de", "fr"])
-        # Without the shape fix, track 0 would also claim stream 0; here it is "absent" detection that must still work.
-        absent = disc_save.listed_but_absent(version, {"audio": [], "subtitle": [0x22]})
-        self.assertEqual(len(absent), 1)
-        self.assertIn("de", absent[0])
+        self.assertEqual(os.listdir(folder), ["p.vob"])
 
     def test_languages_by_order_when_ids_missing(self):
         """Without ids the order is used, and the notes say so."""

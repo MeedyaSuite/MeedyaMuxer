@@ -579,6 +579,30 @@ class DvdTrackLayoutTests(unittest.TestCase):
         self.assertEqual(self.packets(destination, "s"), [3])
         self.assertNotIn("different tracks", printed)
 
+    def test_the_late_subtitle_is_taken_out_by_its_stream_id_with_the_ordinary_look_ahead(self):
+        """FFmpeg is never told a wider look-ahead (that costs gigabytes of memory on a film); the late subtitle comes from a side
+        file of its own and lands at its own time (0.6 s into the scene), not at the start."""
+        seen = []
+        real = worker.run
+
+        def spy(*command, **named):
+            seen.append([str(part) for part in command])
+            return real(*command, **named)
+        with mock.patch.object(worker, "run", spy):
+            failed, destination, _printed = self.save("title01", 1)
+        self.assertIsNone(failed, failed)
+        for command in seen:
+            self.assertNotIn("-analyzeduration", command)
+            self.assertNotIn("-probesize", command)
+        self.assertTrue(any("-itsoffset" in command for command in seen))
+        raw = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "s", "-show_entries", "packet=pts_time", "-of", "csv=p=0",
+                              destination], stdout=subprocess.PIPE, check=True).stdout.split()
+        video = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v", "-show_entries", "packet=pts_time", "-read_intervals",
+                                "%+#1", "-of", "csv=p=0", destination], stdout=subprocess.PIPE, check=True).stdout.split()
+        self.assertAlmostEqual(float(raw[0]) - float(video[0]), 0.6, delta=0.15)
+        # No side file is left behind.
+        self.assertEqual([n for n in os.listdir(os.path.dirname(destination)) if "stream-" in n], [])
+
     def test_a_title_whose_scenes_have_no_subtitle_at_all_still_saves(self):
         """Title 2 angle 2 uses only scenes without subtitles apart from the late first one: it saves, one subtitle."""
         failed, destination, _printed = self.save("title02", 2)
