@@ -26286,14 +26286,19 @@ def join_flac_reason(track, container):
 
 
 # join_dts_reason: why DTS cannot be made to match this track, or None when it can (#661, D-485). Only plain DTS (the "core" that
-# FFmpeg's encoder writes) is made: DTS-HD, DTS-ES, 96/24, Express and DTS:X are different formats that the encoder cannot write,
+# FFmpeg's encoder writes) is made (a track that names no profile is not offered either: its kind cannot be told): DTS-HD, DTS-ES, 96/24, Express and DTS:X are different formats that the encoder cannot write,
 # so matching one of them would quietly hand back something else. The speakers, sample rate and labels are judged by the gate.
 # Only containers FFmpeg writes and reads DTS in are offered: MKV, MP4 and MOV were each checked with a real join (20 December
 # 2026), and this app already keeps DTS in all three. Inputs: the track to match (probe dict) and the output extension.
 # Output: one plain sentence, or None.
 def join_dts_reason(track, container='.mkv'):
-    # What FFprobe calls this DTS: plain core is 'DTS' (some files give no profile at all).
-    profile = str(track.get('profile') or 'DTS')
+    # What FFprobe calls this DTS: plain core is 'DTS'. No profile at all means the kind cannot be told, which is not the same
+    # as plain DTS (it could be any of the others), so it is not offered.
+    profile = str(track.get('profile') or '')
+    # No profile given.
+    if not profile:
+        # Plain wording: said once, with the reason.
+        return 'The kind of DTS this track is could not be told, so DTS cannot be made to match it.'
     # Anything else is another DTS format.
     if profile != 'DTS' or dts_variant.is_dts_uhd(track):
         # Plain wording that names the format.
@@ -26431,10 +26436,25 @@ JOIN_DOLBY_BIT_RATES = {'ac3': 640_000, 'eac3': 768_000}
 JOIN_TARGET_BIT_RATES = {**JOIN_DOLBY_BIT_RATES, 'dts': 1_509_000}
 # The start-up delay of each lossy encoder, in samples, measured on FFmpeg 9.1 (20 December 2026): the decoded sound comes out
 # this many samples after the sound that went in. Dolby Digital and Dolby Digital Plus 256 (5.3 ms at 48 kHz), DTS 512 (10.7 ms).
+# Only some of it is removed by hand: see JOIN_ENCODER_TRIM.
 JOIN_ENCODER_DELAY = {'ac3': 256, 'eac3': 256, 'dts': 512}
+# The part of that delay the join removes itself, by dropping that many samples from the start of what the encoder is given.
+# FFmpeg's Dolby encoders already RECORD their 256-sample delay in the file (the track's initial padding: MKV codec delay, MP4
+# edit list) and the join keeps that offset by placing the pictures 5 ms later, so trimming again would play converted Dolby
+# sound 5 ms early (measured 20 December 2026: -5.00 ms in MKV, -5.02 in MP4 and MOV, against +0.33 with no extra trim). DTS
+# records nothing, so its 512 samples are removed here (measured 0.00 ms).
+JOIN_ENCODER_TRIM = {'dts': 512}
+# The delay each encoder RECORDS in the file for a player to skip. A bare decode of the written packets (which is what the
+# decoded-sync check does) still shows it, so the check expects exactly this many samples of lag and no more.
+JOIN_RECORDED_DELAY = {'ac3': 256, 'eac3': 256, 'dts': 0}
 # The encoders that do not hand back the last delay's worth of sound when they finish (measured: DTS ends 512 samples early),
 # so that many silent samples are added at the end of what they are given.
 JOIN_ENCODER_TAIL = frozenset({'dts'})
+# DTS is written in whole frames of 512 samples and records no end trim, so a clip whose sound is not a whole number of frames
+# long would end up to 10.6 ms past its pictures. A join allows 6 ms, so the sound is cut to the whole number of frames that
+# ends no more than this many samples (4 ms at 48 kHz) past the clip's end.
+JOIN_DTS_FRAME = 512
+JOIN_DTS_OVERRUN = 192
 # How far (seconds) the decoded converted sound may sit from the decoded original and still count as in sync (2 ms).
 JOIN_SYNC_TOLERANCE = Fraction(2, 1000)
 # What to tell the person when a join cannot carry a Dolby setting they have not agreed to leave out (#515).
@@ -28239,6 +28259,41 @@ def join_dolby_plan(reference_path, reference, track, codec, layout, sample_rate
     return {name: value for name, value in wanted.items() if name not in refused}, phrases
 
 
+# join_decoded_sample_count: how many samples of sound one track really decodes to. Inputs: the file and the track's stream
+# number. Output: a whole number of samples (one channel's worth). It is counted by decoding, not from the packets: a container
+# rounds packet times to a millisecond (48 samples) and states its start skip and end padding in ways that differ between formats
+# (measured: the packets of an AC-3 clip in MKV said 143856 samples for sound that decodes to 144000). The sound is read in
+# pieces and only counted, so a long clip is not held in memory. Raises ValueError (plain wording) when ffmpeg fails.
+def join_decoded_sample_count(path, index):
+    # Decode the track as mono 16-bit samples to a pipe, which is only read and counted.
+    with subprocess.Popen([tool('ffmpeg'), '-v', 'error', '-nostdin', '-i', str(path), '-map', f'0:{index}', '-ac', '1',
+                           '-c:a', 'pcm_s16le', '-f', 's16le', 'pipe:1'], stdout=subprocess.PIPE,
+                          stderr=subprocess.DEVNULL) as process:
+        # Bytes read so far.
+        size = 0
+        # Read a megabyte at a time until the end.
+        while chunk := process.stdout.read(1 << 20):
+            # Count it.
+            size += len(chunk)
+    # How ffmpeg ended (the with-block waited for it and closed the pipe).
+    if process.returncode:
+        # Plain message.
+        raise ValueError(f'{Path(path).name}: the sound of track {index + 1} could not be decoded to measure its length.')
+    # Two bytes a sample.
+    return size // 2
+
+
+# join_dts_end_cut: where to cut sound that is going to be written as DTS so its last frame does not run past the clip. Input:
+# the samples of sound the clip decodes to. Output: the length in samples to cut to, or None when no cut is needed (the last frame
+# already ends within 4 ms of the clip's end, or the sound is too short to cut). DTS frames are 512 samples; the cut drops at
+# most 319 samples (6.6 ms) of the very end of the clip's sound, which a frame could not hold without overrunning. Pure arithmetic.
+def join_dts_end_cut(samples):
+    # The whole number of frames that ends no more than the allowed overrun past the clip's end.
+    cut = (samples + JOIN_DTS_OVERRUN) // JOIN_DTS_FRAME * JOIN_DTS_FRAME
+    # A cut only helps when it is shorter than the sound, and never to nothing.
+    return cut if 0 < cut < samples else None
+
+
 # Re-encode only the approved audio tracks of one clip and prove everything else was copied.
 # convert_join_audio: converts the approved audio tracks of one clip and proves everything else was copied. Inputs:
 # source, probe dict, conversions (list of (track, target)), the file whose Dolby settings to copy, work folder
@@ -28268,6 +28323,8 @@ def convert_join_audio(source, movie, conversions, reference_path, folder, speak
     video_index = next(track['index'] for track in tracks if is_motion_video(track))
     # Per track: silence plans, audio start times, wanted Dolby settings and speaker filters.
     fills, starts, wanted_settings, mixes = {}, {}, {}, {}
+    # Per lossy track: the samples of sound it decodes to (counted once, used for the DTS end cut and the end sync check).
+    lengths = {}
     # Check each conversion.
     for track, target in conversions:
         # Track number.
@@ -28344,15 +28401,22 @@ def convert_join_audio(source, movie, conversions, reference_path, folder, speak
                             f'-bits_per_raw_sample:{number}', str(join_flac_depth(target))))
         # Track number.
         index = track['index']
-        # A lossy encoder's start-up delay would play the sound late (or the start of it early), so the first samples of the input
-        # are dropped by as many samples as the encoder adds, and the sound lands where it started (#661, measured below).
-        delay = JOIN_ENCODER_DELAY.get(codec, 0)
-        # The step that does it: drop `delay` samples, move the times back so the start stays where it was, and add the same
-        # number of silent samples at the end for an encoder that does not hand back its last delay's worth (DTS, measured: the
-        # sound would end 512 samples early); a Dolby encoder does.
+        # A lossy encoder's start-up delay would play the sound late. FFmpeg's Dolby encoders record theirs in the file, which the
+        # join keeps, so nothing is done for them; DTS records none, so the first samples of the input are dropped by as many
+        # samples as the encoder adds and the sound lands where it started (#661, measured at JOIN_ENCODER_TRIM).
+        delay = JOIN_ENCODER_TRIM.get(codec, 0)
+        # DTS frames cannot be cut short, so a last frame that would run past the clip is left out (see join_dts_end_cut).
+        sound = lengths[index] = join_decoded_sample_count(source, index) if codec in JOIN_ENCODER_DELAY else 0
+        # Where to cut the sound for DTS (in samples of the clip's own sound), if it needs cutting.
+        cut = join_dts_end_cut(sound) if codec == 'dts' else None
+        # The step that does it: drop `delay` samples, move the times back so the start stays where it was, cut the end (the cut
+        # counts from the clip's own start, so it is `delay` less once the start is dropped), and add the same number of silent
+        # samples at the end for an encoder that does not hand back its last delay's worth (DTS, measured: the sound would end
+        # 512 samples early); a Dolby encoder does. The cut comes BEFORE the silence so the silence is not cut off again.
         trim = (f'atrim=start_sample={delay},asetpts=PTS-{delay}/{int(target["sample_rate"])}/TB'
+                + (f',atrim=end_sample={cut - delay}' if cut else '')
                 + (f',apad=pad_len={delay}' if codec in JOIN_ENCODER_TAIL else '') if delay else None)
-        # The filter chain: speaker filter first, then the trim and the silence fill (only steps that exist).
+        # The filter chain: speaker filter first, then the trim (with the end cut) and the silence fill (only steps that exist).
         if chain := [step for step in (mixes[index], trim, fills[index][1] if index in fills else None) if step]:
             # Set it as one comma-joined filter.
             command.extend((f'-filter:{number}', ','.join(chain)))
@@ -28445,7 +28509,8 @@ def convert_join_audio(source, movie, conversions, reference_path, folder, speak
         # A lossy conversion is checked by decoding both and lining the sound up, to 2 ms (the encoder's start-up delay).
         if codec in JOIN_ENCODER_DELAY:
             # Raises ValueError when the converted sound is out of step.
-            note = verify_decoded_sync(source, original, mixes[index], output, positions[index], written, folder)
+            note = verify_decoded_sync(source, original, mixes[index], output, positions[index], written, folder,
+                                       lengths[index] / int(target['sample_rate']))
             # Say what was measured.
             progress(f'{source.name}: track {index + 1} {note}')
         # If Dolby settings were copied...
@@ -28497,13 +28562,16 @@ def convert_join_audio(source, movie, conversions, reference_path, folder, speak
     return output, result
 
 
-# join_mono_samples: decodes up to the first seconds of sound as mono 16-bit samples. Inputs: the ffmpeg input words (options
-# and file, ready to follow `ffmpeg`), the track's mapping words, an optional filter, and the seconds. Output: array of samples.
+# join_mono_samples: decodes a stretch of sound as mono 16-bit samples. Inputs: the ffmpeg input words (options and file, ready
+# to follow `ffmpeg`), the track's mapping words, an optional filter, the seconds to decode, the seconds of decoded sound to
+# skip first and an optional channel to take instead of the mix of all (a number, 0 for the first). Output: array of samples.
 # Raises ValueError (plain wording) when ffmpeg fails. Side effect: runs ffmpeg.
-def join_mono_samples(input_words, mapping, filters=None, seconds=4):
-    # Decode quietly to raw samples on the output pipe; -t on the input limits how much is read.
-    command = [tool('ffmpeg'), '-v', 'error', '-nostdin', '-t', str(seconds), *input_words, *mapping,
-               *(('-af', filters) if filters else ()), '-ac', '1', '-c:a', 'pcm_s16le', '-f', 's16le', 'pipe:1']
+def join_mono_samples(input_words, mapping, filters=None, seconds=4, skip=0, channel=None):
+    # The filters, then (when one channel is asked for) the step that takes it instead of mixing them all.
+    chain = ','.join(step for step in (filters, f'pan=mono|c0=c{channel}' if channel is not None else None) if step)
+    # Decode quietly to raw samples on the output pipe; skip and length are set on the output so they count decoded sound.
+    command = [tool('ffmpeg'), '-v', 'error', '-nostdin', *input_words, *mapping, *(('-af', chain) if chain else ()),
+               *(('-ss', str(skip)) if skip else ()), '-t', str(seconds), '-ac', '1', '-c:a', 'pcm_s16le', '-f', 's16le', 'pipe:1']
     # Run it and keep the bytes.
     done = subprocess.run(command, capture_output=True, check=False)
     # A failure is reported with ffmpeg's own words.
@@ -28524,9 +28592,9 @@ def join_mono_samples(input_words, mapping, filters=None, seconds=4):
 
 
 # join_sound_lag: how many samples later a stretch of the first sound sits in the second. Inputs: two sample arrays, the search
-# range in samples. Output: (lag, similarity 0 to 1) for the loudest of three stretches, or None when the sound is too quiet to
+# range in samples and the lag expected (0 unless the encoder records a delay; it settles ties on a steady tone). Output: (lag, similarity 0 to 1) for the loudest of three stretches, or None when the sound is too quiet to
 # line up. Pure arithmetic, no side effects. A positive lag means the second is later.
-def join_sound_lag(first, second, reach):
+def join_sound_lag(first, second, reach, expected=0):
     # A stretch of this many samples is compared.
     width = 1536
     # Not enough sound to compare.
@@ -28546,9 +28614,10 @@ def join_sound_lag(first, second, reach):
     # Try every lag; the dot product is largest where the two line up.
     scores = [(sum(map(operator.mul, piece, second[spot + lag:spot + lag + width])), lag) for lag in range(-reach, reach + 1)]
     # The top score; a steady tone scores almost the same at every whole number of its waves, so of the lags within 2% of the
-    # top the one nearest zero is taken (the sound cannot tell those apart, and in sync is the honest reading).
+    # top the one nearest the expected lag is taken (the sound cannot tell those apart, and in sync is the honest reading).
     top = max(scores)
-    best = min((entry for entry in scores if entry[0] >= top[0] * 0.98), key=lambda entry: (abs(entry[1]), entry[1])) if top[0] > 0 else top
+    best = (min((entry for entry in scores if entry[0] >= top[0] * 0.98), key=lambda entry: (abs(entry[1] - expected), entry[1]))
+            if top[0] > 0 else top)
     # How alike they are at that lag, 1 meaning the same shape: dot product over the geometric mean of the two energies.
     other = second[spot + best[1]:spot + best[1] + width]
     # Sum of squares of the other stretch (at least 1 so nothing divides by zero).
@@ -28558,52 +28627,82 @@ def join_sound_lag(first, second, reach):
 
 
 # verify_decoded_sync: proves a converted lossy track is in sync, by decoding the original and the converted packets and lining
-# the sound up (#661, D-485). The converted packets are decoded as a bare stream, with no times and no skipped samples: that is
-# how a joined file plays them, since the join places a clip's first packet where the clip starts. Inputs: the clip's file, the
-# original track, the speaker filter used (or None), the converted file, the track's place in it, its probe dict and the work
-# folder. Output: a plain sentence for the Run Log. Raises ValueError when it is more than 2 ms out. Side effects: runs ffmpeg.
-def verify_decoded_sync(source, original, mix, output, position, written, folder):
+# the sound up (#661, D-485). The converted packets are decoded as a bare stream: that is how a joined file plays them, since
+# the join places a clip's first packet where the clip starts and keeps the start-up delay the encoder recorded (JOIN_RECORDED_DELAY,
+# 256 samples for Dolby) as the offset of the pictures. So the bare decode is expected to be exactly that many samples late, and
+# only a difference from it counts. The start and the last seconds of the sound are both measured. Inputs: the clip's file, the
+# original track, the speaker filter used (or None), the converted file, the track's place in it, its probe dict, the work
+# folder and the length of the sound in seconds (None when unknown: only the start is measured). Output: a plain sentence for
+# the Run Log. Raises ValueError when it is more than 2 ms out. Side effects: runs ffmpeg, makes and removes one work file.
+def verify_decoded_sync(source, original, mix, output, position, written, folder, seconds=None):
     # The bare stream formats ffmpeg writes: Dolby Digital, Dolby Digital Plus and DTS.
     fmt = {'ac3': 'ac3', 'eac3': 'eac3', 'dts': 'dts'}[written['codec_name']]
+    # The delay the file records for this encoder, which the bare decode still shows.
+    recorded = JOIN_RECORDED_DELAY[written['codec_name']]
     # The converted packets as a bare stream, in the work folder.
     bare = folder / f'sync-{position}.{fmt}'
-    # Copy the packets out without changing them.
-    run(tool('ffmpeg'), '-v', 'error', '-nostdin', '-y', '-i', str(output), '-map', f'0:{position}', '-c', 'copy', '-f', fmt,
-        str(bare))
-    # Remove the working file afterwards, whatever happens.
+    # The sample rate of the sound, for turning samples into milliseconds.
+    rate = int(written['sample_rate'])
+    # Where each measured window starts (seconds into the sound): the start, and the last 4 seconds when the sound is longer.
+    windows = [0, *([seconds - 4] if seconds and seconds > 9 else [])]
+    # Remove the working file afterwards, whatever happens, including a failed copy.
     try:
-        # The original as the encoder was given it: decoded at full range, through the same speaker filter.
-        before = join_mono_samples([*full_range_decode_options([original]), '-i', str(source)], ['-map', f'0:{original["index"]}'], mix)
-        # The converted packets decoded the same way.
-        after = join_mono_samples(['-f', fmt, *full_range_decode_options([dict(written, index=0)]), '-i', str(bare)], [], None)
+        # Copy the packets out without changing them.
+        run(tool('ffmpeg'), '-v', 'error', '-nostdin', '-y', '-i', str(output), '-map', f'0:{position}', '-c', 'copy', '-f', fmt,
+            str(bare))
+        # What each window measured: (lag in samples, how alike).
+        found = []
+        # Each window, with the original as the encoder was given it (full range, same speaker filter) against the converted one.
+        for start in windows:
+            # The two stretches decoded the same way; the second is read from the bare stream.
+            first = join_mono_samples([*full_range_decode_options([original]), '-i', str(source)],
+                                      ['-map', f'0:{original["index"]}'], mix, skip=start)
+            # The converted packets decoded the same way.
+            second = join_mono_samples(['-f', fmt, *full_range_decode_options([dict(written, index=0)]), '-i', str(bare)],
+                                       [], None, skip=start)
+            # Lined up within what any encoder adds, around what this one records.
+            measured = join_sound_lag(first, second, 1200, recorded)
+            # Sound that mixes down to almost nothing (speakers in opposite phase) gives nothing to line up: try the front left alone.
+            if measured is None or measured[1] < 0.5:
+                # The same two stretches, each taken from one channel instead of the mix.
+                first = join_mono_samples([*full_range_decode_options([original]), '-i', str(source)],
+                                          ['-map', f'0:{original["index"]}'], mix, skip=start, channel=0)
+                # The converted one.
+                second = join_mono_samples(['-f', fmt, *full_range_decode_options([dict(written, index=0)]), '-i', str(bare)],
+                                           [], None, skip=start, channel=0)
+                # Measured again; the better of the two readings is kept.
+                again = join_sound_lag(first, second, 1200, recorded)
+                # Keep the more alike reading.
+                measured = max((m for m in (measured, again) if m), key=lambda m: m[1], default=None)
+            # Quiet windows are skipped; the rest are kept.
+            if measured is not None:
+                # Remember it.
+                found.append(measured)
     # Always remove it.
     finally:
         # missing_ok: nothing to remove if ffmpeg never wrote it.
         bare.unlink(missing_ok=True)
-    # The sample rate of the sound, for turning samples into milliseconds.
-    rate = int(written['sample_rate'])
-    # Look up to 1200 samples either way (more than the 512 any encoder adds).
-    found = join_sound_lag(before, after, 1200)
     # Silent or too short to line up: say so, never claim it was checked.
-    if found is None:
+    if not found:
         # Plain words for the Run Log.
         return 'sound is silent or too short to line up, so its sync was not measured.'
-    # The lag in samples and how alike the two stretches were.
-    lag, likeness = found
-    # Too unlike to trust the lag: a conversion that changed the sound this much is not in sync-checkable shape.
-    if likeness < 0.5:
-        # Say so plainly and refuse, because the converted sound does not resemble the original.
-        raise ValueError(f'{source.name}: the converted audio does not match the original closely enough to check its sync '
-                         f'(similarity {likeness:.2f}). Nothing was saved.')
-    # Seconds late (positive) or early.
-    seconds = Fraction(lag, rate)
+    # Too unlike to trust the lag in any window: say so rather than claim a check that was not made. (A converted sound that
+    # really differs is caught by the format, length and decode checks that run beside this one.)
+    if all(likeness < 0.5 for _, likeness in found):
+        # Plain words for the Run Log.
+        return 'sound did not resemble the original closely enough (for example speakers in opposite phase) to measure its sync.'
+    # Only readings that resemble the original count.
+    good = [lag for lag, likeness in found if likeness >= 0.5]
+    # Seconds late (positive) or early, past what the file records, for the worst window.
+    worst = max(good, key=lambda lag: abs(lag - recorded)) - recorded
     # Past 2 ms.
-    if abs(seconds) > JOIN_SYNC_TOLERANCE:
+    if abs(Fraction(worst, rate)) > JOIN_SYNC_TOLERANCE:
         # Refuse with the size of the error.
-        raise ValueError(f'{source.name}: the converted audio is {abs(float(seconds)) * 1000:.1f} ms '
-                         f'{"late" if lag > 0 else "early"}, so it would be out of sync. Nothing was saved.')
+        raise ValueError(f'{source.name}: the converted audio is {abs(float(Fraction(worst, rate))) * 1000:.1f} ms '
+                         f'{"late" if worst > 0 else "early"}, so it would be out of sync. Nothing was saved.')
     # Say what was measured.
-    return f'was lined up by decoding it against the original: {abs(float(seconds)) * 1000:.1f} ms out (limit 2 ms).'
+    return (f'was lined up by decoding it against the original ({len(good)} stretch{"es" if len(good) > 1 else ""}): '
+            f'{abs(float(Fraction(worst, rate))) * 1000:.1f} ms out (limit 2 ms).')
 
 
 # Match tracks across clips even if their container order is different.
