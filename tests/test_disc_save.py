@@ -139,6 +139,62 @@ class PureHelperTests(unittest.TestCase):
         self.assertEqual(ran.call_count, 0)
         self.assertIn("were not written", notes[0])
 
+    def test_layout_is_the_union_of_the_pieces_tracks(self):
+        """A piece with no subtitle gets an empty cell; a piece with an extra track makes the rest empty there; alike pieces do not differ."""
+        both = {("video", 0x1E0): 0, ("audio", 0x80): 1, ("subtitle", 0x20): 2}
+        plain = {("video", 0x1E0): 0, ("audio", 0x80): 1}
+        found = disc_save.layout_from_ids([both, plain, both])
+        self.assertTrue(found["differs"])
+        self.assertEqual(found["ids"], {"audio": [0x80], "subtitle": [0x20]})
+        self.assertEqual(found["rows"], [{"type": "audio", "template": [0, 1], "cells": [1, 1, 1]},
+                                         {"type": "subtitle", "template": [0, 2], "cells": [2, None, 2]}])
+        self.assertFalse(disc_save.layout_from_ids([both, both])["differs"])
+        # Only the second piece has the subtitle: the template comes from it.
+        late = disc_save.layout_from_ids([plain, both])
+        self.assertEqual(late["rows"][1], {"type": "subtitle", "template": [1, 2], "cells": [None, 2]})
+
+    def test_a_track_the_copies_hold_but_the_saved_file_lacks_is_refused(self):
+        """Nothing is ever left out silently."""
+        ids = {"audio": [0x80], "subtitle": [0x20]}
+        streams = [{"codec_type": "video"}, {"codec_type": "audio"}]
+        with self.assertRaises(disc_common.DiscError) as caught:
+            disc_save.check_nothing_dropped(ids, streams)
+        self.assertIn("subtitle", str(caught.exception))
+        disc_save.check_nothing_dropped(ids, streams, expect_subtitles=False)
+        disc_save.check_nothing_dropped(ids, streams + [{"codec_type": "subtitle"}])
+
+    def test_stream_ids_are_read_from_pack_headers(self):
+        """Video, MPEG sound, Dolby Digital and picture subtitles are told apart; navigation and padding are not streams."""
+        def pack(stream, sub=None):
+            body = b"\x00\x00\x01" + bytes([stream]) + b"\x00\x10" + b"\x81\x00\x00" + (bytes([sub]) if sub is not None else b"\x00")
+            return (b"\x00\x00\x01\xba" + bytes(9) + b"\xf8" + body).ljust(2048, b"\x00")
+        self.assertEqual(disc_save.sector_stream_id(pack(0xE0)), 0x1E0)
+        self.assertEqual(disc_save.sector_stream_id(pack(0xC1)), 0x1C1)
+        self.assertEqual(disc_save.sector_stream_id(pack(0xBD, 0x80)), 0x80)
+        self.assertEqual(disc_save.sector_stream_id(pack(0xBD, 0x21)), 0x21)
+        self.assertIsNone(disc_save.sector_stream_id(pack(0xBD, 0x00)))
+        self.assertIsNone(disc_save.sector_stream_id(pack(0xBF)))
+        self.assertIsNone(disc_save.sector_stream_id(pack(0xBE)))
+        self.assertEqual([disc_save.stream_kind(i) for i in (0x1E0, 0x80, 0x1C0, 0x20)], ["video", "audio", "audio", "subtitle"])
+
+    def test_listed_but_never_used_tracks_are_named_not_refused(self):
+        """A track the disc lists but no piece carries data for is a note, in plain words."""
+        version = {"subtitles": [{"index": 0, "language": "fr", "numbers": [0], "in_chain": True},
+                                 {"index": 1, "language": "de", "numbers": [1], "in_chain": True}],
+                   "audio": [{"index": 0, "language": "en", "numbers": [0], "in_chain": True}]}
+        lines = disc_save.listed_but_absent(version, {"audio": [0x80], "subtitle": [0x20]})
+        self.assertEqual(len(lines), 1)
+        self.assertIn("de", lines[0])
+
+    def test_a_track_ffmpeg_cannot_list_stops_the_staging(self):
+        """If FFmpeg still cannot list a track the copy saw, the piece is refused with plain words."""
+        import remux_helper
+        listing = {"streams": [{"index": 0, "codec_type": "video", "id": "0x1e0"}, {"index": 1, "codec_type": "audio", "id": "0x80"}]}
+        with mock.patch.object(remux_helper, "run", return_value=json.dumps(listing)), mock.patch.object(remux_helper, "tool", return_value="x"):
+            with self.assertRaises(ValueError) as caught:
+                remux_helper.stage_disc_piece("/x/p.vob", {0x1E0: 0, 0x80: 2048, 0x21: 9_000_000}, "/x/p.mkv")
+        self.assertIn("subtitle track", str(caught.exception))
+
     def test_languages_by_order_when_ids_missing(self):
         """Without ids the order is used, and the notes say so."""
         version = {"audio": [{"index": 0, "language": "en"}], "subtitles": []}

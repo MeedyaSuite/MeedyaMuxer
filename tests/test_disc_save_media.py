@@ -514,3 +514,74 @@ class BlurayCutPointTests(unittest.TestCase):
         video, audio = self.ends(data)
         self.assertAlmostEqual(video[1] - video[0], 3.0, delta=0.1)
         self.assertGreaterEqual(audio[1], video[1] - 0.05)
+
+
+@unittest.skipUnless(TOOLS, "FFmpeg and MKVToolNix are needed")
+class DvdTrackLayoutTests(unittest.TestCase):
+    """A disc whose scenes have different subtitle tracks: one whose first subtitle comes after about 5.3 MB, one with none
+    (review items 3 and 4, issue #641). Every track the disc really carries must reach the saved file."""
+
+    @classmethod
+    def setUpClass(cls):
+        """A realistic DVD: intro has a LATE subtitle, angle 2 / outro / director's cut have none."""
+        cls.base = tempfile.mkdtemp(prefix="discsave-layout-")
+        cls.dvd = dvd_maker.build_dvd(os.path.join(cls.base, "Layout DVD"), 1, rich=True, realistic=True)
+
+    @classmethod
+    def tearDownClass(cls):
+        """Remove the disc."""
+        shutil.rmtree(cls.base, True)
+
+    def save(self, version, angle, name="out.mkv"):
+        """Run the job; (failed text or None, destination, printed)."""
+        out = tempfile.mkdtemp(prefix="discsave-layout-out-")
+        self.addCleanup(shutil.rmtree, out, True)
+        destination = os.path.join(out, name)
+        job = {"source": {"type": "folder", "path": self.dvd}, "kind": "disc", "version": version, "angle": angle,
+               "destination": destination}
+        printed, failed = io.StringIO(), None
+        with mock.patch.object(worker, "start_run_log", return_value=(os.path.join(out, "log"), None)), \
+                mock.patch.object(worker, "close_run_log"), mock.patch("sys.stdout", printed), \
+                mock.patch.object(worker, "report_failure") as report:
+            try:
+                worker.run_disc_save_job(job)
+            except SystemExit:
+                failed = str(report.call_args.args[1]) if report.call_args else "failed"
+        return failed, destination, printed.getvalue()
+
+    def packets(self, path, kind):
+        """How many packets of that kind (s = subtitles, a = audio) the saved file holds."""
+        raw = subprocess.run(["ffprobe", "-v", "error", "-select_streams", kind, "-count_packets", "-show_entries",
+                              "stream=nb_read_packets", "-of", "csv=p=0", path], stdout=subprocess.PIPE, check=True).stdout.split()
+        return [int(n) for n in raw]
+
+    def test_the_realistic_disc_really_has_the_problem(self):
+        """Guard for the fixture: FFmpeg's default look-ahead misses the late subtitle of the first piece."""
+        disc = disc_dvd.DvdDisc(self.dvd)
+        piece = disc_save.dvd_pieces(disc, 1, 1)[0]
+        folder = tempfile.mkdtemp(prefix="discsave-layout-piece-")
+        self.addCleanup(shutil.rmtree, folder, True)
+        path = os.path.join(folder, "p.vob")
+        disc_save.copy_dvd_piece(disc, piece, path)
+        shown = [s["codec_type"] for s in worker.disc_probe(path)["streams"]]
+        self.assertNotIn("subtitle", shown)
+
+    def test_late_and_missing_subtitles_all_reach_the_file(self):
+        """Title 1, angle 1: the first scene's subtitle comes late, the third scene has none. One French subtitle track with
+        packets from the scenes that have them, one sound track, nothing dropped, no pairing question."""
+        failed, destination, printed = self.save("title01", 1)
+        self.assertIsNone(failed, failed)
+        data = info(destination)
+        kinds = [s["codec_type"] for s in data["streams"]]
+        self.assertEqual(kinds, ["video", "audio", "subtitle"])
+        self.assertEqual(data["streams"][2]["tags"]["language"], "fre")
+        # The late subtitle (scene 1), an early one (scene 2) and one in scene 4: three subtitles in all.
+        self.assertEqual(self.packets(destination, "s"), [3])
+        self.assertNotIn("different tracks", printed)
+
+    def test_a_title_whose_scenes_have_no_subtitle_at_all_still_saves(self):
+        """Title 2 angle 2 uses only scenes without subtitles apart from the late first one: it saves, one subtitle."""
+        failed, destination, _printed = self.save("title02", 2)
+        self.assertIsNone(failed, failed)
+        self.assertEqual([s["codec_type"] for s in info(destination)["streams"]], ["video", "audio", "subtitle"])
+        self.assertEqual(self.packets(destination, "s"), [1])

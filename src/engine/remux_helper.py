@@ -34838,6 +34838,65 @@ def disc_probe(path):
     return json.loads(run(tool('ffprobe'), '-v', 'error', '-show_streams', '-show_format', '-of', 'json', str(path)))
 
 
+# FFmpeg lists a disc piece's tracks from the first few megabytes it reads, so a track whose first packet comes later (a subtitle that
+# first appears deep into a long scene) is missed. This gives the look-ahead settings that reach the last first packet our own copy saw.
+# Input: the byte where the latest-starting track first appears. Output: the FFmpeg arguments (list). No side effects.
+def disc_look_ahead(last_first_byte):
+    # At least FFmpeg's own 5 MB, and 8 MB past the last first packet; the time limit is one hour (in microseconds).
+    return ['-probesize', str(max(5_000_000, int(last_first_byte) + 8_000_000)), '-analyzeduration', '3600000000']
+
+
+# The number of packets of each stream of a file, by stream index (counting reads the whole file once).
+# Input: the file and extra FFprobe arguments. Output: {stream index: packets}.
+def disc_packet_counts(path, arguments):
+    # FFprobe counts the packets it reads for each stream.
+    data = json.loads(run(tool('ffprobe'), '-v', 'error', *arguments, '-count_packets', '-show_entries',
+                          'stream=index,nb_read_packets', '-of', 'json', str(path)))['streams']
+    # Streams with no packets have no count: they count as 0.
+    return {t['index']: int(t.get('nb_read_packets') or 0) for t in data}
+
+
+# Copy a disc piece into a Matroska file (every picture, sound and subtitle track, no re-encoding) with the look-ahead widened to
+# every track our own copy saw, check that every track came across with the same number of packets, and say which stream id each new
+# track is. Raises ValueError (plain words) when a track the copy saw cannot be listed or did not come across, so nothing is
+# ever left out silently.
+# Input: the piece file, {stream id: first byte} from the copy, the new .mkv path. Output: {(kind, stream id): track number}.
+# Side effects: writes the .mkv.
+def stage_disc_piece(path, first_seen, destination):
+    # The look-ahead that reaches every first packet the copy saw.
+    window = disc_look_ahead(max(first_seen.values(), default=0))
+    # Every track FFmpeg can now list.
+    listing = json.loads(run(tool('ffprobe'), '-v', 'error', *window, '-show_streams', '-of', 'json', str(path)))['streams']
+    # The tracks to carry: pictures, sound and subtitles (navigation data is not a track).
+    keep = [t for t in listing if t.get('codec_type') in ('video', 'audio', 'subtitle')
+            and not t.get('disposition', {}).get('attached_pic')]
+    # Pictures first, then sound, then subtitles (the order the join and the finished file use), each in the file's own order.
+    keep.sort(key=lambda t: ('video', 'audio', 'subtitle').index(t['codec_type']))
+    # The stream id of each, as the disc numbers them.
+    found = [(t['codec_type'], int(str(t['id']), 0)) for t in keep]
+    # Everything the copy saw must be listed now.
+    for ident in sorted(first_seen):
+        # A track the copy saw but FFmpeg cannot list.
+        if (disc_save.stream_kind(ident), ident) not in found:
+            # Say which, in plain words.
+            raise ValueError(f'The disc has a {disc_save.stream_kind(ident)} track (stream {ident & 0xFF:#04x}) that could not be read out '
+                             'of the copied video, so nothing was saved rather than leave it out.')
+    # Write the Matroska copy: every kept track in file order, without re-encoding.
+    # (+genpts: the disc's sound packets that carry no time of their own are given one, as the join's own copy does.)
+    command = [tool('ffmpeg'), '-v', 'error', '-nostdin', *window, '-fflags', '+genpts', '-i', str(path)]
+    for track in keep:
+        command += ['-map', f'0:{track["index"]}']
+    run(*command, '-c', 'copy', str(destination))
+    # Each kept track must hold as many packets as the source had.
+    before, after = disc_packet_counts(path, window), disc_packet_counts(destination, [])
+    for number, track in enumerate(keep):
+        # A difference means a track was damaged or cut short in the copy.
+        if before.get(track['index']) != after.get(number):
+            raise ValueError('A track of the disc did not come across the copy whole, so nothing was saved.')
+    # Which stream id each new track is.
+    return {key: number for number, key in enumerate(found)}
+
+
 # The two language codes MKVToolNix and MP4 want for one disc language (two letters from a DVD, three from a Blu-ray).
 # Input: the code or None. Output: (three-letter code, language tag) or None when the disc gave none.
 def disc_language_pair(code):
@@ -35034,8 +35093,34 @@ def run_disc_save_job(job, batch=False):
             stage = Path(staged_folder)
             at('Copying from the disc')
             files = disc_save.copy_plan(plan, kind, disc, str(stage), progress)
-            # What the copies hold, for the languages (read from the copies, never the disc).
-            first = disc_probe(files[0])['streams']
+            # The tracks of a DVD: each piece is made into an MKV with the look-ahead widened to every track our copy saw (FFmpeg's
+            # own listing misses a track whose first packet is late), and the join is told the full track layout, so a scene
+            # with no subtitles cannot stop it with a pairing question.
+            layout = None
+            if kind == 'dvd':
+                at('Listing the tracks of the copied pieces')
+                staged_files, held = [], []
+                for number, (file, piece) in enumerate(zip(files, plan['pieces']), 1):
+                    target = stage / f'disc-piece-{number:03d}.mkv'
+                    held.append(stage_disc_piece(file, piece['first_seen'], target))
+                    staged_files.append(str(target))
+                    # The copy of the disc's bytes is not needed any more.
+                    os.unlink(file)
+                files = staged_files
+                layout = disc_save.layout_from_ids(held)
+                if layout['differs']:
+                    # Output order: sound tracks, then subtitles, each by stream number.
+                    output_ids = layout['ids']
+                else:
+                    # All pieces alike: the first piece's own order.
+                    output_ids = {k: [i for (kk, i), _n in sorted(held[0].items(), key=lambda item: item[1]) if kk == k]
+                                  for k in ('audio', 'subtitle')}
+                first = [{'codec_type': k, 'id': hex(i)} for k in ('audio', 'subtitle') for i in output_ids[k]]
+                for line in disc_save.listed_but_absent(version, layout['ids']):
+                    progress(line)
+            else:
+                # What the copies hold, for the languages (read from the copies, never the disc).
+                first = disc_probe(files[0])['streams']
             languages = disc_save.track_languages(first, version, kind)
             for note in languages['notes']:
                 progress(note)
@@ -35047,9 +35132,17 @@ def run_disc_save_job(job, batch=False):
                         'trims': [dict(trim) for trim in plan['trims']]}
             join_job.update({key: job[key] for key in ('acceptDetailLoss', 'acceptedLosses', 'acceptedLossItems', 'allowPlainChapters')
                              if key in job})
+            # The pieces do not all hold the same tracks: the layout is given here, because nobody can be asked.
+            if layout is not None and layout['differs']:
+                join_job['layout'] = layout['rows']
             # A nested join that fails has already reported and exits; that passes straight through.
             run_join_job(join_job, nested=True, staged=False, batch=batch)
-            duration = float(disc_probe(joined)['format'].get('duration') or 0) or None
+            saved = disc_probe(joined)
+            duration = float(saved['format'].get('duration') or 0) or None
+            # Never leave a track out silently: everything the copies held must be in the saved file (picture subtitles only
+            # where the container can hold them; the join says what it leaves out of MP4 and MOV).
+            if layout is not None:
+                disc_save.check_nothing_dropped(layout['ids'], saved['streams'], extension == '.mkv')
             # The disc's own subtitle colours (DVD picture subtitles in MKV).
             if kind == 'dvd' and extension == '.mkv':
                 at('Adding the subtitle colours')

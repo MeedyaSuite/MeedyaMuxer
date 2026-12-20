@@ -73,6 +73,14 @@ CHAINS = {
 TITLES = {1: ([1], TITLE_SEQUENTIAL, 3), 2: ([2], TITLE_SEQUENTIAL, 3), 3: ([3], TITLE_NOT_SEQUENTIAL, 3),
           4: ([4, 5], TITLE_NOT_SEQUENTIAL, 3)}
 
+# Set while build_dvd(rich=True, realistic=True) runs: each scene follows SUBTITLE_PLAN instead of having an early subtitle.
+REALISTIC_SUBTITLES = False
+# The realistic disc's subtitles per scene: "early" (one at the start), "late" (the first one after about 6 MB of other data)
+# or "none" (the scene has no subtitle at all). An angle scene or a branch scene that is not listed has an early one.
+SUBTITLE_PLAN = {"intro": "late", "angle2": "none", "outro": "none", "directors": "none"}
+# Seconds of heavy video in the realistic disc's first scene.
+HEAVY_SECONDS = 8
+
 # Set while build_dvd(rich=True) runs: the disc then also has an English audio track, a French picture-subtitle track (one subtitle
 # in every scene) and a colour palette in every chain. Off for every other test disc, which stay as they were.
 RICH = False
@@ -154,10 +162,10 @@ def _nav_pack(system_header, lbn, scr, cell_id, fields):
 
 
 # Make a padding sector, which brings every slice of one block up to the same size.
-# Input: nothing. Output: 2048 bytes. No side effects.
-def _padding_sector():
+# Input: the 6 clock bytes to stamp it with (none: clock zero, as some real discs do). Output: 2048 bytes. No side effects.
+def _padding_sector(scr=None):
     """A pack holding one padding packet (stream 0xBE, filled with 0xFF; it has no flags byte)."""
-    header = b"\x00\x00\x01\xba" + _scr_bytes(0) + b"\x01\x89\xc3" + b"\xf8"
+    header = b"\x00\x00\x01\xba" + (scr if scr is not None else _scr_bytes(0)) + b"\x01\x89\xc3" + b"\xf8"
     return header + b"\x00\x00\x01\xbe" + struct.pack(">H", SECTOR - 14 - 6) + b"\xff" * (SECTOR - 14 - 6)
 
 
@@ -194,14 +202,26 @@ def _build_vob(seconds):
     Every unit (VOBU) is one navigation pack plus data. In an interleaved block each slice (ILVU) is two units long, so a
     slice's first unit and last unit differ and the last one can be a jump point for angle changes."""
     made = {name: _clip_sectors(clips.dvd_clip(colour, seconds, pitch)) for name, (colour, pitch) in SCENES.items()}
+    if RICH and REALISTIC_SUBTITLES:
+        # The first scene is heavy (about 20 MB), so its subtitle can come after FFmpeg's look-ahead has ended.
+        made["intro"] = _clip_sectors(clips.dvd_clip_heavy(SCENES["intro"][0], HEAVY_SECONDS, SCENES["intro"][1]))
     system_header = made["intro"][0]
     pad = _padding_sector()
     if RICH:
         # One subtitle in every scene, shown at the start of the picture (0.6 s on the clip's clock), stamped with the clock of
-        # the pack before it. Every scene has one because a copied piece only has a subtitle track when it holds a subtitle.
+        # the pack before it. The realistic disc (REALISTIC_SUBTITLES) instead gives each scene its own plan, see below.
         for name, (head, data) in list(made.items()):
             data = list(data)
-            data.insert(1, spu.subpicture_pack(data[0][4:10], 54000))
+            plan = SUBTITLE_PLAN.get(name, "early") if REALISTIC_SUBTITLES else "early"
+            if plan == "early":
+                data.insert(1, spu.subpicture_pack(data[0][4:10], 54000))
+            elif plan == "late":
+                # The scene's first subtitle comes only after about 5.3 MB of other data (padding packs on the same clock), which
+                # is past the distance FFmpeg looks ahead to list a piece's tracks: the listing misses the track.
+                # The first scene's subtitle comes 30% of the way in (past 5 MB, FFmpeg's look-ahead) and well before the end
+                # (FFmpeg also reads the last few megabytes to find the length), so the piece's track list misses it.
+                at = int(len(data) * 0.3)
+                data.insert(at, spu.subpicture_pack(data[at - 1][4:10], 54000))
             made[name] = (head, data)
     units = []
 
@@ -469,16 +489,17 @@ def _build_vmg_ifo():
 # Make the whole disc folder.
 # Input: the folder to fill, seconds per clip and rich (see the function). Output: the folder path.
 # Side effects: writes VIDEO_TS/VIDEO_TS.IFO and .BUP, VTS_01_0.IFO and .BUP, VTS_01_1.VOB, and an empty AUDIO_TS.
-def build_dvd(folder, seconds=1, rich=False):
+def build_dvd(folder, seconds=1, rich=False, realistic=False):
     """Write the tiny multi-angle, multi-version DVD-Video folder and return its path. rich=True adds an English audio language,
-    a French picture-subtitle track with one subtitle and a colour palette (stage 4 tests)."""
-    global RICH
-    saved = RICH
-    RICH = rich
+    a French picture-subtitle track with one subtitle and a colour palette (stage 4 tests). realistic=True (with rich) gives the
+    scenes different subtitle plans: a late first subtitle, scenes with none (review items 3 and 4)."""
+    global RICH, REALISTIC_SUBTITLES
+    saved = RICH, REALISTIC_SUBTITLES
+    RICH, REALISTIC_SUBTITLES = rich, realistic
     try:
         return _build_dvd(folder, seconds)
     finally:
-        RICH = saved
+        RICH, REALISTIC_SUBTITLES = saved
 
 
 # The body of build_dvd (see there).

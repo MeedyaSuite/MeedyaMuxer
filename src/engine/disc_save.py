@@ -342,6 +342,8 @@ def _dvd_entry(table, key, ident):
             elif entry.get("index") == number:
                 return entry, True
         return None, True
+    # ffprobe numbers MPEG sound 0x1c0 and up; the disc's own numbering is 0xc0 and up.
+    ident = ident - 0x100 if 0x1C0 <= ident < 0x1C8 else ident
     for low, high in ((0x80, 0x88), (0x88, 0x90), (0xA0, 0xA8), (0xC0, 0xC8)):
         if low <= ident < high:
             number = ident - low
@@ -643,20 +645,117 @@ def dvd_pieces(disc, title_number, angle):
     return pieces
 
 
-# Copy one planned DVD piece into a new file, every sector byte for byte, checking each pack for the scrambled mark.
+# Say which stream a DVD sector carries, in the numbering ffprobe uses for its "id" field: 0x1e0-0x1ef pictures, 0x1c0-0x1df MPEG
+# sound, and for private stream 1 the sub-stream number (0x20-0x3f picture subtitles, 0x80-0x8f Dolby Digital and DTS, 0xa0-0xa7
+# LPCM). Input: the 2048 sector bytes. Output: the id or None (navigation packs, padding, anything else). No side effects.
+def sector_stream_id(sector):
+    """The stream of the first packet in a pack."""
+    if len(sector) < 24 or sector[0:4] != b"\x00\x00\x01\xba":
+        return None
+    at = 14 + (sector[13] & 7)
+    if sector[at:at + 3] != b"\x00\x00\x01":
+        return None
+    stream = sector[at + 3]
+    if 0xC0 <= stream <= 0xEF:
+        return 0x100 | stream
+    if stream == 0xBD and at + 9 < len(sector):
+        sub = sector[at + 9 + sector[at + 8]] if at + 9 + sector[at + 8] < len(sector) else None
+        if sub is not None and (0x20 <= sub < 0x40 or 0x80 <= sub < 0x90 or 0xA0 <= sub < 0xA8):
+            return sub
+    return None
+
+
+# What kind of track a stream id is.
+# Input: the id from sector_stream_id. Output: "video", "audio" or "subtitle". No side effects.
+def stream_kind(ident):
+    """video, audio or subtitle."""
+    if 0x20 <= ident < 0x40:
+        return "subtitle"
+    return "video" if 0x1E0 <= ident < 0x1F0 else "audio"
+
+
+# Copy one planned DVD piece into a new file, every sector byte for byte, checking each pack for the scrambled mark. Every
+# stream the pack headers show is noted with the byte where it first appears (piece["first_seen"]), so a track whose first packet
+# comes late is still known about.
 # Input: the disc, a piece from dvd_pieces and the new file's path. Output: sectors written. Side effects: creates the file.
 # Raises DiscProtected (PROTECTED_TEXT) at the first marked pack.
 def copy_dvd_piece(disc, piece, destination):
     """Write the runs through the reader's own read_runs."""
     written = 0
+    seen = {}
     with open(destination, "xb") as out:
         for chunk in disc.read_runs(piece["vts"], piece["runs"]):
             for at in range(0, len(chunk), SECTOR):
-                if disc_dvd.is_scrambled(chunk[at:at + SECTOR]):
+                sector = chunk[at:at + SECTOR]
+                if disc_dvd.is_scrambled(sector):
                     raise DiscProtected(PROTECTED_TEXT)
+                ident = sector_stream_id(sector)
+                if ident is not None and ident not in seen:
+                    seen[ident] = (written + at // SECTOR) * SECTOR
             out.write(chunk)
             written += len(chunk) // SECTOR
+    piece["first_seen"] = seen
     return written
+
+
+# Work out how the pieces' tracks line up, from the stream ids each piece really holds. A piece with no subtitle (or a track the
+# others have) gets an empty cell, so the join is told the layout instead of asking a question the disc job cannot answer.
+# Input: for each piece a dict {(kind, id): track number in the piece's own file}. Output: {"differs": True when the pieces do
+# not all hold the same tracks, "ids": {"audio": [ids], "subtitle": [ids]} in output order, "rows": layout rows for the join:
+# {"type", "template": [piece, track], "cells": [track number or None for each piece]}}. No side effects.
+def layout_from_ids(pieces_tracks):
+    """Union of the pieces' audio and subtitle tracks by stream id."""
+    ids = {"audio": [], "subtitle": []}
+    for tracks in pieces_tracks:
+        for kind, ident in tracks:
+            if kind in ids and ident not in ids[kind]:
+                ids[kind].append(ident)
+    for kind in ids:
+        ids[kind].sort()
+    rows, differs = [], False
+    for kind in ("audio", "subtitle"):
+        for ident in ids[kind]:
+            cells = [tracks.get((kind, ident)) for tracks in pieces_tracks]
+            differs = differs or any(cell is None for cell in cells)
+            first = next(number for number, cell in enumerate(cells) if cell is not None)
+            rows.append({"type": kind, "template": [first, cells[first]], "cells": cells})
+    # Differing order alone (same ids, other positions) needs a layout too: the join pairs by position otherwise.
+    orders = {tuple(sorted(tracks.items(), key=lambda item: item[1])) for tracks in pieces_tracks}
+    positions = {tuple(ident for (kind, ident), _ in order if kind != "video") for order in orders}
+    return {"differs": differs or len(positions) > 1, "ids": ids, "rows": rows}
+
+
+# Say which tracks the disc lists for the version that no piece holds a single packet of (a listed but unused track: nothing
+# can be saved for it, and nothing is lost). Input: the version dict and the ids the pieces hold. Output: a list of plain lines.
+def listed_but_absent(version, ids):
+    """Notes for tracks that are on the disc's list but never carry any data."""
+    lines = []
+    for key, kind, bases, word in (("subtitles", "subtitle", (0x20,), "subtitle"), ("audio", "audio", (0x80, 0x88, 0xA0, 0xC0), "sound")):
+        for entry in version.get(key) or []:
+            if not entry.get("in_chain", True):
+                continue
+            numbers = entry.get("numbers")
+            if numbers is None:
+                numbers = [entry.get("index")]
+            wanted = {base + number for number in numbers if number is not None for base in bases}
+            if wanted.isdisjoint({i - 0x100 if 0x1C0 <= i < 0x1C8 else i for i in ids[kind]}):
+                lines.append("The disc lists a %s track (%s) that has no data in this version, so it is not in the saved file." % (
+                    word, entry.get("language") or "language not given"))
+    return lines
+
+
+# Refuse when a track the copied pieces hold did not come out in the saved file: never leave a track out silently.
+# Input: the stream ids seen in the pieces ({"audio": [...], "subtitle": [...]}), the saved file's probe streams and whether
+# picture subtitles are expected in this container. Output: nothing. Raises DiscError (plain words) naming what is missing.
+def check_nothing_dropped(ids, streams, expect_subtitles=True):
+    """The saved file must hold as many audio (and subtitle) tracks as the copies did."""
+    for kind, word in (("audio", "sound"), ("subtitle", "subtitle")):
+        if kind == "subtitle" and not expect_subtitles:
+            continue
+        have = len([s for s in streams if s.get("codec_type") == kind])
+        if have < len(ids[kind]):
+            raise DiscError("The saved file has %d %s track(s) but the disc's copied pieces hold %d, so nothing was saved rather than "
+                            "leave a track out." % (have, word, len(ids[kind])))
 
 
 # The chapter start times of one DVD title along one angle: the sum of the earlier scenes' playing times on that path.

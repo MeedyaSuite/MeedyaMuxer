@@ -69,6 +69,16 @@ def dvd_clip(colour, seconds=1, pitch=440):
     return _make(colour, seconds, pitch, "352x288", extra)
 
 
+# Make a DVD-style program stream that is heavy: noisy video at a fixed high quality, a couple of megabytes a second, with the same stream header as dvd_clip (so it joins with it), so a few seconds are several megabytes.
+# FFmpeg lists a disc piece's tracks from the first few megabytes it reads, so a track whose first packet comes later than that
+# is missed (review items 3 and 4). Input: colour name, whole seconds, tone pitch in Hz. Output: bytes of whole 2048-byte sectors.
+def dvd_clip_heavy(colour, seconds=8, pitch=440):
+    """A DVD program stream of about two megabytes for each second."""
+    extra = ["-vf", "noise=alls=80:allf=t+u", "-c:v", "mpeg2video", "-b:v", "400k", "-qmin", "2", "-qmax", "2", "-g", "12", "-c:a", "ac3",
+             "-b:a", "96k", "-ac", "2", "-ar", "48000", "-f", "dvd", "-t", str(seconds)]
+    return _make(colour, seconds, pitch, "352x288", extra)
+
+
 # Make a Blu-ray style transport stream in 192-byte source packets (4-byte extra header then a 188-byte packet).
 # Input: colour name, whole seconds, tone pitch in Hz. Output: bytes whose length is a multiple of 192.
 # The video is on packet id 0x1011 and the sound on 0x1100, as on Blu-ray discs; times start at 0.
