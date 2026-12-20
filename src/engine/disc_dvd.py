@@ -191,6 +191,23 @@ def _parse_chain(data, base, number, entry_id, what):
     return chain
 
 
+# The stream number a chain's audio control word sends a track as (bit 15 says it is in use, bits 10 to 8 are the number).
+# Input: the 16-bit word. Output: list of 0 or 1 numbers. No side effects.
+def audio_numbers(word):
+    """[number] when the track is in the chain, else []."""
+    return [(word >> 8) & 7] if word & 0x8000 else []
+
+
+# The stream numbers a chain's subtitle control word sends a track as: bit 31 says it is in use; five bits each for 4:3, wide,
+# letterbox and pan-scan pictures (bits 28-24, 20-16, 12-8, 4-0). Input: the 32-bit word. Output: sorted list of the distinct
+# numbers. No side effects.
+def subtitle_numbers(word):
+    """Every distinct physical subtitle number of the track."""
+    if not word & 0x80000000:
+        return []
+    return sorted({(word >> shift) & 0x1F for shift in (24, 16, 8, 0)})
+
+
 # Read a title set information file (VTS_nn_0.IFO).
 # Input: the file's bytes and the title set number (for messages). Output: dict with chains, chain_order, ptt (chapters per
 # title), cell_addresses, cell_address_shape, video, audio, subtitles. Raises DiscError for damage or a cut-short file.
@@ -633,8 +650,13 @@ class DvdDisc:
         if shuffled:
             reasons.append("The title plays its programmes in random or shuffled order.")
         first = vts["chains"][chain_numbers[0]] if chain_numbers else None
-        audio = [dict(a, in_chain=bool(first and first["audio_control"][a["index"]] & 0x8000)) for a in vts["audio"]]
-        subtitles = [dict(s, in_chain=bool(first and first["subtitle_control"][s["index"]] & 0x80000000)) for s in vts["subtitles"]]
+        # "numbers" are the stream numbers the chain really sends this track as (a 16:9 disc can send one subtitle as two
+        # streams, one for letterbox and one for pan-scan), so a stream found in the video is matched back to its track.
+        audio = [dict(a, in_chain=bool(first and first["audio_control"][a["index"]] & 0x8000),
+                      numbers=audio_numbers(first["audio_control"][a["index"]]) if first else []) for a in vts["audio"]]
+        subtitles = [dict(s, in_chain=bool(first and first["subtitle_control"][s["index"]] & 0x80000000),
+                          numbers=subtitle_numbers(first["subtitle_control"][s["index"]]) if first else [])
+                     for s in vts["subtitles"]]
         return {"title": entry["number"], "playlist": "title%02d" % entry["number"], "id": "title%02d" % entry["number"],
                 "vts": vts_number, "vts_title": entry["vts_title"], "duration_seconds": round(elapsed, 3),
                 "chapters": chapters, "items": items, "chains": chain_numbers, "angle_blocks": blocks,

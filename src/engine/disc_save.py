@@ -321,6 +321,40 @@ def _stream_id(value):
         return None
 
 
+# Where a DVD audio stream id starts for each audio coding (Dolby Digital 0x80, DTS 0x88, LPCM 0xA0, MPEG 0xC0).
+AUDIO_BASES = {"Dolby Digital": 0x80, "DTS": 0x88, "LPCM": 0xA0, "MPEG-1 audio": 0xC0, "MPEG-2 audio": 0xC0}
+
+
+# Find the disc's track a DVD stream id belongs to. When the listing carries the chain's stream numbers ("numbers") they decide
+# (so a subtitle sent twice, for letterbox and for pan-scan, is the same track both times); a listing without them falls back to
+# the track's own index. Input: the listing's tracks of one kind, "audio" or "subtitle", and the stream id. Output: (entry or
+# None, True when the id is one the disc's numbering covers). No side effects.
+def _dvd_entry(table, key, ident):
+    """The track entry for a DVD stream id."""
+    if key == "subtitle":
+        if not 0x20 <= ident < 0x40:
+            return None, False
+        number = ident - 0x20
+        for entry in table:
+            if "numbers" in entry:
+                if number in entry["numbers"]:
+                    return entry, True
+            elif entry.get("index") == number:
+                return entry, True
+        return None, True
+    for low, high in ((0x80, 0x88), (0x88, 0x90), (0xA0, 0xA8), (0xC0, 0xC8)):
+        if low <= ident < high:
+            number = ident - low
+            for entry in table:
+                if "numbers" in entry:
+                    if number in entry["numbers"] and AUDIO_BASES.get(entry.get("codec"), low) == low:
+                        return entry, True
+                elif entry.get("index") == number:
+                    return entry, True
+            return None, True
+    return None, False
+
+
 # Work out each audio and subtitle stream's language, from how the piece's streams are numbered on the disc.
 # Input: probe (the list of stream dicts ffprobe gave for a copied piece: codec_type, id), description (the version dict) and
 # the kind ("dvd" or "bluray"). Output: {"audio": [language or None in the piece's order], "subtitle": [...], "notes": [text]}.
@@ -340,17 +374,8 @@ def track_languages(probe, description, kind):
             language = None
             found = False
             if ident is not None and kind == "dvd":
-                base = None
-                if key == "subtitle" and 0x20 <= ident < 0x40:
-                    base = 0x20
-                elif key == "audio":
-                    for low, high in ((0x80, 0x88), (0x88, 0x90), (0xA0, 0xA8), (0xC0, 0xC8)):
-                        if low <= ident < high:
-                            base = low
-                if base is not None:
-                    entry = next((e for e in table if e.get("index") == ident - base), None)
-                    found = entry is not None
-                    language = entry.get("language") if entry else None
+                entry, found = _dvd_entry(table, key, ident)
+                language = entry.get("language") if entry else None
             elif ident is not None and kind == "bluray":
                 entry = next((e for e in table if e.get("pid") == ident), None)
                 found = entry is not None

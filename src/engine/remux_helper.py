@@ -34861,7 +34861,9 @@ def write_disc_languages(path, extension, languages, say):
         streams = [s for s in found if s.get('codec_type') == kind]
         names = languages.get(kind) or []
         if names and len(names) != len(streams):
-            notes.append(f'The disc lists {len(names)} {kind} track(s) but the saved file has {len(streams)}, so the {kind} languages were matched by order as far as they go.')
+            # Never guess by order: a label on the wrong track is worse than none.
+            notes.append(f'The disc lists {len(names)} {kind} track(s) but the saved file has {len(streams)}, so the {kind} languages were not written.')
+            continue
         for position, stream in enumerate(streams):
             pair = disc_language_pair(names[position]) if position < len(names) else None
             if pair:

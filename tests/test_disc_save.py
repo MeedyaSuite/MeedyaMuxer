@@ -108,6 +108,37 @@ class PureHelperTests(unittest.TestCase):
         self.assertEqual(found["subtitle"], ["de"])
         self.assertEqual(found["notes"], [])
 
+    def test_control_words_give_the_stream_numbers(self):
+        """Hand-made control words: bit 31 in use; 4:3, wide, letterbox and pan-scan numbers; audio bits 10-8."""
+        # in use, 4:3 = 1, wide = 1, letterbox = 1, pan-scan = 2 (letterbox and pan-scan sent as two streams).
+        self.assertEqual(disc_dvd.subtitle_numbers(0x80000000 | (1 << 24) | (1 << 16) | (1 << 8) | 2), [1, 2])
+        self.assertEqual(disc_dvd.subtitle_numbers(0x01010101), [])
+        self.assertEqual(disc_dvd.audio_numbers(0x8000 | (3 << 8)), [3])
+        self.assertEqual(disc_dvd.audio_numbers(0x0300), [])
+
+    def test_languages_follow_the_chain_controls_not_the_logical_index(self):
+        """Logical subtitle 0 (French) is sent as streams 0x20 and 0x21 on a 16:9 disc, logical 1 (German) as 0x22: both
+        French streams are French, and 0x22 is German (the old index rule called 0x21 German)."""
+        version = {"audio": [{"index": 0, "codec": "DTS", "language": "en", "numbers": [1]},
+                             {"index": 1, "codec": "Dolby Digital", "language": "fr", "numbers": [0]}],
+                   "subtitles": [{"index": 0, "language": "fr", "numbers": [0, 1]}, {"index": 1, "language": "de", "numbers": [2]}]}
+        probe = [{"codec_type": "audio", "id": "0x89"}, {"codec_type": "audio", "id": "0x80"},
+                 {"codec_type": "subtitle", "id": "0x20"}, {"codec_type": "subtitle", "id": "0x21"},
+                 {"codec_type": "subtitle", "id": "0x22"}, {"codec_type": "subtitle", "id": "0x23"}]
+        found = disc_save.track_languages(probe, version, "dvd")
+        self.assertEqual(found["audio"], ["en", "fr"])
+        self.assertEqual(found["subtitle"], ["fr", "fr", "de", None])
+
+    def test_languages_are_not_written_by_order_when_counts_differ(self):
+        """write_disc_languages skips a kind whose counts differ and says so."""
+        import remux_helper
+        streams = [{"codec_type": "audio", "id": "0x1", "index": 0}, {"codec_type": "audio", "id": "0x2", "index": 1}]
+        with mock.patch.object(remux_helper, "disc_probe", return_value={"streams": streams}), \
+                mock.patch.object(remux_helper, "run") as ran:
+            notes = remux_helper.write_disc_languages("/x/out.mkv", ".mkv", {"audio": ["en"], "subtitle": []}, lambda *_: None)
+        self.assertEqual(ran.call_count, 0)
+        self.assertIn("were not written", notes[0])
+
     def test_languages_by_order_when_ids_missing(self):
         """Without ids the order is used, and the notes say so."""
         version = {"audio": [{"index": 0, "language": "en"}], "subtitles": []}
