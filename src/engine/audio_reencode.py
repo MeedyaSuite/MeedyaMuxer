@@ -581,3 +581,125 @@ def check(ffmpeg, ffprobe, source, original, output, written, target):
         if wrong:
             problems.append(f'the {WORDS.get(name, name)} was not kept')
     return problems, sum(sizes)
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# What each join target can carry, and the gate that uses it (#661, D-485 to D-488; plan docs/plans/join-audio-match.md,
+# stage 1). Nothing here converts anything: it only answers "may this track be turned into that format, and what is lost?".
+# Kept in this one file so it can move to MeedyaSuite-core unchanged (D-307).
+# ---------------------------------------------------------------------------------------------------------------------
+
+# The features of a track that a conversion must keep (D-486), each in plain words. Order is the order reasons are given in.
+UNIQUE_FEATURES = ('dialnorm', 'surround_mark', 'headphone_mark', 'surround_ex', 'downmix', 'details')
+# In the 'carries' tables below: True = the target keeps it; False = it cannot; 'default' = only the ordinary value
+# (dialogue level -31 dB) is possible, because the encoder cannot write another.
+# Speaker arrangements (FFmpeg names, as ffprobe reports them) each lossy encoder takes, measured on FFmpeg 9.1.
+_DOLBY_LAYOUTS = frozenset(('mono', 'stereo', '3.0(back)', '3.0', 'quad(side)', 'quad', '4.0', '5.0(side)', '5.0', '2.1',
+                            '3.1', '4.1', '5.1(side)', '5.1'))
+# FFmpeg's DTS core encoder ('dca') takes only these (measured), at most 48 kHz.
+_DTS_LAYOUTS = frozenset(('mono', 'stereo', 'quad(side)', '5.0(side)', '5.1(side)'))
+# The one table: target code -> name, lossy or not, speaker arrangements (None = any up to `max_channels`), sample rates,
+# and what it carries. Dolby targets copy every Dolby setting (see `carried`). The DTS core encoder writes a fixed header
+# (no dialogue level other than the ordinary one, no marks, no downmix, no extras), so it carries nothing else; stage 3
+# may raise 'dialnorm' to True once the header write and read-back exist. Uncompressed targets keep the sound exactly and
+# no setting at all.
+JOIN_TARGET_CARRIES = {
+    'ac3': {'name': 'Dolby Digital', 'lossy': True, 'layouts': _DOLBY_LAYOUTS, 'max_channels': 6,
+            'rates': (32000, 44100, 48000),
+            'carries': {name: True for name in UNIQUE_FEATURES}},
+    'eac3': {'name': 'Dolby Digital Plus', 'lossy': True, 'layouts': _DOLBY_LAYOUTS, 'max_channels': 6,
+             'rates': (32000, 44100, 48000),
+             'carries': {name: True for name in UNIQUE_FEATURES}},
+    'dts': {'name': 'DTS', 'lossy': True, 'layouts': _DTS_LAYOUTS, 'max_channels': 6,
+            'rates': (8000, 11025, 12000, 16000, 22050, 24000, 32000, 44100, 48000),
+            'carries': {'dialnorm': 'default', 'surround_mark': False, 'headphone_mark': False, 'surround_ex': False,
+                        'downmix': False, 'details': False}},
+    'flac': {'name': 'FLAC', 'lossy': False, 'layouts': None, 'max_channels': 8, 'rates': None,
+             'carries': {'dialnorm': 'default', 'surround_mark': False, 'headphone_mark': False, 'surround_ex': False,
+                         'downmix': False, 'details': False}},
+    'pcm_s16le': {'name': 'PCM 16-bit', 'lossy': False, 'layouts': None, 'max_channels': 8, 'rates': None,
+                  'carries': {'dialnorm': 'default', 'surround_mark': False, 'headphone_mark': False,
+                              'surround_ex': False, 'downmix': False, 'details': False}},
+    'pcm_s24le': {'name': 'PCM 24-bit', 'lossy': False, 'layouts': None, 'max_channels': 8, 'rates': None,
+                  'carries': {'dialnorm': 'default', 'surround_mark': False, 'headphone_mark': False,
+                              'surround_ex': False, 'downmix': False, 'details': False}},
+}
+# Words in a probed profile or codec name that mean spatial or object sound (Atmos, DTS:X, DTS-UHD, IAMF, Auro-3D).
+_SPATIAL_WORDS = ('atmos', 'dts:x', 'dts-uhd', 'iamf', 'auro')
+# The ordinary downmix level (-3 dB), which is what a Dolby stream says when nobody chose anything else.
+_ORDINARY_MIX = '0.707106'
+# Source codecs whose sound is already uncompressed or lossless, so converting them adds no second round of compression.
+_LOSSLESS_SOURCES = ('flac', 'alac', 'truehd', 'mlp', 'wavpack', 'tta', 'ape')
+
+
+def spatial_sound(track):
+    """The name of the spatial or object sound a probed track has (Atmos, DTS:X and so on), or '' when it has none."""
+    text = f"{track.get('profile', '')} {track.get('codec_name', '')}".lower()
+    return next((word for word in _SPATIAL_WORDS if word in text), '')
+
+
+def unique_features(settings):
+    """The unique features a track's frame settings (from `read_frame`) state, as {feature: plain description}.
+    Only values a plain encoder would not write by itself count: dialogue level other than -31 dB, a surround, headphone or
+    EX mark, downmix levels other than -3 dB or a stated downmix preference, and the service type, mixing level, room type
+    and copyright mark. Night-mode values are not listed here: they are the agreed loss (D-486)."""
+    found = {}
+    level = settings.get('dialnorm', -31)
+    if level != -31:
+        found['dialnorm'] = f'dialogue level ({level} dB)'
+    if settings.get('dsur_mode') == 2 or settings.get('lt_rt'):
+        found['surround_mark'] = 'Dolby Surround (matrix-encoded stereo) mark'
+    if settings.get('dheadphone_mode') == 2:
+        found['headphone_mark'] = 'Dolby Headphone mark'
+    if settings.get('dsurex_mode') in (2, 3) or settings.get('es_matrix'):
+        found['surround_ex'] = 'Surround EX / DTS-ES back-centre mark'
+    levels = [settings[name] for name in ('center_mixlev', 'surround_mixlev', 'ltrt_cmixlev', 'ltrt_surmixlev',
+                                         'loro_cmixlev', 'loro_surmixlev') if name in settings]
+    if settings.get('dmix_mode') or any(value != _ORDINARY_MIX for value in levels):
+        found['downmix'] = 'downmix levels'
+    if any(settings.get(name) for name in ('audio_service_type', 'mixing_level', 'room_type', 'copyright')):
+        found['details'] = 'service type, mixing level, room type or copyright mark'
+    return found
+
+
+def join_target_gate(track, settings, target):
+    """May this probed audio `track` (with the frame `settings` read from it, {} when unknown) be turned into `target`
+    (a key of JOIN_TARGET_CARRIES) so joined clips match? Returns {'allowed': bool, 'reasons': [plain sentences, empty
+    when allowed], 'losses': [{heading, effect}] the person must agree to when allowed}. Spatial sound, a layout or rate
+    the encoder cannot hold, and any unique feature the target cannot carry refuse it (D-485, D-486); night-mode values
+    and the second round of compression are listed losses, never refusals. Sample rate is never changed here."""
+    entry = JOIN_TARGET_CARRIES.get(target)
+    if entry is None:
+        return {'allowed': False, 'reasons': [f'{target} is not a format a join can convert audio to.'], 'losses': []}
+    name, reasons = entry['name'], []
+    spatial = spatial_sound(track)
+    if spatial:
+        reasons.append(f'This track has spatial or object sound ({track.get("profile") or spatial}). Converting it to '
+                       f'{name} would lose that, so it is left as it is.')
+    layout, channels = track.get('channel_layout'), track.get('channels') or 0
+    layout = layout or {1: 'mono', 2: 'stereo'}.get(channels)
+    if entry['layouts'] is not None and layout not in entry['layouts']:
+        reasons.append(f'{name} cannot hold the speaker arrangement of this track ({layout or f"{channels} channels"}).')
+    elif channels > entry['max_channels']:
+        reasons.append(f'{name} cannot hold {channels} channels.')
+    rate = int(track.get('sample_rate') or 0)
+    if entry['rates'] is not None and rate not in entry['rates']:
+        reasons.append(f'{name} cannot be made at {rate} Hz, and a join never changes the sample rate.')
+    for feature, description in unique_features(settings).items():
+        carries = entry['carries'][feature]
+        if carries is True:
+            continue
+        if carries == 'default' and feature == 'dialnorm' and settings.get('dialnorm', -31) == -31:
+            continue
+        reasons.append(f'{name} cannot keep this track\'s {description}, so this track is not converted to it.')
+    if reasons:
+        return {'allowed': False, 'reasons': reasons, 'losses': []}
+    losses = []
+    if entry['lossy'] and str(track.get('codec_name', '')) not in _LOSSLESS_SOURCES and not str(
+            track.get('codec_name', '')).startswith('pcm'):
+        losses.append({'heading': 'Re-encoded', 'effect': 'This is a second round of compression: some sound quality is '
+                       'lost for good in the new track. The original file is not changed.'})
+    if track.get('codec_name') in SOURCE_NAMES:
+        losses.append({'heading': 'Dynamic range compression values',
+                       'effect': 'Night mode on a receiver or television will have no effect.'})
+    return {'allowed': True, 'reasons': [], 'losses': losses}
