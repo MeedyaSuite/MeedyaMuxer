@@ -37,6 +37,8 @@ enum DiscTexts {
     static func tracks(_ position: Int) -> String { "Scene \(position) has different picture, sound or subtitle tracks from the first scene, so it cannot be joined exactly into one file." }
     /// Said when the helper's answer cannot be read.
     static let unreadableListing = "The disc listing could not be read."
+    /// Said when the final check of a path did not answer in time and was stopped.
+    static let checkTimedOut = "The disc did not answer in time, so the check was stopped. Try Add to Queue again, or go back to the list."
     /// Said when nothing more exact is known.
     static let unreadable = "The disc could not be read."
 }
@@ -81,6 +83,16 @@ enum DiscSourceSpec: Equatable, Codable {
         switch self {
         case .iso(let path), .folder(let path): return URL(fileURLWithPath: path)
         case .volume(let name): return URL(fileURLWithPath: "/Volumes").appendingPathComponent(name)
+        }
+    }
+
+    /// The place a queued job keeps for what it reads. An image or folder keeps its own path. A disc in a drive keeps only its
+    /// volume NAME inside a token path ("/disc-volume:<name>"), never the mount's own path; the token is turned into the mount
+    /// only when the job runs or is checked (see `FileFacts.resolved` in QueueStore.swift, which uses the same prefix).
+    var queueURL: URL {
+        switch self {
+        case .iso, .folder: return inputURL
+        case .volume(let name): return URL(fileURLWithPath: DiscRules.volumeToken + name)
         }
     }
 
@@ -644,6 +656,16 @@ protocol DiscSceneRow {
 enum DiscRules {
     // MARK: Opening
 
+    /// The start of the token path a queued job keeps for a disc in a drive (the same text as `FileFacts.volumeToken`).
+    static let volumeToken = "/disc-volume:"
+
+    /// The name to show for what a queued job reads: a token path shows the disc's volume name, any other path its last part.
+    /// - Parameter path: the job's input path.
+    /// - Returns: a name for the row and the messages.
+    static func shownName(ofInput path: String) -> String {
+        path.hasPrefix(volumeToken) ? String(path.dropFirst(volumeToken.count)) : URL(fileURLWithPath: path).lastPathComponent
+    }
+
     /// Decide what a chosen item is, from names only (nothing is read from any file).
     /// - Parameters:
     ///   - path: the item's path.
@@ -682,8 +704,7 @@ enum DiscRules {
         let upper = url.lastPathComponent.uppercased()
         let rootURL = (isDirectory && (upper == "VIDEO_TS" || upper == "BDMV")) ? url.deletingLastPathComponent() : url
         let isVolume = (try? rootURL.resourceValues(forKeys: [.isVolumeKey]))?.isVolume ?? false
-        let siblings = (try? FileManager.default.contentsOfDirectory(atPath: url.deletingLastPathComponent().path)) ?? []
-        return classify(path: url.path, isDirectory: isDirectory, childNames: names, parentChildNames: siblings, isVolumeRoot: isVolume)
+        return classify(path: url.path, isDirectory: isDirectory, childNames: names, parentChildNames: [], isVolumeRoot: isVolume)
     }
 
     /// The discs that are in drives now: mounted volumes directly under /Volumes whose top level holds VIDEO_TS or BDMV.

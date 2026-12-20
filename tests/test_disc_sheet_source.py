@@ -43,7 +43,8 @@ class SheetContract(unittest.TestCase):
         for owner in ('listOwner', 'checkOwner', 'pictureOwner'):
             self.assertIn('ChapterWorker.stop(owner: %s)' % owner, stop)
         self.assertIn('closed = true', stop)
-        self.assertIn('removeItem(at: pictureFolder)', stop)
+        self.assertIn('removeItem(at: folder)', stop)
+        self.assertIn('await waiting?.value', stop)
         self.assertIn('.onDisappear { model.stop() }', SHEET)
         self.assertIn('.interactiveDismissDisabled(model.phase == .checking)', SHEET)
         self.assertIn('.task { await model.start() }', SHEET)

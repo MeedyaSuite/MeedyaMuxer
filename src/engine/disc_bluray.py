@@ -778,8 +778,9 @@ def _finish_use(use, iso_path, device, mount, before):
                 # sees it (see the order argued in the follow-up notes).
                 use.mark_orphan(device)
             if use.last_user():
+                # A device we attached ourselves is detached as it is; one named by a marker only while it is still this image's.
                 target = device or use.orphan_device()
-                if target and target in _devices_named_for(iso_path):
+                if target and (device or target in _devices_named_for(iso_path)):
                     result = _release(iso_path, target, None, before if device else None)
                 use.clear_orphan()
         except BaseException as stop:

@@ -60,6 +60,10 @@ final class DiscSheetModel: ObservableObject {
 
     /// The most scenes asked for in one call for pictures.
     private static let pictureChunk = 50
+    /// How long the final check of a path may take before it is stopped (20 seconds).
+    private static let checkWaitNanoseconds: UInt64 = 20_000_000_000
+    /// A flag the waiting timer sets and the check reads (a class, so both can hold it).
+    private final class TimeoutFlag { var fired = false }
 
     // What opened the sheet, the helper script and the main window's side of the queue.
     let opening: DiscOpening
@@ -293,12 +297,13 @@ final class DiscSheetModel: ObservableObject {
 
     /// True when the Add button on the list may be used.
     var canAddVersions: Bool {
-        phase == .ready && !selected.isEmpty && folderProblem == nil && canAddNow && plannedVersionNames.allSatisfy { $0.plan.canUse }
+        !closed && phase == .ready && !selected.isEmpty && folderProblem == nil && canAddNow && plannedVersionNames.allSatisfy { $0.plan.canUse }
     }
 
     /// Make one queue job for each ticked version and angle and hand them to the queue; closes the sheet when they were added.
     func addVersions() {
-        guard canAddVersions, let listing, let folder else { return }
+        // A second click after the jobs were added finds the sheet closed and adds nothing.
+        guard !closed, canAddVersions, let listing, let folder else { return }
         var requests: [DiscQueueRequest] = []
         let names = plannedVersionNames
         for (index, pair) in selected.enumerated() {
@@ -485,7 +490,7 @@ final class DiscSheetModel: ObservableObject {
 
     /// True when the scene view's Add button may be used.
     var canAddPath: Bool {
-        phase == .scenes && !path.filter(\.ticked).isEmpty && localProblems.isEmpty && engineCheck?.ok != false
+        !closed && phase == .scenes && !path.filter(\.ticked).isEmpty && localProblems.isEmpty && engineCheck?.ok != false
             && folderProblem == nil && canAddNow && (pathPlan?.canUse ?? false)
     }
 
@@ -523,10 +528,19 @@ final class DiscSheetModel: ObservableObject {
         generation += 1
         phase = .checking
         let answer: DiscPathCheck
+        // A check that does not answer in time is stopped, so the sheet is never stuck waiting for it (bounded wait).
+        let timedOut = TimeoutFlag()
+        let timer = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: Self.checkWaitNanoseconds)
+            guard !Task.isCancelled, let self, !self.closed else { return }
+            timedOut.fired = true
+            ChapterWorker.stop(owner: self.checkOwner)
+        }
+        defer { timer.cancel() }
         do { answer = try await DiscEngine.checkPath(script: script, spec: spec, version: id, picks: tickedPicks, everyScene: everyScene, owner: checkOwner) }
         catch {
             guard !closed else { return }
-            checkFailure = (error as? DiscFailure)?.message ?? DiscTexts.unreadable
+            checkFailure = timedOut.fired ? DiscTexts.checkTimedOut : ((error as? DiscFailure)?.message ?? DiscTexts.unreadable)
             phase = .scenes
             return
         }
@@ -554,7 +568,7 @@ final class DiscSheetModel: ObservableObject {
 
     /// Build the one job for the path and hand it to the queue; closes the sheet when it was added.
     private func finishAddPath(listing: DiscListing, check: DiscPathCheck) {
-        guard let folder, let id = sceneVersionId, let version = listing.version(id) else { return }
+        guard !closed, let folder, let id = sceneVersionId, let version = listing.version(id) else { return }
         let stem = DiscRules.outputStem(suggested: check.suggestedName.isEmpty ? listing.discName : check.suggestedName)
         guard let plan = DiscRules.plannedNames(stems: [stem], ext: format, folder: folder, fat: OutputNameRules.isFAT(folder.path), taken: host.takenNames(folder)).first,
               plan.canUse else { message = "The file name cannot be used. Choose another folder or format."; return }
@@ -628,7 +642,11 @@ final class DiscSheetModel: ObservableObject {
         ChapterWorker.stop(owner: listOwner)
         ChapterWorker.stop(owner: checkOwner)
         ChapterWorker.stop(owner: pictureOwner)
-        if let pictureFolder { try? FileManager.default.removeItem(at: pictureFolder) }
+        // The picture folder goes only after the helper that writes into it has ended, so nothing is left behind.
+        if let folder = pictureFolder {
+            let waiting = pictureTask
+            Task.detached { await waiting?.value; try? FileManager.default.removeItem(at: folder) }
+        }
         pictureFolder = nil
     }
 }

@@ -2825,7 +2825,7 @@ private struct QueuedRemux: Identifiable {
         QueueFiles(inputs: inputs, removes: trashesSourceAfterExport || replacesOriginal ? [source] : [])
     }
     /// The row's first line, and the same in words for VoiceOver.
-    var rowTitle: String { jobKind.rowTitle(source: source.lastPathComponent, clips: joinInputs.count, output: outputName) }
+    var rowTitle: String { jobKind.rowTitle(source: DiscRules.shownName(ofInput: source.path), clips: joinInputs.count, output: outputName) }
     var spokenTitle: String { rowTitle.replacingOccurrences(of: " → ", with: ", saved as ") }
     // Name shown in the queue: the file the job works on, or the new file's name for a join.
     var name: String { jobKind == .join || jobKind == .discSave ? outputName : source.lastPathComponent }
@@ -4408,7 +4408,8 @@ final class Workflow: ObservableObject {
             // Sort the positions and read the URLs back in drop order.
             let dropped = files.keys.sorted().compactMap { files[$0] }
             // One disc image or disc folder opens the Save from a Disc sheet; such a drop did nothing before.
-            if dropped.count == 1, DiscRules.classify(url: dropped[0]) != nil { self.openDisc(dropped[0]); return }
+            // The Properties tab still reads a dropped file's report, so a disc dropped there is not taken.
+            if target != .properties, dropped.count == 1, DiscRules.classify(url: dropped[0]) != nil { self.openDisc(dropped[0]); return }
             // Route to the tab that was in view when the drop happened.
             if target == .properties {
                 // No URL arrived.
@@ -4912,7 +4913,7 @@ final class Workflow: ObservableObject {
         // The engine's own word for a disc save (D-469).
         case .discSave: what = "a disc save"
         }
-        var wants = job.inputs.map { FileClaims.Want(path: $0.path, role: .source, what: what) }
+        var wants = job.inputs.map { FileClaims.Want(path: FileFacts.resolved($0.path), role: .source, what: what) }
         if !job.outputName.isEmpty {
             wants.append(.init(path: job.folder.appendingPathComponent(job.outputName).path, role: .output, what: what))
         }
@@ -4987,9 +4988,17 @@ final class Workflow: ObservableObject {
     /// The request to show the Save from a Disc sheet; nil while it is closed. Set by the File menu, a drop or Open With.
     @Published fileprivate var discOpening: DiscOpening?
 
-    /// Opens the Save from a Disc sheet, at the start (url nil) or on a disc image or folder. Does nothing while the sheet is already open.
+    /// True while the Black Bars in This Video sheet is showing (it is a state of the window's view, so the view reports it here).
+    @Published fileprivate var blackBarsShowing = false
+
+    /// Opens the Save from a Disc sheet, at the start (url nil) or on a disc image or folder. Does nothing while the sheet is already
+    /// open, and says so plainly while another window of the app (a file's options, trim, chapters, black bars) is open.
     fileprivate func openDisc(_ url: URL?) {
         guard discOpening == nil else { return }
+        guard editor == nil, trimming == nil, trimmingRemux == nil, chapterTarget == nil, !blackBarsShowing else {
+            status = "Close the other window first, then open the disc."
+            return
+        }
         discOpening = DiscOpening(url: url)
     }
 
@@ -5009,7 +5018,7 @@ final class Workflow: ObservableObject {
         var files = queuedFiles
         var keys = reservedDestinations
         for request in requests {
-            let job = QueuedRemux(source: request.source.inputURL, folder: request.folder,
+            let job = QueuedRemux(source: request.source.queueURL, folder: request.folder,
                                   destinationKey: OutputNamer.reservationKey(folder: request.folder, name: request.outputName),
                                   trashesSourceAfterExport: false, settingsSummary: request.settingsSummary,
                                   arguments: request.arguments, replacesOriginal: false, outputName: request.outputName,
@@ -12267,7 +12276,7 @@ struct MacRemuxHelperApp: App {
                                 Text(job.settingsSummary).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                             }
                             // Tooltip shows the full source path, output name and settings.
-                            .help(job.inputs.map(\.path).joined(separator: "\n") + "\nSaved as " + job.outputName + "\n" + job.settingsSummary)
+                            .help(job.inputs.map { $0.path.hasPrefix(FileFacts.volumeToken) ? DiscRules.shownName(ofInput: $0.path) : $0.path }.joined(separator: "\n") + "\nSaved as " + job.outputName + "\n" + job.settingsSummary)
                             // Gap.
                             Spacer()
                             // Back to its tab (locked while a run is active), up and down (the running job stays first).
@@ -13008,6 +13017,7 @@ struct MacRemuxHelperApp: App {
             }
         }
         // The Black Bars in This Video sheet, shown while the opening is set; the sheet closes itself through the closure.
+        .onChange(of: blackBarsOpening?.id) { workflow.blackBarsShowing = $0 != nil }
         .sheet(item: $blackBarsOpening) { opening in
             // Needs the helper script inside the app; without it the sheet says so in the Run Log's words.
             if let script = Bundle.main.url(forResource: "remux_helper", withExtension: "py") {

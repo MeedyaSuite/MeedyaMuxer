@@ -115,6 +115,9 @@ func pure() {
     check(DiscSourceSpec.iso("/x/Film.iso").displayName == "Film.iso" && DiscSourceSpec.folder("/x/Disc").displayName == "Disc", "display names")
     let roundTrip = (try? JSONDecoder().decode(DiscSourceSpec.self, from: JSONEncoder().encode(DiscSourceSpec.volume("V")))) ?? .iso("")
     check(roundTrip == .volume("V"), "spec round trip")
+    // A queued disc in a drive keeps its NAME in a token path, never the mount path.
+    check(DiscSourceSpec.volume("A B").queueURL.path == "/disc-volume:A B" && DiscSourceSpec.iso("/x/y.iso").queueURL.path == "/x/y.iso", "queue paths")
+    check(DiscRules.shownName(ofInput: "/disc-volume:A B") == "A B" && DiscRules.shownName(ofInput: "/x/y.iso") == "y.iso", "shown names")
     // folderProblem
     let root = FileManager.default.temporaryDirectory.appendingPathComponent("disc-model-\(UUID().uuidString)", isDirectory: true)
     let disc = root.appendingPathComponent("Disc", isDirectory: true), video = disc.appendingPathComponent("VIDEO_TS", isDirectory: true)

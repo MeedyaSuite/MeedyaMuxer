@@ -81,18 +81,61 @@ class DiscWiring(unittest.TestCase):
         self.assertNotIn('replacesOriginal: true', body)
         self.assertIn('is already being saved by a job in the queue.', body)
         # One disc job is stored with the image's own path or the volume name, never a mount path.
-        self.assertIn('request.source.inputURL', body)
+        self.assertIn('request.source.queueURL', body)
 
     # Scenario: the guide's Discs topic says what it must and nothing about getting round protection.
     def test_guide_topic(self):
         for needed in ('Shift-Command-O', 'right to use the disc or image', 'only discs without copy protection',
                        'MP4 and MOV cannot hold the picture subtitles of a DVD', 'only be saved as MKV', 'never ejects one',
-                       'protection folder', 'A disc job has no Edit'):
+                       'A disc job has no Edit'):
             self.assertIn(needed, DISCS, needed)
         text = DISCS.replace('It does not remove copy protection', '')
         for banned in ('decrypt', ' rip', 'ripper', 'MakeMKV', 'AnyDVD', 'libdvdcss', 'libaacs', 'HandBrake', 'backup tool',
                        'another program', 'workaround', 'bypass', 'circumvent'):
             self.assertNotIn(banned.lower(), text.lower(), banned)
+
+    # Scenario: the guide no longer says that taking out a protection folder would change the result.
+    def test_guide_says_nothing_about_a_protection_folder(self):
+        self.assertNotIn('protection folder', DISCS)
+        self.assertNotIn('shows as Source missing.', DISCS)
+        self.assertIn('stop, save nothing and say what is missing', DISCS)
+
+    # Scenario: a disc dropped on the Properties tab still gets its report; the disc sheet is not opened from there.
+    def test_drop_on_properties_is_not_taken(self):
+        drop = member(APP, 'func dropFiles(')
+        line = [row for row in drop.splitlines() if 'self.openDisc(dropped[0])' in row][0]
+        self.assertIn('target != .properties', line)
+
+    # Scenario: opening the sheet while another window is open says so plainly instead of being lost.
+    def test_open_disc_waits_for_other_windows(self):
+        body = member(APP, 'fileprivate func openDisc(')
+        for needed in ('editor == nil', 'trimming == nil', 'trimmingRemux == nil', 'chapterTarget == nil', '!blackBarsShowing',
+                       'Close the other window first'):
+            self.assertIn(needed, body, needed)
+        self.assertIn('workflow.blackBarsShowing', APP)
+
+    # Scenario: a disc in a drive is queued by its name in a token path; the real mount is found only when the job is checked.
+    def test_volume_jobs_keep_the_name_not_the_mount(self):
+        self.assertIn('request.source.queueURL', member(APP, 'fileprivate func addDiscJobs('))
+        self.assertNotIn('request.source.inputURL', member(APP, 'fileprivate func addDiscJobs('))
+        model = (ROOT / 'src' / 'apple' / 'DiscModel.swift').read_text(encoding='utf-8')
+        store = (ROOT / 'src' / 'apple' / 'QueueStore.swift').read_text(encoding='utf-8')
+        self.assertIn('static let volumeToken = "/disc-volume:"', model)
+        self.assertIn('static let volumeToken = "/disc-volume:"', store)
+        self.assertIn('FileFacts.resolved($0.path)', member(APP, 'private func claimWants('))
+
+    # Scenario: the sheet cannot add twice after it closed, a hung final check is stopped, and the picture folder goes only after the helper.
+    def test_sheet_model_guards(self):
+        model = (ROOT / 'src' / 'apple' / 'DiscSheetModel.swift').read_text(encoding='utf-8')
+        self.assertIn('!closed && phase == .ready', model)
+        self.assertIn('!closed && phase == .scenes', model)
+        self.assertIn('guard !closed, canAddVersions', model)
+        self.assertIn('guard !closed, let folder', model)
+        self.assertIn('checkWaitNanoseconds: UInt64 = 20_000_000_000', model)
+        self.assertIn('DiscTexts.checkTimedOut', model)
+        stop = model.split('func stop() {', 1)[1]
+        self.assertLess(stop.index('await waiting?.value'), stop.index('removeItem(at: folder)'))
+        self.assertNotIn('parentChildNames: siblings', (ROOT / 'src' / 'apple' / 'DiscModel.swift').read_text(encoding='utf-8'))
 
     # Scenario: the old guide sentences that stopped being true are gone.
     def test_stale_guide_lines_are_gone(self):

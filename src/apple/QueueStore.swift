@@ -210,9 +210,18 @@ struct FileFacts {
     /// Its size and last-modified time, or nil when it cannot be read.
     var look: (String) -> (size: Int64, modified: Double)?
 
+    /// The start of the token path a queued disc job keeps for a disc in a drive (the same text as `DiscRules.volumeToken`).
+    static let volumeToken = "/disc-volume:"
+
+    /// The real place of a saved path: a disc token becomes the disc's mount folder, looked at only now; any other path is as it was.
+    static func resolved(_ path: String) -> String {
+        path.hasPrefix(volumeToken) ? "/Volumes/" + String(path.dropFirst(volumeToken.count)) : path
+    }
+
     /// The real disk.
     static var live: FileFacts {
-        FileFacts(exists: { FileManager.default.fileExists(atPath: $0) }, look: { path in
+        FileFacts(exists: { FileManager.default.fileExists(atPath: resolved($0)) }, look: { raw in
+            let path = resolved(raw)
             guard let attributes = try? FileManager.default.attributesOfItem(atPath: path) else { return nil }
             let size = (attributes[.size] as? NSNumber)?.int64Value ?? 0
             let modified = (attributes[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0
@@ -244,9 +253,15 @@ enum QueueRestore {
         job.inputs.first { !facts.exists($0.path) }
     }
 
+    /// The name of a saved input for a message: the file's name, or the volume name of a disc in a drive.
+    static func missingName(_ path: String) -> String {
+        path.hasPrefix(FileFacts.volumeToken) ? String(path.dropFirst(FileFacts.volumeToken.count)) : URL(fileURLWithPath: path).lastPathComponent
+    }
+
     /// The sentence for a job whose file is gone.
     static func missingSentence(_ file: SavedFile) -> String {
-        "Failed. Source missing: \(URL(fileURLWithPath: file.path).lastPathComponent) is no longer where it was, so the job was not run."
+        let shownName = missingName
+        return "Failed. Source missing: \(shownName(file.path)) is no longer where it was, so the job was not run."
     }
 
     /// The sentence for a job whose kind this program does not know (D-401): it is never turned into a remux.
@@ -348,7 +363,7 @@ enum QueueRestore {
         for file in job.inputs {
             guard facts.exists(file.path), let seen = facts.look(file.path) else { return missingSentence(file) }
             if seen.size != file.size || abs(seen.modified - file.modified) > 0.001 {
-                return "Failed. \(URL(fileURLWithPath: file.path).lastPathComponent) has changed since the job was saved, so it was not run. Add it to the queue again."
+                return "Failed. \(missingName(file.path)) has changed since the job was saved, so it was not run. Add it to the queue again."
             }
         }
         if job.kind != QueueJobKind.metadataSave.rawValue, !job.outputName.isEmpty {

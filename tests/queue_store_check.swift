@@ -124,6 +124,12 @@ struct QueueStoreCheck {
         check(QueueRestore.recheck(one, facts: facts)?.contains("has changed") == true, "a changed file is refused")
         try fm.removeItem(at: b)
         check(QueueRestore.recheck(two, facts: facts)?.contains("Source missing") == true, "a missing file is refused")
+        // A disc in a drive is kept by its name (a token, never its mount path) and found again only when the job is checked.
+        check(FileFacts.resolved("/disc-volume:MYDISC") == "/Volumes/MYDISC" && FileFacts.resolved("/a/b.mkv") == "/a/b.mkv", "a disc token resolves only when asked")
+        var volumeJob = job(b, name: "disc.mkv", kind: "discSave")
+        volumeJob.inputs = [SavedFile(path: "/disc-volume:NoSuchDiscForTests", size: 0, modified: 0)]
+        check(QueueRestore.recheck(volumeJob, facts: .live) == "Failed. Source missing: NoSuchDiscForTests is no longer where it was, so the job was not run.",
+              "a disc job whose disc is gone names the disc")
         try Data("bbbbbb".utf8).write(to: b)
         let fresh = job(b, name: "taken.mkv")
         check(QueueRestore.recheck(fresh, facts: facts) == nil, "name free")
