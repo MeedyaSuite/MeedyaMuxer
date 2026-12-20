@@ -629,6 +629,13 @@ JOIN_TARGET_CARRIES = {
 _SPATIAL_WORDS = ('atmos', 'dts:x', 'dts-uhd', 'iamf', 'auro')
 # The ordinary downmix level (-3 dB), which is what a Dolby stream says when nobody chose anything else.
 _ORDINARY_MIX = '0.707106'
+# The two downmix levels FFmpeg's and HandBrake's Dolby encoders write into every 5.1 file by default (centre -4.5 dB,
+# surround -6 dB). They are the encoder's defaults, not something anyone chose, so conversions that lose them are an agreed
+# loss, not a refusal (D-491). Any other pair of levels is deliberate and still refuses (D-486).
+_DEFAULT_CENTRE_MIX, _DEFAULT_SURROUND_MIX = '0.594603', '0.500000'
+DEFAULT_DOWNMIX_TEXT = 'downmix levels (centre -4.5 dB, surround -6 dB)'
+_CENTRE_MIX_NAMES = ('center_mixlev', 'ltrt_cmixlev', 'loro_cmixlev')
+_SURROUND_MIX_NAMES = ('surround_mixlev', 'ltrt_surmixlev', 'loro_surmixlev')
 # Source codecs whose sound is already uncompressed or lossless, so converting them adds no second round of compression.
 _LOSSLESS_SOURCES = ('flac', 'alac', 'truehd', 'mlp', 'wavpack', 'tta', 'ape')
 
@@ -637,6 +644,16 @@ def spatial_sound(track):
     """The name of the spatial or object sound a probed track has (Atmos, DTS:X and so on), or '' when it has none."""
     text = f"{track.get('profile', '')} {track.get('codec_name', '')}".lower()
     return next((word for word in _SPATIAL_WORDS if word in text), '')
+
+
+def is_default_downmix(settings):
+    """True when the downmix levels a track states are exactly the encoder default pair (centre -4.5 dB, surround -6 dB, in
+    every place they are stated) and no downmix preference is stated (D-491). Anything else is a deliberate choice."""
+    centre = [str(settings[name]) for name in _CENTRE_MIX_NAMES if name in settings]
+    surround = [str(settings[name]) for name in _SURROUND_MIX_NAMES if name in settings]
+    return (bool(centre) and bool(surround) and not settings.get('dmix_mode')
+            and all(value == _DEFAULT_CENTRE_MIX for value in centre)
+            and all(value == _DEFAULT_SURROUND_MIX for value in surround))
 
 
 def unique_features(settings):
@@ -657,7 +674,7 @@ def unique_features(settings):
     levels = [settings[name] for name in ('center_mixlev', 'surround_mixlev', 'ltrt_cmixlev', 'ltrt_surmixlev',
                                          'loro_cmixlev', 'loro_surmixlev') if name in settings]
     if settings.get('dmix_mode') or any(value != _ORDINARY_MIX for value in levels):
-        found['downmix'] = 'downmix levels'
+        found['downmix'] = DEFAULT_DOWNMIX_TEXT if is_default_downmix(settings) else 'downmix levels'
     if any(settings.get(name) for name in ('audio_service_type', 'mixing_level', 'room_type', 'copyright')):
         found['details'] = 'service type, mixing level, room type or copyright mark'
     return found
@@ -691,6 +708,15 @@ def dolby_copy_differences(source_settings, reference_settings, codec):
                 for name in FEATURE_KEYS[feature]):
             differing.append(feature)
     return differing
+
+
+def downmix_difference_is_default(source_settings, reference_settings, codec):
+    """For a Dolby target, whether every downmix level involved in a difference is the encoder default pair (D-491): the
+    clip's own levels (if it states any) and the levels the matched file will write. True means an agreed loss; False means
+    a deliberately chosen level is involved and the conversion is refused."""
+    kept = carried(reference_settings, codec) if reference_settings else {}
+    return all(feature not in side or side['downmix'] == DEFAULT_DOWNMIX_TEXT
+               for side in (unique_features(source_settings), unique_features(kept)) for feature in ('downmix',))
 
 
 def join_target_gate(track, settings, target, shape=True):
@@ -729,6 +755,12 @@ def join_target_gate(track, settings, target, shape=True):
         if carries is True:
             continue
         if carries == 'default' and feature == 'dialnorm' and settings.get('dialnorm', -31) == -31:
+            continue
+        if feature == 'downmix' and description == DEFAULT_DOWNMIX_TEXT:
+            # The encoder's own default pair: an agreed loss for every target that cannot hold it (D-491).
+            label_losses.append({'heading': 'Downmix levels (centre -4.5 dB, surround -6 dB)',
+                                 'effect': f'{name} cannot hold this track\'s {description}. They are the encoder\'s '
+                                           f'default values, so they are not kept.'})
             continue
         if not entry['lossy']:
             # Uncompressed targets keep the sound exactly, so a label they cannot hold is a listed loss, never a refusal (D-489).

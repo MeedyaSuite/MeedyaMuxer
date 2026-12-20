@@ -26383,6 +26383,15 @@ def join_gate(source, track, target, reference_source=None, reference_track=None
                 'The matched file does not carry the mark, so the converted track no longer says its stereo holds '
                 'folded-in surround.' if has_mark else 'The matched file carries the mark and this track does not, so the '
                 'converted track would say its stereo holds folded-in surround when it does not.')})
+        # The encoder's default downmix pair (centre -4.5 dB, surround -6 dB) is an agreed loss; a deliberate level blocks (D-491).
+        elif feature == 'downmix' and reencode.downmix_difference_is_default(
+                join_track_settings(source, track), join_track_settings(reference_source, reference_track),
+                reference_track.get('codec_name')):
+            # Not already listed by the gate for this track (it lists the clip's own default pair).
+            if not any(item['heading'].startswith('Downmix levels (') for item in answer['losses']):
+                answer['losses'].append({'heading': 'Downmix levels (centre -4.5 dB, surround -6 dB)', 'effect': (
+                    'The converted track gets the downmix levels the matched file carries, which this track does not '
+                    'state in the same way. They are the encoder\'s default values.')})
         # Everything else blocks (D-486).
         else:
             # Say which one and why.
@@ -26417,8 +26426,10 @@ def join_label_phrases(source, track, target, clip=None, reference_source=None, 
     # The target's name.
     name = JOIN_AUDIO_TARGETS[target['codec_name']]
     # One phrase for each lost label (not the second compression, which the box states in words).
-    phrases = [join_loss_phrase(track, item['heading'].lower(), f'{name} cannot hold it' if is_lossless_target(
-                   target['codec_name']) else 'the matched file does not carry it', clip)
+    phrases = [join_loss_phrase(track, item['heading'].lower().replace(' db', ' dB'), f'{name} cannot hold it' if is_lossless_target(
+                   target['codec_name']) else 'the converted track gets the downmix levels of the matched file'
+               if item['heading'].startswith('Downmix levels (') and target['codec_name'] in JOIN_DOLBY_BIT_RATES
+               else 'the matched file does not carry it', clip)
                for item in answer['losses'] if item['heading'] not in ('Re-encoded', 'Dynamic range compression values')]
     # Night mode: no encoder can write the values, so they are an agreed loss for every Dolby or DTS source (D-486).
     if track.get('codec_name') in reencode.SOURCE_NAMES and not track.get('generated'):
