@@ -869,8 +869,9 @@ def mounted_image(iso_path):
         except BaseException:
             # A stop that was held back arrives here when the protected block ends: let our attach go before it carries on.
             # The attach may have happened without the answer being read (a stop landed in between): look for it by what is new.
+            # A mount that was already attached (device is None) belongs to somebody else: never pass it on to be detached.
             try:
-                _give_up_attach(use, iso_path, device, mount, before)
+                _give_up_attach(use, iso_path, device, mount if device else None, before)
             except BaseException:
                 pass
             use.close()

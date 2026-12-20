@@ -151,5 +151,36 @@ class BorrowedImageTests(unittest.TestCase):
         self.assertIn(real, attached())
 
 
+class BorrowedMountHeldBackStopTests(unittest.TestCase):
+    """A held-back stop arriving as the protected attach block ends must not detach a mount this job did not make (mocked, no real image)."""
+
+    def test_same_device_attach_with_held_back_stop_detaches_nothing(self):
+        import contextlib
+        detached = []
+        plist = plistlib.dumps({'system-entities': [{'dev-entry': '/dev/disk9', 'mount-point': '/Volumes/Theirs'}]})
+
+        @contextlib.contextmanager
+        def held():
+            yield
+            raise job_control.Cancelled()  # the stop that was held back arrives as the block ends
+
+        def fake_hdiutil(args, *rest):
+            return (0, plist, '') if args[0] == 'attach' else (0, b'', '')
+
+        with tempfile.TemporaryDirectory() as folder:
+            iso = os.path.join(folder, 'x.iso')
+            Path(iso).write_bytes(b'x')
+            with mock.patch.object(disc_bluray, '_held', held), \
+                    mock.patch.object(disc_bluray, '_hdiutil', fake_hdiutil), \
+                    mock.patch.object(disc_bluray, '_borrowed_mount', lambda _p: None), \
+                    mock.patch.object(disc_bluray, '_all_devices', lambda: {'/dev/disk9'}), \
+                    mock.patch.object(disc_bluray, '_devices_of', lambda *_a: []), \
+                    mock.patch.object(disc_bluray, '_detach', lambda target: detached.append(target) or True):
+                with self.assertRaises(job_control.Cancelled):
+                    with disc_bluray.mounted_image(iso):
+                        self.fail('the block must not run')
+        self.assertEqual(detached, [], 'a mount made by somebody else must never be detached')
+
+
 if __name__ == '__main__':
     unittest.main()
