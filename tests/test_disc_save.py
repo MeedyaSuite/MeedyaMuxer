@@ -225,6 +225,24 @@ class ListingTests(unittest.TestCase):
         self.assertEqual(result["kind"], "dvd")
         self.assertNotIn(os.path.realpath(self.iso), _attached())
 
+    def test_image_on_an_external_drive_keeps_its_own_path(self):
+        """An image under /Volumes/External keeps that path in the listing while the real mount path is still removed."""
+        import contextlib
+        shown = "/Volumes/External/Films/My Film.iso"
+
+        @contextlib.contextmanager
+        def fake_source(spec, destination=None):
+            yield {"root": "/Volumes/DISCMOUNT", "display": shown, "mount": "/Volumes/DISCMOUNT", "type": "iso"}
+        description = {"versions": [], "note": "read /Volumes/DISCMOUNT/VIDEO_TS/VTS_01_0.IFO", "other": "kept /Volumes/Else/x"}
+        with mock.patch.object(disc_save, "open_source", fake_source), mock.patch.object(disc_save, "describe", return_value=("dvd", description)):
+            result = disc_save.list_disc({"type": "iso", "path": shown})
+        text = json.dumps(result)
+        self.assertNotIn("DISCMOUNT", text)
+        self.assertEqual(result["defaultFolder"], "/Volumes/External/Films")
+        self.assertIn(shown + "/VIDEO_TS/VTS_01_0.IFO", result["description"]["note"])
+        self.assertEqual(result["description"]["other"], "kept /Volumes/Else/x")
+        self.assertEqual(result["source"]["path"], shown)
+
     def test_listing_writes_nothing(self):
         """The disc folder is byte-identical after listing."""
         before = _tree(self.dvd)

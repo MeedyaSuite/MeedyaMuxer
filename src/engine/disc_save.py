@@ -247,9 +247,10 @@ def list_disc(spec):
                             "suggestedName": suggested_name(name, number, angle, bool(version.get("has_angles")), len(distinct))})
     result = {"source": dict(spec), "kind": kind, "discName": name, "defaultFolder": default, "description": description,
               "outputs": outputs}
-    if spec.get("type") == "iso" and "/Volumes/" in json.dumps(result):
-        # Belt and braces: nothing from the mount may reach the caller for an image.
-        result = _rewrite_paths(result, ["/Volumes/"], "")
+    if spec.get("type") == "iso" and source["mount"] and source["mount"] in json.dumps(result):
+        # Belt and braces: the real mount point never reaches the caller for an image. Only that path is taken out; other
+        # text that happens to contain /Volumes/ (an image on an external drive) is left exactly as it is.
+        result = _rewrite_paths(result, [source["mount"], os.path.realpath(source["mount"])], "")
     return result
 
 
