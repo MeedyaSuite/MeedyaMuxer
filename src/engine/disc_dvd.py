@@ -41,13 +41,13 @@ slices); the result says which shape was seen in "cell_address_shape".
 # os for folders and files, struct is not needed (numbers are read with int.from_bytes), contextlib is not needed.
 import os
 
+import disc_common
+from disc_common import DiscError, DiscProtected, PROTECTED_TEXT, READ_ERROR_TEXT, list_folder, read_capped
+
 # One DVD sector, in bytes.
 SECTOR = 2048
 # Largest number of sectors read in one call when handing out the data of a run.
 READ_CHUNK_SECTORS = 256
-# Plain wording used for read errors and refusals (same texts as the Blu-ray reader).
-READ_ERROR_TEXT = "could not be read; this often means copy protection"
-PROTECTED_TEXT = "This disc is copy-protected. MeedyaMuxer does not remove copy protection, so it cannot read it."
 # Audio coding names by the 3-bit code in the title set's audio attributes.
 AUDIO_CODINGS = {0: "Dolby Digital", 2: "MPEG-1 audio", 3: "MPEG-2 audio", 4: "LPCM", 6: "DTS"}
 # Picture sizes by (is PAL, resolution code).
@@ -55,24 +55,8 @@ VIDEO_SIZES = {(False, 0): "720x480", (False, 1): "704x480", (False, 2): "352x48
                (True, 0): "720x576", (True, 1): "704x576", (True, 2): "352x576", (True, 3): "352x288"}
 
 
-# A problem with the disc's own files (damaged, cut short, not a DVD-Video disc); the message is plain English.
-class DiscError(Exception):
-    """Raised for a damaged or unreadable disc file. Its text is safe to show to a person."""
-
-
-# Same name the Blu-ray reader uses for its error class.
+# Same name the Blu-ray reader uses for its error class (both are the one class in disc_common.py).
 DiscFormatError = DiscError
-
-
-# Raised by operations that hand out data when the disc is protected. `verdict` is the protection dict.
-class DiscProtected(DiscError):
-    """The disc is copy-protected (or could not be read in a way that often means protection) and is refused."""
-
-    # Keep the verdict beside the message.
-    def __init__(self, message, verdict=None):
-        """Store the message and the verdict."""
-        DiscError.__init__(self, message)
-        self.verdict = verdict or {}
 
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -290,11 +274,15 @@ def parse_nav(sector):
         """DSI number at `off` from the start of the DSI data."""
         return int.from_bytes(dsi[off:off + size], "big")
 
-    # Signed relative address (the top bit means backward).
+    # Relative address as libdvdnav reads it: the top bit says "backward" and the other 31 bits are the size (NOT two's
+    # complement); 0x7FFFFFFF means there is none. Forward addresses are unchanged. Output 0 means none.
     def rel(off):
-        """Signed 32-bit address."""
+        """Signed address from sign bit plus size."""
         value = num(off, 4)
-        return value - (1 << 32) if value >= 0x80000000 else value
+        size = value & 0x7FFFFFFF
+        if size == 0x7FFFFFFF:
+            return 0
+        return -size if value & 0x80000000 else size
 
     return {"own_sector": num(0x04, 4), "vobu_end": num(0x08, 4), "vob_id": num(0x18, 2), "cell_id": dsi[0x1B],
             "category": num(0x20, 2), "ilvu_end": num(0x22, 4), "next_ilvu": rel(0x26), "next_ilvu_size": num(0x2A, 2),
@@ -354,7 +342,7 @@ class DiscSource:
             raise DiscError("That is not a folder. Give a DVD disc folder or a mounted disc or image.")
         if os.path.basename(path).upper() == "VIDEO_TS":
             return path
-        for name in sorted(os.listdir(path)):
+        for name in sorted(list_folder(path)):
             if name.upper() == "VIDEO_TS" and os.path.isdir(os.path.join(path, name)):
                 return os.path.join(path, name)
         raise DiscError("No VIDEO_TS folder was found, so this does not look like a DVD-Video disc.")
@@ -363,12 +351,9 @@ class DiscSource:
     # Input: file name. Output: real path or None.
     def find(self, name):
         """Case-insensitive file lookup in VIDEO_TS."""
-        try:
-            for entry in os.listdir(self.video_ts):
-                if entry.upper() == name.upper():
-                    return os.path.join(self.video_ts, entry)
-        except OSError:
-            raise DiscError("The disc's file list %s." % READ_ERROR_TEXT)
+        for entry in list_folder(self.video_ts):
+            if entry.upper() == name.upper():
+                return os.path.join(self.video_ts, entry)
         return None
 
     # Read a whole information file.
@@ -378,11 +363,7 @@ class DiscSource:
         path = self.find(name)
         if path is None:
             raise DiscError("The disc has no %s." % name)
-        try:
-            with open(path, "rb") as handle:
-                return handle.read()
-        except OSError:
-            raise DiscError("%s %s." % (name, READ_ERROR_TEXT))
+        return read_capped(path, name)
 
     # The title VOB files of a title set in order with their sizes in sectors (files 1 to 9 as one run).
     # Input: title set number. Output: list of (path, first sector, sector count). Raises DiscError when there is none.
@@ -457,11 +438,20 @@ class DvdDisc:
         self.source = DiscSource(path)
         self.vmg = parse_vmg(self._read_info("VIDEO_TS.IFO", "VIDEO_TS.BUP", parse_vmg))
         self.vts = {}
+        # Title sets the title table names but that are missing or damaged: number -> plain reason. Their titles are skipped.
+        self.bad_sets = {}
         for number in sorted({t["vts"] for t in self.vmg["titles"]}):
-            if number:
+            if number == 0:
+                self.bad_sets[0] = "names title set 0, which does not exist"
+                continue
+            try:
                 data = self._read_info("VTS_%02d_0.IFO" % number, "VTS_%02d_0.BUP" % number, lambda raw, n=number: parse_vts(raw, n))
                 self.vts[number] = parse_vts(data, number)
+            except DiscError as problem:
+                self.bad_sets[number] = "needs title set %d, which could not be used (%s)" % (number, problem)
         self._verdict = None
+        # Title sets whose cells were all sampled by the protection check and found unmarked.
+        self._sampled_sets = set()
 
     # Read an information file and make sure it parses; fall back to its BUP backup copy when the IFO is unusable.
     # Input: IFO name, BUP name, parse function. Output: the bytes that parsed. Raises DiscError.
@@ -504,18 +494,41 @@ class DvdDisc:
 
     # The cells of a chain along one angle's path, in play order.
     # Input: parsed chain, angle wanted (1 to 9). Output: list of (cell, angle number used or None).
-    def chain_path(self, chain, angle=1):
-        """Plain cells all play; in an angle block only the chosen angle's cell plays (the last angle if there are fewer)."""
+    def chain_path(self, chain, angle=1, start_cell=1):
+        """Plain cells all play; in an angle block only the chosen angle's cell plays (angle 1 when the number is out of range,
+        as libdvdnav does). Cells before `start_cell` (the cell of the title's first chapter) are left out."""
         angle_of = self._angle_of(chain)
         path = []
         for cell in chain["cells"]:
+            if cell["index"] < start_cell:
+                continue
             if cell["index"] not in angle_of:
                 path.append((cell, None))
             else:
                 number, group = angle_of[cell["index"]]
-                if number == min(angle, len(group)):
+                wanted = angle if 1 <= angle <= len(group) else 1
+                if number == wanted:
                     path.append((cell, number))
         return path
+
+    # The cell number where a title's first chain starts playing: the cell of the programme its first chapter names (a TV-episode
+    # disc keeps several titles inside one chain). An angle-block cell moves to the block's first cell.
+    # Input: parsed title set, title number inside the set, the title's chain numbers. Output: cell number (1 when unknown).
+    @staticmethod
+    def _title_start(vts, vts_title, chain_numbers):
+        """First cell of the title's first chain."""
+        pairs = vts["ptt"][vts_title - 1] if 0 < vts_title <= len(vts["ptt"]) else []
+        if not pairs or not chain_numbers or pairs[0][0] != chain_numbers[0]:
+            return 1
+        chain = vts["chains"][chain_numbers[0]]
+        program = pairs[0][1]
+        if not 0 < program <= len(chain["program_map"]):
+            return 1
+        cell_index = chain["program_map"][program - 1]
+        for group in chain["angle_groups"]:
+            if cell_index in group:
+                return group[0]
+        return max(1, cell_index)
 
     # The chains that make up a title in play order: those its chapters name, then next-chain links followed while the last
     # chain has no disc commands (never into another title's own entry chain).
@@ -551,8 +564,9 @@ class DvdDisc:
         vts_number = entry["vts"]
         vts = self.vts.get(vts_number)
         if vts is None:
-            raise DiscError("Title %d names title set %d, which the disc does not have." % (entry["number"], vts_number))
+            raise DiscError("Title %d %s." % (entry["number"], self.bad_sets.get(vts_number, "names title set %d, which the disc does not have" % vts_number)))
         chain_numbers = self._title_chains(vts, entry["vts_title"])
+        start_cell = self._title_start(vts, entry["vts_title"], chain_numbers)
         total = self.source.total_sectors(vts_number)
         items, blocks, starts, warnings, missing = [], [], {}, [], []
         elapsed, counts, shuffled = 0.0, {"pre": 0, "post": 0, "cell": 0}, False
@@ -564,12 +578,14 @@ class DvdDisc:
             counts["cell"] += chain["cell_commands"]
             shuffled = shuffled or chain["playback_mode"] != 0
             for group in chain["angle_groups"]:
+                if chain_number == chain_numbers[0] and group[-1] < start_cell:
+                    continue
                 cells = [chain["cells"][i - 1] for i in group]
                 blocks.append({"chain": chain_number, "first_cell_index": group[0], "angle_count": len(group),
                                "seamless_angle_change": all(c["seamless_angle_change"] for c in cells),
                                "cells": [self.key_text(self.cell_key(vts_number, c)) for c in cells]})
             angle_of = self._angle_of(chain)
-            for cell, angle in self.chain_path(chain, 1):
+            for cell, angle in self.chain_path(chain, 1, start_cell if chain_number == chain_numbers[0] else 1):
                 starts[chain_number][cell["index"]] = elapsed
                 absent = cell["last_end"] >= total or cell["first"] > cell["last_end"]
                 key = self.key_text(self.cell_key(vts_number, cell))
@@ -577,7 +593,10 @@ class DvdDisc:
                     missing.append(key)
                 # Same item fields as the Blu-ray reader, with the cell name in "clips"; "connection" is the cell's
                 # seamless-play flag and "angle" is which angle of a block this cell is (None for a plain cell).
-                items.append({"clips": [key], "angles": len(angle_of[cell["index"]][1]) if cell["index"] in angle_of else 1, "connection": 5 if cell["seamless"] else 1, "seamless": cell["seamless"],
+                # An angle block's item lists ALL the block's cells in "clips" (angle 1 first), as a Blu-ray multi-angle item does.
+                group = angle_of[cell["index"]][1] if cell["index"] in angle_of else None
+                clip_names = [self.key_text(self.cell_key(vts_number, chain["cells"][i - 1])) for i in group] if group else [key]
+                items.append({"clips": clip_names, "angles": len(group) if group else 1, "connection": 5 if cell["seamless"] else 1, "seamless": cell["seamless"],
                               "seamless_angle_change": cell["seamless_angle_change"], "different_audios": False,
                               "in_seconds": 0.0, "out_seconds": cell["seconds"], "duration_seconds": cell["seconds"],
                               "start_seconds": round(elapsed, 3), "clip_missing": absent, "chain": chain_number,
@@ -603,6 +622,10 @@ class DvdDisc:
             chapters.append({"number": number, "chain": chain_number, "program": program, "cell_index": cell_index,
                              "start_seconds": round(starts[chain_number][cell_index], 3)})
         reasons = []
+        if entry["type_byte"] & 0x08:
+            reasons.append("The title shows buttons that can jump elsewhere while it plays.")
+        if entry["type_byte"] & 0x04:
+            reasons.append("The disc says this title can jump, link or call other parts of the disc.")
         if entry["not_sequential"]:
             reasons.append("The disc says this title is not one sequential chain (it may loop, shuffle or use several chains).")
         if counts["pre"] or counts["post"] or counts["cell"]:
@@ -626,32 +649,15 @@ class DvdDisc:
                 # DVD name for the Blu-ray reader's "missing_clips": cells whose sectors lie past the end of the video file.
                 "missing_cells": missing, "missing_clips": missing, "not_supported": [], "warnings": warnings}
 
-    # Work out which titles are exact duplicates and which scenes versions share (angle 1 paths).
-    # Input: the list of version dicts (changed in place). Output: nothing.
+    # Work out which titles are exact duplicates and which scenes versions share (angle 1 paths), by the shared rules.
+    # Input: the list of version dicts (changed in place). Output: a note when the comparison was capped, else None.
     @staticmethod
     def _compare(versions):
-        """Fill in duplicate_of and shares using each title's cell names."""
-        paths = {v["id"]: [i["clips"][0] for i in v["items"]] for v in versions}
-        first = {}
-        for version in versions:
-            path = tuple(paths[version["id"]])
-            if path and path in first:
-                version["duplicate_of"] = first[path]
-            elif path:
-                first[path] = version["id"]
-        distinct = [v for v in versions if v["duplicate_of"] is None]
-        for version in distinct:
-            for other in distinct:
-                if other is version:
-                    continue
-                theirs = {i["clips"][0]: n for n, i in enumerate(other["items"])}
-                same = [(n, theirs[i["clips"][0]]) for n, i in enumerate(version["items"]) if i["clips"][0] in theirs]
-                if same:
-                    version["shares"].append({
-                        "with": other["id"], "same_items": same, "shared_clips": [version["items"][a]["clips"][0] for a, _b in same],
-                        "shared_seconds": round(sum(version["items"][a]["duration_seconds"] for a, _b in same), 3),
-                        "different_here": [{"clip": i["clips"][0], "start_seconds": i["start_seconds"], "seconds": i["duration_seconds"]}
-                                           for i in version["items"] if i["clips"][0] not in theirs]})
+        """Fill in duplicate_of and shares using each item's cell names (all angle cells of a block)."""
+        keys = {v["id"]: [tuple(i["clips"]) for i in v["items"]] for v in versions}
+        # Two titles with no items cannot be compared; give each its own key so they are never folded together.
+        dups = {v["id"]: (tuple(keys[v["id"]]) or ("empty", v["id"])) for v in versions}
+        return disc_common.compare_versions(versions, keys, dups)
 
     # Build the shared disc description (same top-level keys as disc_bluray.describe_disc). A protected disc returns early
     # with versions == [] and no video data beyond the sample the verdict needed.
@@ -664,24 +670,38 @@ class DvdDisc:
             # Damaged addresses or a cut-short video file: nothing can be listed safely.
             return {"kind": "dvd", "path": os.path.dirname(self.source.video_ts),
                     "protection": {"protected": False, "reasons": [], "message": "", "stream_data_read": True},
-                    "readable": False, "supported": False, "unsupported": [], "notes": [], "errors": [str(problem)],
+                    "readable": False, "supported": False, "unsupported": [], "notes": [], "warnings": [], "errors": [str(problem)],
                     "programs": {"movie_objects": 0, "bdj_titles": 0, "index_complete": False, "uses_programs": None},
                     "cell_address_shape": "none", "versions": []}
         result = {"kind": "dvd", "path": os.path.dirname(self.source.video_ts), "protection": verdict,
-                  "readable": not verdict["protected"], "supported": True, "unsupported": [], "notes": [], "errors": [],
+                  "readable": not verdict["protected"], "supported": True, "unsupported": [], "notes": [], "warnings": [], "errors": [],
                   "programs": {"movie_objects": 0, "bdj_titles": 0, "index_complete": True, "uses_programs": None},
                   "cell_address_shape": "none", "versions": []}
         if verdict["protected"]:
             result["supported"] = False
             result["errors"].append(verdict["message"])
             return result
+        versions = []
         try:
-            versions = [self._build_version(entry) for entry in self.vmg["titles"]]
+            for entry in self.vmg["titles"]:
+                if entry["vts"] not in self.vts:
+                    # A title that names a missing or damaged title set is skipped; the others are still listed.
+                    result["notes"].append("Title %d %s, so it was skipped." % (
+                        entry["number"], self.bad_sets.get(entry["vts"], "names title set %d, which the disc does not have" % entry["vts"])))
+                    continue
+                versions.append(self._build_version(entry))
         except DiscError as problem:
             result["errors"].append(str(problem))
             result["readable"] = False
             return result
-        self._compare(versions)
+        if not versions:
+            result["errors"].append("No title on this disc could be read%s." % ((" (" + "; ".join(sorted(set(self.bad_sets.values()))) + ")") if self.bad_sets else ""))
+            result["readable"] = False
+            return result
+        capped = self._compare(versions)
+        if capped:
+            result["notes"].append(capped)
+        result["warnings"].extend(verdict.get("warnings", []))
         shapes = {v["cell_address_shape"] for v in self.vts.values()}
         result["cell_address_shape"] = "one-per-piece" if "one-per-piece" in shapes else "one-per-cell"
         # Disc commands: counted once per chain used by any title (movie_objects mirrors the Blu-ray key).
@@ -692,6 +712,7 @@ class DvdDisc:
         for version in versions:
             for text in version["warnings"]:
                 result["notes"].append("Title %d: %s" % (version["title"], text))
+                result["warnings"].append("Title %d: %s" % (version["title"], text))
         if any(v["may_choose_scenes"] for v in versions):
             result["notes"].append("Some titles may choose scenes while they play, using the disc's own programs. The straight path is listed.")
         result["versions"] = sorted(versions, key=lambda v: (-v["duration_seconds"], v["title"]))
@@ -723,6 +744,8 @@ class DvdDisc:
         sampled, reasons, message = 0, [], ""
         try:
             for vts_number in sorted(self.vts):
+                if reasons:
+                    break
                 total = self.source.total_sectors(vts_number)
                 for _key, first, last in self._all_cells(vts_number):
                     if first > last or last >= total:
@@ -738,17 +761,23 @@ class DvdDisc:
                             break
                     if reasons:
                         break
-                if reasons:
-                    break
+                if not reasons:
+                    self._sampled_sets.add(vts_number)
         except DiscError as problem:
             # A read error is not proof of protection; it is reported as "could not be read; this often means copy protection".
             if READ_ERROR_TEXT in str(problem):
                 reasons, message = ["read_error"], str(problem) + " " + PROTECTED_TEXT
             else:
                 raise
+        warnings = []
+        if not reasons and sampled == 0:
+            warnings.append("No readable data was found to check for copy protection; the disc is treated as unprotected. "
+                            "Please be sure of where it came from.")
         self._verdict = {"protected": bool(reasons), "reasons": reasons, "message": message,
                          "stream_data_read": self.source.reads > before, "sampled_packs": sampled,
-                         "reads": self.source.reads - before}
+                         "reads": self.source.reads - before, "warnings": warnings}
+        if reasons:
+            self._sampled_sets = set()
         return self._verdict
 
     # --- the angle walker ---------------------------------------------------------------------------------------------
@@ -778,6 +807,7 @@ class DvdDisc:
     # Raises DiscError on a loop, a bad address or a sector that is not a navigation pack.
     def walk_cell(self, vts_number, cell, angle_number=None):
         """Sector runs of one cell."""
+        self._require_unprotected(vts_number)
         if not cell["interleaved"]:
             return [(cell["first"], cell["last_end"])]
         hull = self._cell_hull(vts_number, cell) or (cell["first"], cell["last_end"])
@@ -812,6 +842,7 @@ class DvdDisc:
     # stage 4 splits its pieces wherever time_stamp_break is true. Raises DiscError.
     def angle_runs(self, title_number, angle=1):
         """The runs that make up the title along one angle."""
+        self._require_unprotected(None)
         entry = next((t for t in self.vmg["titles"] if t["number"] == title_number), None)
         if entry is None:
             raise DiscError("The disc has no title %d." % title_number)
@@ -819,8 +850,10 @@ class DvdDisc:
         if vts is None:
             raise DiscError("Title %d names a title set the disc does not have." % title_number)
         segments = []
-        for chain_number in self._title_chains(vts, entry["vts_title"]):
-            for cell, used in self.chain_path(vts["chains"][chain_number], angle):
+        chains = self._title_chains(vts, entry["vts_title"])
+        start = self._title_start(vts, entry["vts_title"], chains)
+        for chain_number in chains:
+            for cell, used in self.chain_path(vts["chains"][chain_number], angle, start if chain_number == chains[0] else 1):
                 segments.append({"vts": entry["vts"], "chain": chain_number, "cell_index": cell["index"],
                                  "key": self.cell_key(entry["vts"], cell), "angle": used,
                                  "runs": self.walk_cell(entry["vts"], cell, used), "seconds": cell["seconds"],
@@ -828,14 +861,22 @@ class DvdDisc:
                                  "time_stamp_break": cell["time_stamp_break"]})
         return segments
 
+    # Run the protection check and refuse (DiscProtected) when it found marks, or when the check never sampled the given title set.
+    # Input: a title set number, or None to ask only for the disc-wide verdict. Output: nothing.
+    def _require_unprotected(self, vts_number):
+        """Raise unless the disc is checked and unmarked (and the named title set was among the sampled ones)."""
+        verdict = self.check_protection()
+        if verdict["protected"]:
+            raise DiscProtected(verdict["message"], verdict)
+        if vts_number is not None and vts_number not in self._sampled_sets:
+            raise DiscProtected("Title set %d was not checked for copy protection, so it is not read." % vts_number, verdict)
+
     # Hand back the bytes of some runs in order, in pieces of at most READ_CHUNK_SECTORS sectors. Refuses first when the
     # disc shows protection marks.
     # Input: title set number, list of (start, end) runs. Output: yields bytes. Raises DiscProtected or DiscError.
     def read_runs(self, vts_number, runs):
         """The disc data of the runs (stage 4 saves these; tests compare them with the clips that went in)."""
-        verdict = self.check_protection()
-        if verdict["protected"]:
-            raise DiscProtected(verdict["message"], verdict)
+        self._require_unprotected(vts_number)
         for start, end in runs:
             at = start
             while at <= end:
@@ -867,7 +908,7 @@ def describe_disc(path):
         source = DiscSource(path)
         return {"kind": "dvd", "path": os.path.dirname(source.video_ts),
                 "protection": {"protected": False, "reasons": [], "message": "", "stream_data_read": False},
-                "readable": False, "supported": False, "unsupported": [], "notes": [], "errors": [str(problem)],
+                "readable": False, "supported": False, "unsupported": [], "notes": [], "warnings": [], "errors": [str(problem)],
                 "programs": {"movie_objects": 0, "bdj_titles": 0, "index_complete": False, "uses_programs": None},
                 "cell_address_shape": "none", "versions": []}
     return disc.describe()

@@ -122,7 +122,8 @@ class ListingTests(unittest.TestCase):
         self.assertIsNone(self.by_id["title01"]["duplicate_of"])
         share = next(s for s in self.by_id["title02"]["shares"] if s["with"] == "title01")
         self.assertEqual(share["shared_seconds"], 3.0)
-        self.assertEqual(share["shared_clips"], ["vts01-vob1-cell1", "vts01-vob1-cell2", "vts01-vob1-cell5"])
+        self.assertEqual(share["shared_clips"], ["vts01-vob1-cell1", "vts01-vob1-cell2", "vts01-vob1-cell3", "vts01-vob1-cell4",
+                                           "vts01-vob1-cell5"])
         self.assertEqual([d["clip"] for d in share["different_here"]], ["vts01-vob1-cell7"])
         self.assertEqual(share["different_here"][0]["start_seconds"], 3.0)
 
@@ -192,9 +193,11 @@ class AngleWalkTests(unittest.TestCase):
             for b in other["runs"]:
                 self.assertTrue(a[1] < b[0] or b[1] < a[0])
 
-    def test_angle_beyond_the_block_uses_the_last_angle(self):
-        """Angle 9 on a 3-angle block is angle 3."""
-        self.assertEqual(self._content(1, 9), self._content(1, 3))
+    def test_angle_beyond_the_block_falls_back_to_angle_one(self):
+        """Angle 9 on a 3-angle block plays angle 1, as libdvdnav does (so does angle 0)."""
+        self.assertEqual(self._content(1, 9), self._content(1, 1))
+        self.assertEqual(self._content(1, 0), self._content(1, 1))
+        self.assertNotEqual(self._content(1, 9), self._content(1, 3))
 
     def test_unknown_title_is_a_clear_error(self):
         """No crash for a title the disc does not have."""

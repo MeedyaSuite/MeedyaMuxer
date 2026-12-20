@@ -57,9 +57,10 @@ OFF_NEXT_PGC = 0x9C
 OFF_TABLES = 0xE4
 PGC_HEADER_SIZE = 0xEC
 # Title type byte: bit 6 (0x40) set means the title is NOT one sequential chain; bit 0 is "time play and search prohibited"
-# and is left clear. The other bits are fixed here.
-TITLE_SEQUENTIAL = 0x3C
-TITLE_NOT_SEQUENTIAL = 0x7C
+# and is left clear. Bits 3 (buttons that jump) and 2 (jump, link or call in the title domain) are clear too, so a plain title
+# is not flagged as one that may choose scenes.
+TITLE_SEQUENTIAL = 0x00
+TITLE_NOT_SEQUENTIAL = 0x40
 # The chains: number -> (cells in order, cell numbers where each chapter (program) starts, has commands, next PGC number).
 CHAINS = {
     1: ([1, 2, 3, 4, 5, 6], [1, 2, 5, 6], False, 0),
