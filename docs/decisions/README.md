@@ -102,7 +102,7 @@ machine-detectable:
 | [D-057](057-closing-chapter-gaps-is-logged-not-asked.md) | 2026-12-01 | Closing chapter gaps for MP4 and MOV is logged, not asked | in force |
 | [D-058](058-mkv-remux-keeps-editions-and-advanced-features.md) | 2026-12-01 | An MKV to MKV remux keeps editions and all other advanced features | in force |
 | [D-059](059-include-mkvtoolnix-prefer-installed.md) | 2026-12-01 | MKVToolNix is included in the app; a newer installed copy is preferred | in force |
-| [D-060](060-mp4-and-mov-joins-hold-the-earlier-picture.md) | 2026-12-01 | MP4 and MOV joins hold the earlier picture instead of cutting sound | in force |
+| [D-060](060-mp4-and-mov-joins-hold-the-earlier-picture.md) | 2026-12-01 | MP4 and MOV joins hold the earlier picture instead of cutting sound | in force; superseded in part by D-496 |
 | [D-061](061-mkv-remux-picks-the-best-default-audio.md) | 2026-12-01 | An MKV to MKV remux may mark the best audio track as default | in force |
 | [D-062](062-queue-keeps-reordering-and-renaming-in-mkv.md) | 2026-12-01 | Queued MKV jobs keep reordering tracks, and renaming when switched on | in force |
 | [D-063](063-multi-file-muxing-after-the-release.md) | 2026-12-01 | Multi-file muxing comes after the release; changing sound speed needs approval | in force |
@@ -496,3 +496,6 @@ machine-detectable:
 | [D-493](493-an-audio-track-in-its-containers-usual-format-is-titled-without-the-format-name-only-when-rename-audio-tracks-is-on.md) | 2026-12-21 | An audio track in its container's usual format is titled without the format name, only when "Rename Audio Tracks" is on | in force |
 | [D-494](494-each-tracks-convert-this-track-to-menu-offers-only-the-clips-own-formats-and-the-lossless-formats-alac-flac-pcm-in-that-order.md) | 2026-12-21 | Each track's "Convert this track to…" menu offers only the clips' own formats and the lossless formats ALAC, FLAC, PCM, in that order | in force |
 | [D-495](495-binaural-and-headphone-processed-stereo-is-never-widened-or-converted-to-a-surround-format-in-a-join.md) | 2026-12-21 | Binaural and headphone-processed stereo is never widened or converted to a surround format in a join | in force |
+| [D-496](496-mp4-and-mov-joins-whose-sound-cannot-line-up-exactly-are-allowed-within-a-drift-limit-set-in-settings.md) | 2026-12-21 | MP4 and MOV joins whose sound cannot line up exactly are allowed within a drift limit set in Settings | in force |
+| [D-497](497-when-an-mp4-or-mov-join-would-drift-more-than-the-limit-the-person-chooses-refuse-ask-each-time-or-keep-with-a-warning.md) | 2026-12-21 | When an MP4 or MOV join would drift more than the limit, the person chooses: Refuse, Ask each time (default) or Keep with a warning | in force |
+| [D-498](498-a-queued-join-that-hits-the-sound-drift-question-is-stopped-for-review-and-the-queue-carries-on.md) | 2026-12-21 | A queued join that hits the sound drift question is stopped for review, and the queue carries on | in force |

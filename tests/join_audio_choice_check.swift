@@ -113,7 +113,8 @@ struct JoinAudioChoiceCheck {
               "the heading names the answer chosen")
         check(JoinAudioChoice.lossesToAgree(all: [own, own], answers: [], chosen: 0).count == 1, "the join's own repeats are listed once")
         // The job field.
-        check(JoinAudioChoice.jobAnswer(tracks: [(2, 2), (4, 2)], wholeReferences: [2, -1]) == .whole(2), "same offered answer: whole-join field")
+        check(JoinAudioChoice.jobAnswer(tracks: [(2, 2), (4, 2)], wholeReferences: [2, -1]) == .perTrack(["2": 2, "4": 2]), "two or more tracks: per-track field even when all chose the same offered answer (S4)")
+        check(JoinAudioChoice.jobAnswer(tracks: [(2, 2)], wholeReferences: [2, -1]) == .whole(2), "one track, offered for the whole join: whole-join field")
         check(JoinAudioChoice.jobAnswer(tracks: [(2, -2), (4, -2)], wholeReferences: [2, -1]) == .perTrack(["2": -2, "4": -2]),
               "the same answer the whole box did not offer: per-track field")
         check(JoinAudioChoice.jobAnswer(tracks: [(2, 2), (4, -2)], wholeReferences: [2, -1, -2]) == .perTrack(["2": 2, "4": -2]),

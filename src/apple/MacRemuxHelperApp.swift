@@ -631,6 +631,25 @@ private struct JoiningSettings: View {
     @AppStorage(JoinQuickCheck.key) private var quickCheck = false
     // Which answer is selected first when the audio must be converted to join (D-487); "majority" by default.
     @AppStorage(JoinAudioChoice.key) private var audioPreselect = "majority"
+    // The most the sound of an MP4 or MOV join may drift from its pictures, in milliseconds (D-496); 20 by default, 0 = off.
+    @AppStorage(JoinSoundDrift.key) private var soundDriftLimit = JoinSoundDrift.defaultLimit
+    // What to do when a join would drift more than that (D-497): "refuse", "ask" (default) or "keep".
+    @AppStorage(JoinSoundDrift.overKey) private var overLimit = JoinSoundDrift.defaultOverLimit
+    // What is being typed in the drift limit field, or nil when it is not being edited (the saved value is shown then).
+    @State private var driftDraft: String?
+    // Whether the drift limit field has the keyboard.
+    @FocusState private var driftFocused: Bool
+
+    /// Saves what was typed in the drift limit field (made usable by `JoinSoundDrift.commit`) and goes back to showing the saved value.
+    /// A text that is not a whole number leaves the saved limit as it was.
+    private func commitDriftDraft() {
+        // Nothing was typed.
+        guard let draft = driftDraft else { return }
+        // Save the usable number (or keep the saved one).
+        soundDriftLimit = JoinSoundDrift.commit(draft, previous: JoinSoundDrift.limit(stored: soundDriftLimit)).limit
+        // Show the saved value again.
+        driftDraft = nil
+    }
 
     var body: some View {
         // Shared settings-page wrapper with the Joining title.
@@ -662,6 +681,51 @@ private struct JoiningSettings: View {
             .help("Chooses which answer is already selected in the \"Choose how to join the audio\" box. The box is always shown.")
             // Plain caption with every term defined.
             SettingNote(summary: JoinAudioChoice.note, detail: JoinAudioChoice.noteDetail)
+            // How far the sound of an MP4 or MOV join may drift from its pictures (D-496): a whole number the person types, 0 to 100.
+            HStack {
+                // The number field: what is typed stays as typed; it is made usable (empty reads as 20, above 100 as 100) when Return is
+                // pressed, the field is left or Settings closes, so typing 5 into an emptied field gives 5.
+                TextField("Largest sound drift allowed in an MP4 or MOV join (ms)", text: Binding(
+                    get: { driftDraft ?? String(JoinSoundDrift.limit(stored: soundDriftLimit)) },
+                    set: {
+                        // Kept exactly as typed and never saved per keystroke (so "12" is not saved on the way to "12.5"); it is saved on Return,
+                        // on leaving the field and when Settings closes (JoinSoundDrift.savesWhileTyping is false).
+                        driftDraft = JoinSoundDrift.typing($0)
+                    }))
+                    .frame(maxWidth: 380)
+                    // Return saves it.
+                    .onSubmit { commitDriftDraft() }
+                    // Leaving the field saves it too.
+                    .focused($driftFocused)
+                    .onChange(of: driftFocused) { focused in if !focused { commitDriftDraft() } }
+                    // Closing Settings saves it as well.
+                    .onDisappear { commitDriftDraft() }
+                // Up and down by one millisecond within the allowed range.
+                Stepper("", value: Binding(get: { JoinSoundDrift.limit(stored: soundDriftLimit) }, set: { soundDriftLimit = $0; driftDraft = nil }),
+                        in: 0...JoinSoundDrift.hardCap).labelsHidden()
+            }
+            // Says what it does.
+            .help("A join whose sound would drift further than this from its pictures is refused. 0 keeps the earlier rule. Highest allowed: 100 ms late, and sound that is early (before its picture) by more than 60 ms is always refused.")
+            // The value in force, with a warning above 45 ms and the highest allowed value.
+            Text(JoinSoundDrift.status(JoinSoundDrift.limit(stored: soundDriftLimit))).font(.caption).foregroundStyle(.secondary)
+            // What is typed is not a whole number: say so, and keep the saved value.
+            if let draft = driftDraft, JoinSoundDrift.entry(draft) == .notWhole {
+                Text(JoinSoundDrift.wholeOnlyNote).font(.caption).foregroundStyle(.red)
+            // A whole number above the cap: say what will be used.
+            } else if let draft = driftDraft, JoinSoundDrift.wasClamped(draft) {
+                Text("Highest allowed is \(JoinSoundDrift.hardCap) ms; \(JoinSoundDrift.hardCap) is used.").font(.caption).foregroundStyle(.secondary)
+            }
+            SettingNote(summary: JoinSoundDrift.note, detail: JoinSoundDrift.noteDetail)
+            // What to do when a join would drift more than that limit (D-497).
+            Picker("When a join would drift more than the limit", selection: Binding(
+                get: { JoinSoundDrift.overLimit(stored: overLimit) },
+                set: { overLimit = $0 })) {
+                // One entry per choice, titled by JoinSoundDrift.overTitle.
+                ForEach(JoinSoundDrift.overChoices, id: \.self) { Text(JoinSoundDrift.overTitle($0)).tag($0) }
+            }
+            // Says what each does and that the hard cap always applies.
+            .help("Refuse stops the join. Ask each time shows the figure and needs Join anyway. Keep with a warning makes the join and says so. A join with sound more than 100 ms late or more than 60 ms early is always refused.")
+            SettingNote(summary: JoinSoundDrift.overNote, detail: JoinSoundDrift.overNoteDetail)
             // Start method for MP4/MOV; each tag is the string the worker expects.
             Picker("Exact starts in MP4 and MOV", selection: $mp4) {
                 // Automatic: re-compress the few frames in between where lossless, otherwise hide a lead-in.
@@ -1795,6 +1859,8 @@ private struct JoinCheck: Decodable {
         /// The details this choice cannot keep, which the person agrees to (or not) before it is used (D-113, D-486). Absent from an
         /// older worker, which put them all in the join's own list.
         let losses: Lenient<[LossItem]>?
+        /// The drifts above the person's limit this answer would leave, each with its figure (D-497). Absent from an older worker, and when none.
+        let drift: Lenient<[JoinSoundDrift.Item]>?
     }
 
     /// One differing output track and the answers offered for it (D-487, D-494). Absent from an older worker.
@@ -1874,6 +1940,8 @@ private struct JoinCheck: Decodable {
     /// Every detail the joined file would not keep, as items (D-113). Absent from an older worker, which sends only
     /// `notices`.
     let losses: Lenient<[LossItem]>?
+    /// Drifts above the person's limit of a join that needs no conversion, with the choice and limit used (D-497). Absent unless there are some.
+    let drift: Lenient<JoinSoundDrift.Offer>?
     /// The other join formats that keep every detail of these clips. Absent from an older worker: nothing is said.
     let keepsAll: [String]?
     // Extra information lines.
@@ -3145,6 +3213,8 @@ private struct StoppedReview: Identifiable {
     let job: QueuedRemux
     // The details that were not on the agreed list.
     let items: [LossItem]
+    // The sound drifts above the limit that stopped a queued join for the person's answer (D-498); empty for every other review.
+    var drift: [JoinSoundDrift.Item] = []
 }
 
 /// Tracks completed jobs and the current fraction across a queue run.
@@ -4043,6 +4113,19 @@ final class Workflow: ObservableObject {
         (try? JSONEncoder().encode(items)).flatMap { String(data: $0, encoding: .utf8) } ?? ""
     }
 
+    /// The sound drifts of a queued join held for review, as text for the saved queue; nil when there are none or they cannot be written (D-498).
+    private static func encodedDrift(_ drift: [JoinSoundDrift.Item]) -> String? {
+        // Nothing to keep.
+        guard !drift.isEmpty else { return nil }
+        return (try? JSONEncoder().encode(drift)).flatMap { String(data: $0, encoding: .utf8) }
+    }
+
+    /// The sound drifts read back from the saved queue; none when the text is missing or cannot be read (D-498).
+    private static func decodedDrift(_ text: String?) -> [JoinSoundDrift.Item] {
+        guard let text, let found = try? JSONDecoder().decode([JoinSoundDrift.Item].self, from: Data(text.utf8)) else { return [] }
+        return found
+    }
+
     /// The details read back from the saved queue, or nil when the text cannot be read.
     private static func decodedItems(_ text: String) -> [LossItem]? {
         try? JSONDecoder().decode([LossItem].self, from: Data(text.utf8))
@@ -4088,7 +4171,7 @@ final class Workflow: ObservableObject {
                     finishedJobs.append(FinishedJob(name: job.name, state: .failed, note: why))
                 } else if let items = Self.decodedItems(kept.items) {
                     // A job stopped for review holds no output name while it sits in the list (Run Again checks the name then).
-                    stoppedReviews.append(StoppedReview(job: job, items: items))
+                    stoppedReviews.append(StoppedReview(job: job, items: items, drift: Self.decodedDrift(kept.drift)))
                     finishedJobs.append(FinishedJob(name: job.name, state: .stopped, note: "Stopped for details to review. Nothing was saved."))
                 } else {
                     // The list of details cannot be read: the job is not lost, it can go back in the queue.
@@ -4141,7 +4224,7 @@ final class Workflow: ObservableObject {
         func record(_ job: QueuedRemux) -> SavedJob { job.saved(added: addedFacts[job.id], facts: facts) }
         do {
             // Jobs stopped for review, and failed jobs that offer Put Back, are kept too (D-400).
-            let review = stoppedReviews.map { SavedReview(job: record($0.job), items: Self.encodedItems($0.items)) }
+            let review = stoppedReviews.map { SavedReview(job: record($0.job), items: Self.encodedItems($0.items), drift: Self.encodedDrift($0.drift)) }
             let putBack = finishedJobs.compactMap { row in
                 failedJobShelf.job(forRow: row.id).map { SavedPutBack(job: record($0), note: row.note) }
             }
@@ -5447,6 +5530,8 @@ final class Workflow: ObservableObject {
     func review(_ stopped: UUID) {
         // Find the record.
         guard let review = stoppedReviews.first(where: { $0.id == stopped }) else { return }
+        // A queued join held for its sound drift is answered with the same box a watched join shows (D-498).
+        if !review.drift.isEmpty { reviewDrift(review); return }
         // Output format from the destination file's extension.
         let format = URL(fileURLWithPath: review.job.destinationKey).pathExtension.uppercased()
         // Items that can be agreed; some losses cannot be (the dialog then offers no Run Again).
@@ -5492,6 +5577,46 @@ final class Workflow: ObservableObject {
         stoppedReviews.removeAll { $0.id == stopped }
         // Tell the person.
         status = "\(job.name) is back at the front of the queue without those details."
+    }
+
+    /// Answers the sound drift question of a queued join that was held for review (D-498). Input: the held review. Shows the same box as a join the
+    /// person watches. Join anyway puts the job at the front of the queue with exactly those figures agreed; Choose MKV and Cancel save nothing and
+    /// leave the job in the list (the person can remove it with the cross).
+    private func reviewDrift(_ review: StoppedReview) {
+        // Not while a job is running, and only with the box answered.
+        guard !running else { status = "Wait for the running jobs to finish, then review this join."; return }
+        switch approveSoundDrift(review.drift) {
+        case .joinAnyway:
+            // Exactly these figures are agreed; the worker still refuses a drift above them and the caps.
+            guard let arguments = argumentsAgreeing(review.job.arguments, to: review.drift) else {
+                status = "The join could not be set up with your agreement. Nothing was saved."
+                return
+            }
+            var job = review.job
+            job.arguments = arguments
+            // It goes first, so it must not take away a file a waiting job needs, and its name must still be free.
+            if let file = QueueJobRules.orderProblem(([job] + pendingJobs).map(\.files)) {
+                status = QueueJobRules.clashMessage(file)
+                return
+            }
+            if reservedDestinations.contains(job.destinationKey) {
+                status = "A job in the queue now uses the name \(job.outputName). Remove that job first."
+                return
+            }
+            if let words = claimRefusal(claimWants(job)) {
+                status = words
+                return
+            }
+            // The output name is reserved again and the job goes first.
+            reservedDestinations.insert(job.destinationKey)
+            pendingJobs.insert(job, at: 0)
+            stoppedReviews.removeAll { $0.id == review.id }
+            status = "\(job.name) is back at the front of the queue, agreeing to the sound drift."
+        case .chooseMKV:
+            status = "Nothing was saved. Add the join again with MKV as the format to keep the sound exact."
+        case .cancel:
+            status = "Nothing was saved."
+        }
     }
 
     /// Remove a stopped job from the list without running it again.
@@ -8343,7 +8468,11 @@ final class Workflow: ObservableObject {
                                       // Whether to look up catalogue details for the joined file; the saved Join setting.
                                       "lookup": JoinLookup.isOn(in: UserDefaults.standard),
                                       // Whether the joined file is only partly checked (D-330); off unless turned on.
-                                      "quickCheck": UserDefaults.standard.bool(forKey: JoinQuickCheck.key)]
+                                      "quickCheck": UserDefaults.standard.bool(forKey: JoinQuickCheck.key),
+                                      // How far the sound of an MP4 or MOV join may drift from its pictures, in ms (D-496); older saved jobs lack it and read as 0.
+                                      "mp4SoundDriftLimitMs": JoinSoundDrift.limit,
+                                      // What to do when the sound would drift more than that (D-497); older saved jobs lack it and read as "refuse".
+                                      "mp4OverLimit": JoinSoundDrift.overLimit]
         joinCheckLines = []
         if beside {
             // Only the Joining tab is locked, until the check ends. The running job's flags, Stop request, progress, status
@@ -8460,9 +8589,12 @@ final class Workflow: ObservableObject {
             var chosenAnswer: Int?
             // The answers chosen for the tracks, as positions in the flattened list of every offered answer (see the losses below).
             var chosenAnswers: Set<Int> = []
+            // The answer chosen for each output track (output track number, the worker's number for the answer), for the drift figures below.
+            var chosenReferences: [(track: Int, answer: Int)] = []
             if !check.ready && !menus.isEmpty {
                 // Cancel stops the join.
                 guard let picked = chooseTrackConversions(menus) else { return stopJoin(cancelled) }
+                chosenReferences = picked.map { ($0.track.output, $0.option.reference) }
                 // The job field: the older whole-join answer when every track chose the same thing the whole box offers, else one answer per track.
                 switch JoinAudioChoice.jobAnswer(tracks: picked.map { ($0.track.output, $0.option.reference) },
                                                  wholeReferences: check.options.map(\.reference)) {
@@ -8519,6 +8651,46 @@ final class Workflow: ObservableObject {
                 // Same two flags the newer path sets, because the older worker uses them.
                 options["allowPlainChapters"] = true
                 options["acceptDetailLoss"] = true
+            }
+            // Drift above the person's limit (D-497): from the join as it stands when nothing is converted, else from the answer chosen.
+            // With two or more differing tracks each answer's figures assume the OTHER tracks take their recommended answers, so they are
+            // the figures of the join only when every track is on its recommended answer; for any other combination nothing is shown here
+            // (a figure for a different join would be wrong) and the run itself reports the real figures if they are over the limit.
+            let driftOffered: [JoinSoundDrift.Item] = {
+                // Nothing converted: the join as it stands.
+                if check.ready { return check.drift?.value?.items ?? [] }
+                // One differing track: the whole-join answer chosen carries the figures of the whole join.
+                if menus.isEmpty { return chosenAnswer.flatMap { check.options.indices.contains($0) ? check.options[$0].drift?.value : nil } ?? [] }
+                // Every track on its recommended answer: any one of them lists the figures of that whole combination.
+                guard let first = menus.first, let pickedFirst = chosenReferences.first(where: { $0.track == first.output }),
+                      menus.allSatisfy({ menu in menu.options.first { $0.recommended }?.reference == chosenReferences.first { $0.track == menu.output }?.answer }),
+                      let option = first.options.first(where: { $0.reference == pickedFirst.answer }) else { return [] }
+                // That combination's figures.
+                return option.drift?.value ?? []
+            }()
+            if !driftOffered.isEmpty {
+                // The choice in force when the check was made.
+                let overMode = options["mp4OverLimit"] as? String ?? "refuse"
+                // Keep with a warning: said plainly in the join box and the Run Log, no question.
+                for line in JoinSoundDrift.warningLines(mode: overMode, offered: driftOffered) {
+                    // A check made beside a queue could not use the Run Log, so it is said again when the join runs.
+                    if beside { joinCheckLines.append(line) } else { joinInformation.append(line); joinLog(line) }
+                }
+                // Ask each time: the figures are shown and the join goes ahead only on a deliberate click.
+                let toAgree = JoinSoundDrift.itemsToAgree(mode: overMode, offered: driftOffered)
+                if !toAgree.isEmpty {
+                    switch approveSoundDrift(toAgree) {
+                    case .joinAnyway:
+                        // Exactly these figures are agreed; the worker refuses a drift above them.
+                        options["agreedDrift"] = JoinSoundDrift.agreedIds(toAgree)
+                    case .chooseMKV:
+                        // Nothing is made; MKV keeps the sound exact.
+                        return stopJoin("Nothing was saved. Choose MKV as the format to keep the sound exact.")
+                    case .cancel:
+                        // The user declined.
+                        return stopJoin(cancelled)
+                    }
+                }
             }
             // Starts that were moved to a keyframe and that need the user's approval (ask == true), with an index check.
             let moved = (check.starts ?? []).filter { $0.ask == true && clips.indices.contains($0.clip) }
@@ -8921,6 +9093,32 @@ final class Workflow: ObservableObject {
         return alert.runModal() == .alertFirstButtonReturn
     }
 
+    /// The three ways out of the sound drift box (D-497).
+    private enum DriftAnswer { case joinAnyway, chooseMKV, cancel }
+
+    /// Shows how far the sound may be from its pictures and asks whether to join anyway. Input: the drifts to agree to. Output: the answer.
+    /// Return does not choose "Join anyway"; it needs a deliberate click.
+    private func approveSoundDrift(_ items: [JoinSoundDrift.Item]) -> DriftAnswer {
+        // Standard alert.
+        let alert = NSAlert()
+        // Plain title.
+        alert.messageText = items.count == 1 ? "The sound would be off by more than your limit" : "Some sound would be off by more than your limit"
+        // The figures and what each button does.
+        alert.informativeText = JoinSoundDrift.agreementText(items)
+        // Not the default button on purpose: an empty key equivalent.
+        alert.addButton(withTitle: "Join anyway").keyEquivalent = ""
+        // The safe answer is the one Return gives.
+        alert.addButton(withTitle: "Choose MKV").keyEquivalent = "\r"
+        // Cancel with Escape.
+        alert.addButton(withTitle: "Cancel").keyEquivalent = "\u{1b}"
+        // Which button was pressed.
+        switch alert.runModal() {
+        case .alertFirstButtonReturn: return .joinAnyway
+        case .alertSecondButtonReturn: return .chooseMKV
+        default: return .cancel
+        }
+    }
+
     /// Asks before a long join when some starts will be placed on the nearest keyframe instead of exactly.
     /// Input: one message per clip. Returns true to continue.
     /// A start the person expected to be exact cannot be: ask before a long join, not after it.
@@ -8937,6 +9135,21 @@ final class Workflow: ObservableObject {
         alert.addButton(withTitle: "Cancel").keyEquivalent = "\u{1b}"
         // True only for "Start at the Keyframe".
         return alert.runModal() == .alertFirstButtonReturn
+    }
+
+    /// The join's arguments with the sound drifts the person agreed to added (D-497). Inputs: the worker arguments (`--join`, then the job as
+    /// JSON) and the drifts agreed to. Output: the same arguments with `agreedDrift` set, or nil when the job cannot be read.
+    private func argumentsAgreeing(_ arguments: [String], to items: [JoinSoundDrift.Item]) -> [String]? {
+        // The job is the text after --join.
+        guard let at = arguments.firstIndex(of: "--join"), arguments.indices.contains(at + 1),
+              var options = (try? JSONSerialization.jsonObject(with: Data(arguments[at + 1].utf8))) as? [String: Any] else { return nil }
+        // Exactly these figures are agreed.
+        options["agreedDrift"] = JoinSoundDrift.agreedIds(items)
+        // Back to text.
+        guard let json = jsonString(options) else { return nil }
+        var changed = arguments
+        changed[at + 1] = json
+        return changed
     }
 
     // Turn a dictionary into JSON text for the worker's command line. Returns nil if it contains a value JSON
@@ -9252,6 +9465,8 @@ final class Workflow: ObservableObject {
                 }
                 // Run the worker; `stoppable` lets the Stop button end it. The statistics closure gets the worker's phase reports.
                 var success = false
+                // The drifts of a queued join held for the person's answer instead of asking while the queue waits (D-498).
+                var heldDrift: [JoinSoundDrift.Item] = []
                 if stopRequested {
                     // Stop was pressed before the worker started: nothing is started.
                     lastRunStopped = true
@@ -9259,7 +9474,13 @@ final class Workflow: ObservableObject {
                     lastRunStopped = false
                     appendToTranscript(problem + "\n")
                 } else {
-                    success = await run(script, arguments: arguments, name: job.name, stoppable: true, statistics: {
+                    // The arguments of this attempt; a join stopped for sound drift the person has not agreed to is asked about once and run again (D-497).
+                    var attempt = arguments
+                    var askedAboutDrift = false
+                    while true {
+                    // The drifts the worker named for this attempt, if it stopped for them.
+                    var driftItems: [JoinSoundDrift.Item] = []
+                    success = await run(script, arguments: attempt, name: job.name, stoppable: true, statistics: {
                     // Keep the newest statistics for display.
                     self.jobStatistics = $0
                     // The phase is the step, so one that cannot be measured is named instead of hidden.
@@ -9267,7 +9488,7 @@ final class Workflow: ObservableObject {
                     self.estimator?.step(StepReport(step: $0.phase, kind: nil, inner: nil, bytes: nil, left: nil, later: nil),
                                          now: ProcessInfo.processInfo.systemUptime)
                 // Collect the unagreed-details list sent by the worker.
-                }, metadataEdits: job.workerEdits, unagreed: { unagreedItems = $0 }, jobPosition: place,
+                }, metadataEdits: job.workerEdits, unagreed: { unagreedItems = $0 }, driftToAgree: { driftItems = $0 }, jobPosition: place,
                 protectUnchecked: job.protects, audio: job.frozenAudio) { fraction in
                     // Ignore progress values that are not finite numbers, or when progress tracking is gone.
                     guard fraction.isFinite, let progress = self.queueProgress else { return }
@@ -9277,6 +9498,28 @@ final class Workflow: ObservableObject {
                     self.jobFraction = self.queueProgress?.currentFraction ?? 0
                     // Redraw the progress.
                     self.updateQueueProgress()
+                }
+                // Stopped only because drift above the limit was not agreed to: show the real figures once, and run again if the person agrees.
+                guard !success, !askedAboutDrift, !stopRequested, job.jobKind == .join, !driftItems.isEmpty else { break }
+                // A queued join never stops the queue at the question: it is held for review with its real figures and the queue goes on (D-498).
+                if JoinSoundDrift.holdsForReview(queued: includesWaiting, offered: driftItems) { heldDrift = driftItems; break }
+                askedAboutDrift = true
+                // The same box the check shows (Return chooses MKV, never Join anyway).
+                switch approveSoundDrift(driftItems) {
+                case .joinAnyway:
+                    // Exactly these figures are agreed; the worker still refuses a drift above them and the caps.
+                    if let again = argumentsAgreeing(attempt, to: driftItems) {
+                        attempt = again
+                        appendToTranscript("You agreed to the sound drift above your limit; joining again.\n")
+                        continue
+                    }
+                    appendToTranscript("The join could not be started again with your agreement. Nothing was saved.\n")
+                case .chooseMKV:
+                    appendToTranscript("Nothing was saved. Choose MKV as the format to keep the sound exact.\n")
+                case .cancel:
+                    appendToTranscript("Nothing was saved.\n")
+                }
+                break
                 }
                 }
                 // Success: remember the output folder once and add a Done entry to the list.
@@ -9320,6 +9563,13 @@ final class Workflow: ObservableObject {
                     // Show it in the finished list as stopped.
                     finishedJobs.append(FinishedJob(name: job.name, state: .stopped,
                                                     note: "Stopped for details to review. Nothing was saved."))
+                // A queued join held for its sound drift answer (D-498): nothing was saved, the figures are kept, the queue goes on.
+                } else if !heldDrift.isEmpty {
+                    reviews += 1
+                    outcome = .stoppedForReview
+                    stoppedReviews.append(StoppedReview(job: job, items: [], drift: heldDrift))
+                    finishedJobs.append(FinishedJob(name: job.name, state: .stopped, note: JoinSoundDrift.heldNote))
+                    appendToTranscript(JoinSoundDrift.heldNote + "\n")
                 // Anything else counts as a failure.
                 } else {
                     // Count the failure.
@@ -9507,6 +9757,7 @@ final class Workflow: ObservableObject {
                      metadata: ((MetadataDocument) -> Void)? = nil, metadataEdits: String? = nil,
                      joinCheck: ((JoinCheck) -> Void)? = nil,
                      unagreed: (([LossItem]) -> Void)? = nil,
+                     driftToAgree: (([JoinSoundDrift.Item]) -> Void)? = nil,
                      jobPosition: (number: Int, of: Int)? = nil,
                      protectUnchecked: Bool? = nil,
                      audio: FrozenAudio? = nil,
@@ -9536,6 +9787,8 @@ final class Workflow: ObservableObject {
         worker.standardError = pipe
         // Set when the worker reports unagreed details; only the first list counts.
         var sawUnagreed = false
+        // Set when the worker reports sound drift that needs the person's agreement; only the first list counts.
+        var sawDrift = false
         // A new run has saved nothing yet.
         savedByWorker = nil
         // Files whose catalogue lookup is held for review during this job.
@@ -9741,6 +9994,19 @@ final class Workflow: ObservableObject {
                     } else {
                         // Tell the user.
                         appendToTranscript("A detail was not on the agreed list, but the worker's list could not be read.\n")
+                    }
+                // A join stopped for sound drift the person has not agreed to, with the real figures (D-497). Only this run's token counts.
+                } else if line.hasPrefix("MEEDYA_DRIFT_AGREEMENT=") {
+                    // The first well-formed list counts; anything else is text from a file.
+                    if !sawDrift, let found = JoinSoundDrift.parseAgreement(line, token: runToken) {
+                        // Remember that it arrived.
+                        sawDrift = true
+                        // Hand the figures to the caller.
+                        driftToAgree?(found)
+                    // Not the worker's.
+                    } else {
+                        // Say so in the Run Log.
+                        appendToTranscript("A line that looked like a sound drift question was ignored.\n")
                     }
                 // A question from the lookup (D-305). With a wrong token it is text from a file, so it is ignored (and said so).
                 } else if line.hasPrefix("MEEDYA_CATALOG_QUESTION=") || line.hasPrefix("MEEDYA_CATALOG_QUESTION_END=") {
