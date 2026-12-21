@@ -155,12 +155,14 @@ enum JoinAudioChoice {
     }
 
     /// The job field that carries the chosen answers. Input: the answer chosen for each output track (output track number and the worker's
-    /// number for the answer) and the numbers of the whole-join answers the worker also offered. Output: the older whole-join field when every
-    /// track chose the same answer and the worker offers that answer for the whole join (the same thing, in the form every worker reads),
-    /// otherwise the per-track field.
+    /// number for the answer) and the numbers of the whole-join answers the worker also offered. Output: one answer for each track
+    /// (`convertAudioTracks`) whenever two or more tracks differ, which is the only time this is asked: the whole-join field applies one
+    /// answer to every track and is judged by different rules, so a combination that the per-track menus recommend (for example a DTS made
+    /// for one track beside a Dolby Digital made for another) was refused when sent as the whole-join answer. The older whole-join field is
+    /// used only for a single track.
     static func jobAnswer(tracks: [(output: Int, answer: Int)], wholeReferences: [Int]) -> JobAnswer {
-        // A single shared answer that the whole-join box also offered.
-        if let first = tracks.first?.answer, tracks.allSatisfy({ $0.answer == first }), wholeReferences.contains(first) { return .whole(first) }
+        // A single track that the whole-join box also offered: the older field, which every worker reads.
+        if tracks.count == 1, let only = tracks.first, wholeReferences.contains(only.answer) { return .whole(only.answer) }
         // Otherwise one answer per track, with text keys.
         return .perTrack(Dictionary(tracks.map { (String($0.output), $0.answer) }, uniquingKeysWith: { first, _ in first }))
     }

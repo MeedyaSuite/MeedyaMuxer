@@ -32,8 +32,23 @@ struct JoinSoundDriftCheck {
         // Typing (D-497 review): what is typed stays as typed, and is made usable only on commit.
         check(JoinSoundDrift.typing("") == "", "an emptied field stays empty while typing")
         check(JoinSoundDrift.typing("5") == "5", "typing 5 into an emptied field gives 5, not 205")
-        check(JoinSoundDrift.typing("5a-") == "5", "non-digits are dropped while typing")
-        check(JoinSoundDrift.typing("123456") == "1234", "at most four characters")
+        check(JoinSoundDrift.typing("5a-") == "5a-", "what is typed stays exactly as typed (nothing silently dropped)")
+        check(JoinSoundDrift.typing("12.5") == "12.5" && JoinSoundDrift.typing("-5") == "-5", "12.5 and -5 are not turned into 125 and 5 while typing")
+        check(JoinSoundDrift.typing("123456789") == "12345678", "at most eight characters")
+        // Whole milliseconds only (review S-settings): a fraction, a minus or letters are invalid and keep the saved value.
+        check(JoinSoundDrift.entry("12.5") == .notWhole && JoinSoundDrift.entry("-5") == .notWhole && JoinSoundDrift.entry("5a") == .notWhole, "not whole numbers")
+        check(JoinSoundDrift.entry("") == .empty && JoinSoundDrift.entry("  ") == .empty, "empty")
+        check(JoinSoundDrift.entry("7") == .value(7) && JoinSoundDrift.entry(" 42 ") == .value(42) && JoinSoundDrift.entry("500") == .value(100), "valid whole numbers, lowered to the cap")
+        check(JoinSoundDrift.commit("12.5", previous: 30).limit == 30 && JoinSoundDrift.commit("12.5", previous: 30).shown == "30" && JoinSoundDrift.commit("12.5", previous: 30).notWhole,
+              "12.5 keeps the saved 30 (not 125, not 12)")
+        check(JoinSoundDrift.commit("-5", previous: 30).limit == 30 && JoinSoundDrift.commit("-5", previous: 30).notWhole, "-5 keeps the saved 30 (not 5)")
+        check(JoinSoundDrift.commit("45", previous: 30).limit == 45 && !JoinSoundDrift.commit("45", previous: 30).notWhole, "a valid number is saved")
+        check(JoinSoundDrift.wholeOnlyNote == "Whole milliseconds only, 0 to 100", "the note under the field")
+        // The worker's drift question (S2/S3): only this run's token counts.
+        let line = "MEEDYA_DRIFT_AGREEMENT=tok:[{\"id\":\"sound drift: track 1 (English, Dolby Digital): 16 ms in clip 2\",\"text\":\"t\",\"ms\":16,\"track\":1,\"clip\":2,\"words\":\"w\"}]"
+        check(JoinSoundDrift.parseAgreement(line, token: "tok")?.first?.ms == 16, "the worker's drift question is read")
+        check(JoinSoundDrift.parseAgreement(line, token: "other") == nil && JoinSoundDrift.parseAgreement(line, token: "") == nil, "a wrong or empty token is not the worker's")
+        check(JoinSoundDrift.parseAgreement("MEEDYA_DRIFT_AGREEMENT=tok:[]", token: "tok") == nil && JoinSoundDrift.parseAgreement("MEEDYA_DRIFT_AGREEMENT=tok:oops", token: "tok") == nil, "empty or broken lists are ignored")
         check(JoinSoundDrift.commit("5").limit == 5 && JoinSoundDrift.commit("5").shown == "5", "commit 5")
         check(JoinSoundDrift.commit("").limit == 20 && JoinSoundDrift.commit("").shown == "20", "an empty field reads as 20 only on commit")
         check(JoinSoundDrift.commit("250").limit == 100 && JoinSoundDrift.commit("250").shown == "100", "commit lowers above the cap")

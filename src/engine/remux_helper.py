@@ -311,6 +311,10 @@ def report_failure(stage, error):
         # Print one protocol line the app parses: the marker, the run token (if any) and the items as JSON; flush so the
         # app sees it at once.
         print('MEEDYA_UNAGREED_LOSSES=' + (f'{RUN_TOKEN}:' if RUN_TOKEN else '') + json.dumps(items), flush=True)
+    # A join stopped for sound drift the person has not agreed to carries the real figures (D-497); the app shows them and tries again.
+    if isinstance(error, JoinNeedsAgreement):
+        # The marker, the run token (if any) and the items as JSON, flushed so the app sees it at once.
+        print('MEEDYA_DRIFT_AGREEMENT=' + (f'{RUN_TOKEN}:' if RUN_TOKEN else '') + json.dumps(error.items), flush=True)
     # Write the full traceback to the Run Log; exc_info takes the (type, value, traceback) triple so it is logged as an
     # error with its stack.
     LOG.error('%s failed', stage, exc_info=(type(error), error, error.__traceback__))
@@ -26571,8 +26575,16 @@ def drift_items(errors, sections, allowed):
     return items
 
 
+# DRIFT_AGREE_TOLERANCE_MS: how far the written file's drift may pass the whole-millisecond figure the person agreed to. The forecast the person
+# saw is made before the sound is made, and a made (converted) sound track can come out a sample or two (0.02 ms each) longer than forecast,
+# which rounds up to the next whole millisecond; without this, the same agreement would be refused on every retry. The caps and the typed
+# limit rules are separate and never relaxed by it.
+DRIFT_AGREE_TOLERANCE_MS = 1
+
+
 # drift_not_agreed: the items the person has not agreed to (D-497). Inputs: the items, the policy and the agreed figures. Output: list of
-# items; empty unless the choice is 'ask'. An item is agreed when the same track and clip were agreed at a figure no smaller.
+# items; empty unless the choice is 'ask'. An item is agreed when the same track and clip were agreed at a figure no smaller than the item's
+# figure less DRIFT_AGREE_TOLERANCE_MS (a track and clip that were never agreed count as not agreed at all).
 def drift_not_agreed(items, limit, agreed):
     # Only Ask each time needs agreement.
     if drift_mode(limit) != 'ask':
@@ -26581,7 +26593,8 @@ def drift_not_agreed(items, limit, agreed):
     # What was agreed, if anything.
     agreed = agreed or {}
     # The items whose figure is above what was agreed (or never agreed).
-    return [item for item in items if agreed.get((item['track'], item['clip']), 0) < item['ms']]
+    return [item for item in items
+            if (item['track'], item['clip']) not in agreed or agreed[(item['track'], item['clip'])] + DRIFT_AGREE_TOLERANCE_MS < item['ms']]
 
 
 # drift_refusal_text: the refusal for drift the person has not agreed to (D-497). Input: the items not agreed. Output: text.
@@ -30678,6 +30691,20 @@ class JoinNotSaved(ValueError):
         self.reason = reason
 
 
+# JoinNeedsAgreement: a join that stopped only because sound drift above the person's limit was not agreed to (D-497), carrying the REAL figures
+# so the app can show the same box as the check does and run the join again with the person's answer. Inputs: the message, the short
+# reason and the drift items (as drift_items gives them). Never raised for a drift past a cap: those are always plain refusals.
+class JoinNeedsAgreement(JoinNotSaved):
+    """A join that needs the person to agree to the drift items before it can be made."""
+
+    # Build the error with the items to agree to.
+    def __init__(self, message, reason, items):
+        # The message and reason as for any refusal.
+        super().__init__(message, reason)
+        # The drifts above the limit, with the figures the finished layout really has.
+        self.items = items
+
+
 # Notice I: why a join cannot go into MP4 or MOV.
 def sound_out_of_step(reason):
     # Build (not raise) the error: join into MP4 or MOV is refused, because the sound would play out of step, and MKV is offered instead.
@@ -30791,11 +30818,13 @@ def check_join_sound(joined, facts, sources, limit=0, agreed=None):
                     # The complete refusal.
                     raise mp4_edits.DriftError(mp4_edits.drift_refusal(sections, number, k + 1, found['errors'][k], limit))
             # Ask each time (D-497): drift above the limit that was not agreed to stops the join before the export is made.
-            unagreed = drift_not_agreed(drift_items(every, sections, drift_allowed(limit)), limit, agreed)
+            items = drift_items(every, sections, drift_allowed(limit))
+            # What was not agreed.
+            unagreed = drift_not_agreed(items, limit, agreed)
             # Something was not agreed.
             if unagreed:
-                # Refuse, saying which.
-                raise mp4_edits.DriftError(drift_refusal_text(unagreed))
+                # Refuse, saying which, and carry every figure so the app can ask and try again.
+                raise JoinNeedsAgreement(drift_refusal_text(unagreed), 'the sound drift was not agreed', items)
     # Over the limit: the message is complete.
     except mp4_edits.DriftError as error:
         # Refuse the join with a notice that says why in a few words.
@@ -30981,7 +31010,7 @@ def judge_written_drift(output, plan, sections, limit, agreed):
         # Not agreed.
         if unagreed:
             # Refuse.
-            raise JoinNotSaved(drift_refusal_text(unagreed), 'the sound drift was not agreed')
+            raise JoinNeedsAgreement(drift_refusal_text(unagreed), 'the sound drift was not agreed', items)
         # The figure the finished file may not pass for each track and join, in seconds.
         for item in items:
             # The agreed figure for Ask each time; for Keep it is the prediction.
@@ -35030,6 +35059,19 @@ def predict_join_drift(sources, movies, trims, plans, container, limit):
     if limit <= 0 or container not in QUICKTIME_EXTENSIONS or len(sources) < 2 or trims is None:
         # No forecast.
         return None
+    # A forecast that cannot be trusted is not given: a clip cut short is staged on its own rules (the pictures kept at its end differ from the
+    # sum made here), and a sound track made from a clip with a start cut is encoded from what the cut keeps, which is not read here. A wrong
+    # figure, or one in the wrong direction, is worse than none: the run itself works the real figure and, if it is over the limit and not
+    # agreed, says so with the real figures (JoinNeedsAgreement).
+    for trim, conversions in zip(trims, plans or [None] * len(sources)):
+        # The clip's own start and end as the job gave them.
+        begin, end = trim
+        # Cut short, or cut at the start with a sound track made.
+        if end is not None or (begin and conversions):
+            # No figure; the notice says so.
+            return {'worst': Fraction(0), 'over': False, 'unforecast': True,
+                    'line': 'The sound drift of this join cannot be forecast, because a clip is cut. If it turns out to be more than your limit, '
+                            'you are told before anything is saved.'}
     try:
         # One forecast section per clip.
         sections = [predict_clip_section(source, movie, trim, conversions or [])

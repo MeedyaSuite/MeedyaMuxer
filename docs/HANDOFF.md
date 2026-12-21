@@ -1,5 +1,8 @@
 # Handoff (current state only; overwritten, not appended)
 
+## Branch `b93-audio-match`, third drift review fixes (plan section 20.3)
+- Built, not yet reviewed: 1 ms agreement tolerance (`DRIFT_AGREE_TOLERANCE_MS`); no forecast for end-cut clips or a start cut beside a made track (`unforecast`); the run asks with the real figures (`JoinNeedsAgreement`, `MEEDYA_DRIFT_AGREEMENT=`, app reruns once with `agreedDrift`); per-track answers always sent for two or more tracks; figures shown only for the recommended combination; typed limit keeps text as typed, saves valid numbers, refuses non-whole with a note. Tests `tests/test_join_drift_agreement.py`, `tests/join_sound_drift_check.swift`, `tests/join_audio_choice_check.swift`. Not checked: no window launched (box and rerun type-checked only); no player; forecast 1-sample gap for made tracks not traced; converting to lossless PCM fails with "does not have the approved speaker layout" in the rig's one-box PCM answer (seen, not investigated).
+
 ## Branch `b93-audio-match`, drift review fixes (plan section 20.2)
 - Built, not yet re-reviewed: the check forecast reads the packets the staging keeps (`predict_sound_ends`, `section_sound`), made tracks use `JOIN_PREDICT_LEAD` and the decoded length; per-track answers carry the combined drift (`join_attach_combined_drift`); PCM that loses samples is verified by bytes (`mp4_edits._same_pcm`); wording, comment and typed-limit fixes. Tests `tests/test_join_drift_forecast.py`, `tests/join_sound_drift_check.swift`. Not checked: no window launched; a trimmed clip's made-track length is a stored-length estimate; per-track answers assume the other tracks' recommended answers.
 

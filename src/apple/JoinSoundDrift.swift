@@ -48,23 +48,48 @@ enum JoinSoundDrift {
         return min(Int(found) ?? hardCap, hardCap)
     }
 
-    /// The text a person is typing, kept as typed while they type (nothing is replaced on a keystroke, so an emptied field stays empty
-    /// and typing 5 gives 5, not 205). Input: the text. Output: the same text with anything but digits removed, at most 4 characters.
-    static func typing(_ text: String) -> String {
-        // Digits only, so what is shown is always something `parse` can read.
-        String(text.utf8.filter { $0 >= 48 && $0 <= 57 }.prefix(4).map { Character(UnicodeScalar($0)) })
+    /// The text a person is typing, kept exactly as typed while they type (nothing is replaced on a keystroke, so an emptied field stays empty,
+    /// typing 5 gives 5, and "12.5" or "-5" are never quietly turned into other numbers). Input: the text. Output: the same text, at most 8 characters.
+    static func typing(_ text: String) -> String { String(text.prefix(8)) }
+
+    /// What a typed text is worth as a limit.
+    enum Entry: Equatable {
+        /// Nothing typed (or only spaces).
+        case empty
+        /// A whole number, already lowered to `hardCap` when above it.
+        case value(Int)
+        /// Anything else: a fraction, a minus sign, letters. Not a whole number of milliseconds.
+        case notWhole
     }
 
-    /// What is saved and shown when the person finishes typing (presses Return or leaves the field). Input: the text as typed.
-    /// Output: the limit (`parse`, so empty reads as the default and a number above the cap is lowered) and the text to show for it.
-    static func commit(_ text: String) -> (limit: Int, shown: String) {
-        // The usable number.
-        let value = parse(text)
-        // The field then shows that number.
-        return (value, String(value))
+    /// Reads what was typed. Input: the text. Output: `Entry`.
+    static func entry(_ text: String) -> Entry {
+        // Nothing but spaces.
+        if text.trimmingCharacters(in: .whitespaces).isEmpty { return .empty }
+        // Digits only: a whole number (too large for Int counts as above the cap).
+        if let found = digits(text) { return .value(min(Int(found) ?? hardCap, hardCap)) }
+        // Not a whole number of milliseconds.
+        return .notWhole
     }
 
-    /// True when what was typed is above the cap and so was lowered to it. Input: the text.
+    /// The words under the field while what is typed is not a whole number.
+    static let wholeOnlyNote = "Whole milliseconds only, 0 to \(hardCap)"
+
+    /// What is saved and shown when the person finishes typing (presses Return, leaves the field, or closes Settings). Input: the text as typed and
+    /// the limit saved so far. Output: the limit (a whole number as typed, lowered to the cap; empty reads as the default; anything that is not a
+    /// whole number keeps the saved limit), the text to show for it, and whether the text was refused as not a whole number.
+    static func commit(_ text: String, previous: Int = defaultLimit) -> (limit: Int, shown: String, notWhole: Bool) {
+        switch entry(text) {
+        // A whole number.
+        case .value(let value): return (value, String(value), false)
+        // Nothing typed: the default.
+        case .empty: return (defaultLimit, String(defaultLimit), false)
+        // Not a whole number: nothing changes.
+        case .notWhole: return (previous, String(previous), true)
+        }
+    }
+
+    /// True when what was typed is a whole number above the cap and so is lowered to it. Input: the text.
     static func wasClamped(_ text: String) -> Bool {
         // A whole number whose value is above the cap (too large for Int counts as above).
         digits(text).map { (Int($0) ?? Int.max) > hardCap } ?? false
@@ -147,6 +172,19 @@ enum JoinSoundDrift {
         let limit: Int
         // The drifts.
         let items: [Item]
+    }
+
+    /// The worker's report that a join stopped only because sound drift above the limit was not agreed to, with the real figures (D-497).
+    /// The line is `MEEDYA_DRIFT_AGREEMENT=<run token>:<json>`; the token is what stops a file's own text posing as the worker's line.
+    /// Input: one output line and this run's token. Output: the drifts, or nil when the line is not the worker's or cannot be read.
+    static func parseAgreement(_ line: String, token: String) -> [Item]? {
+        // The text the line must start with.
+        let prefix = "MEEDYA_DRIFT_AGREEMENT=" + token + ":"
+        // Not the worker's: nil.
+        guard !token.isEmpty, line.hasPrefix(prefix),
+              let found = try? JSONDecoder().decode([Item].self, from: Data(line.dropFirst(prefix.count).utf8)), !found.isEmpty else { return nil }
+        // The figures.
+        return found
     }
 
     /// The drifts the person must agree to before the join is made. Input: the choice and the drifts offered. Output: all of them for "ask", none otherwise.

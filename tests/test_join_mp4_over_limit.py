@@ -73,7 +73,9 @@ class RuleTests(unittest.TestCase):
         items = worker.drift_items({0: [Fraction(27, 1000)]}, made(), 20)
         ask, keep = worker.JoinDriftPolicy(100, 20, 'ask'), worker.JoinDriftPolicy(100, 20, 'keep')
         self.assertEqual(worker.drift_not_agreed(items, ask, {}), items)
-        self.assertEqual(worker.drift_not_agreed(items, ask, {(1, 2): 26}), items)
+        self.assertEqual(worker.drift_not_agreed(items, ask, {(1, 2): 25}), items)
+        # One millisecond of tolerance: a made track can come out a sample or two longer than forecast (S1 of the third review).
+        self.assertEqual(worker.drift_not_agreed(items, ask, {(1, 2): 26}), [])
         self.assertEqual(worker.drift_not_agreed(items, ask, {(1, 2): 27}), [])
         self.assertEqual(worker.drift_not_agreed(items, ask, {(1, 2): 30}), [])
         self.assertEqual(worker.drift_not_agreed(items, keep, {}), [])
