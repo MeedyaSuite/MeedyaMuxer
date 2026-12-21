@@ -8,5 +8,6 @@
 **Rules out:** cutting or re-encoding sound to remove drift; publishing the plain export of a join that is out of step; judging a join by a half-picture drift rule, for AC-3 or anything else; an empty edit inside a sound track; publishing an MP4 or MOV join that fails a check of its written file.
 **Where:** `src/mp4_edits.py` (`section_starts`, `decode_delay_tables`, `sound_layout`, checks in `verify_join_edits`); `lay_out_join`, `check_join_sound`, `can_line_up` and `line_up_single_section` in `src/remux_helper.py`; notice K in `src/exact_starts.py`; design `docs/plans/exact-starts.md` 4.12. Not built: the bundled Apple check (4.12 check 5, package P11b) and the keyframe retry for a failed lead-in (package P08), both #138. Open: #135, #136, #137, #139, #140. The owner may overturn the hold (the alternative is in exact-starts section 3, point 6).
 **Supersedes:** D-055.
+**Superseded in part by:** [D-496](496-mp4-and-mov-joins-whose-sound-cannot-line-up-exactly-are-allowed-within-a-drift-limit-set-in-settings.md)
 
 **Issue:** [#45](https://github.com/MeedyaSuite/MacRemuxHelper/issues/45)
