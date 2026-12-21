@@ -202,12 +202,54 @@ class CheckTests(unittest.TestCase):
         result = check(AC3_5_1, atmos, 'mix')
         self.assertIsNone(option_for(result, 0))
 
+    def test_flac_is_listed_before_pcm_even_when_no_clip_format_can_be_matched_and_pcm_is_the_recommended_one(self):
+        real = worker.compare_join_clip
+
+        def refuse_every_match(source, movie, reference, *args):
+            """compare_join_clip, except that any clip that would need converting is refused (so no match is offered)."""
+            conversions, blocking = real(source, movie, reference, *args)
+            return ([], ['blocked for this test']) if conversions else (conversions, blocking)
+
+        with patch.object(worker, 'join_track_settings', return_value=PLAIN), patch.object(worker, 'compare_join_clip', refuse_every_match):
+            result = worker.check_join_clips([Path('a.mkv'), Path('b.mkv')], [clip(AC3_5_1), clip(DTS_5_1)],
+                                             [Fraction(5000), Fraction(35)], 'keep', '.mkv')
+        self.assertEqual([option['reference'] for option in result['options']], [worker.LOSSLESS_FLAC, worker.LOSSLESS_AUDIO])
+        self.assertEqual([option['recommended'] for option in result['options']], [False, True])
+
     def test_the_lossless_choices_are_offered_flac_before_pcm_for_plain_clips_too(self):
         with patch.object(worker, 'join_track_settings', return_value=PLAIN):
             result = worker.check_join_clips([Path('a.mkv'), Path('b.mkv')], [clip(AC3_5_1), clip(DTS_5_1)],
                                              [Fraction(5000), Fraction(35)], 'keep', '.mkv')
         self.assertEqual([option['reference'] for option in result['options'] if option['reference'] < 0],
                          [worker.LOSSLESS_FLAC, worker.LOSSLESS_AUDIO])
+
+
+EAC3_5_1 = audio('eac3', '5.1(side)', 6, bit_rate='640000')
+FLAC_5_1 = audio('flac', '5.1(side)', 6)
+DTS_STEREO = audio('dts', 'stereo', 2, profile='DTS', bit_rate='768000')
+# A DTS stereo track whose frames say nothing about Lt/Rt (only its DTS-HD field or its ddts box does).
+DTS_QUIET = {'acmod': 2, 'dialnorm': -31, 'lt_rt': False}
+
+
+class StatedMarkTests(unittest.TestCase):
+    """A mark stated by the sound or the MP4 box (not by the frame settings) is listed exactly once for every target (D-488)."""
+
+    def test_every_target_in_both_speaker_modes_lists_a_dts_lt_rt_mark_stated_by_the_sound_or_the_box_exactly_once(self):
+        for long in (AC3_5_1, EAC3_5_1, DTS_5_1, FLAC_5_1):
+            for source in ('sound', 'box'):
+                for speakers in ('keep', 'mix'):
+                    with self.subTest(long=long['codec_name'], source=source, speakers=speakers):
+                        result = check(long, DTS_STEREO, speakers, DTS_QUIET, [('dts_ltrt', source)])
+                        option = option_for(result, 0)
+                        self.assertIsNotNone(option, result['differences'])
+                        marks = [item['id'] for item in option['losses'] if 'lt/rt matrix mark' in item['id']]
+                        self.assertEqual(len(marks), 1, option['losses'])
+
+    def test_a_dolby_surround_mark_in_the_frame_settings_is_still_listed_once_for_a_dolby_target(self):
+        for speakers in ('keep', 'mix'):
+            with self.subTest(speakers=speakers):
+                option = option_for(check(AC3_5_1, AC3_STEREO, speakers), 0)
+                self.assertEqual([item['id'] for item in option['losses']].count(MARK_ID), 1, option['losses'])
 
 
 READY = bool(media.FFMPEG and shutil.which('mkvmerge') and media.has_encoder('libx264') and media.has_encoder('ac3'))
@@ -225,12 +267,13 @@ def stereo_matrix_clip(path, position, seconds):
     return path
 
 
-def five_one_clip(path, seconds):
-    """A tiny H.264 clip with plain 5.1(side) AC-3 noise."""
+def five_one_clip(path, seconds, back=False):
+    """A tiny H.264 clip with plain 5.1(side) AC-3 noise, or (back=True) 5.1 FLAC noise whose rear speakers are the BACK pair."""
     subprocess.run([media.FFMPEG, '-v', 'error', '-nostdin', '-y', '-f', 'lavfi', '-i', f'testsrc2=s=320x240:r=25:d={seconds}',
                     '-f', 'lavfi', '-i', f'anoisesrc=r=48000:a=0.3:seed=2:d={seconds},pan=5.1(side)|c0=c0|c1=0.5*c0|c2=0.3*c0'
-                    '|c3=0.2*c0|c4=0.7*c0|c5=0.4*c0', '-c:v', 'libx264', '-g', '25', '-pix_fmt', 'yuv420p', '-flags', '+cgop',
-                    *AC3_PLAIN, str(path)], check=True, capture_output=True)
+                    '|c3=0.2*c0|c4=0.7*c0|c5=0.4*c0' + (',aformat=channel_layouts=5.1' if back else ''),
+                    '-c:v', 'libx264', '-g', '25', '-pix_fmt', 'yuv420p', '-flags', '+cgop',
+                    *(['-c:a', 'flac'] if back else AC3_PLAIN), str(path)], check=True, capture_output=True)
     return path
 
 
@@ -283,17 +326,40 @@ class JoinEndToEndTests(unittest.TestCase):
         self.assertIn(LABEL_LOWER, printed)
         self.assertIn('not a Dolby Pro Logic decoder', printed)
         # Sound and pictures stay together to within 2 ms, as in the other join tests.
-        self.assertLessEqual(abs(picture_offset_ms(output, stereo, 0)), 1.0 + 5.4)
+        self.assertLessEqual(abs(picture_offset_ms(output, stereo, 0)), 2.0)
 
-    def test_a_surround_only_clip_comes_out_a_little_louder_behind_than_in_front_and_much_quieter_overall(self):
+    def test_a_surround_only_clip_comes_out_louder_behind_than_in_front_and_quieter_than_the_lt_rt_with_side_speakers(self):
         stereo, long = stereo_matrix_clip(self.folder / 's-a.mkv', 'surround', 2), five_one_clip(self.folder / 's-b.mkv', 4)
         output, _, _ = self.join('surround', stereo, long)
         left, right, centre, bass, surround_left, surround_right = channel_levels(output, 0.5, 1.8)
-        # Measured: the surrounds about 3 dB above the fronts (limits 1 to 5 dB), and the surround level about 15 dB below the
-        # Lt/Rt it came from (the Lt/Rt of a surround is about -33 dB).
+        # Re-measured 21 December 2026 (side layouts, FFmpeg 9.1): the surrounds 3.0 dB above the fronts and 15 dB below the
+        # Lt/Rt (about -25 dB) they came from. Loose limits so an FFmpeg change is noticed.
         self.assertTrue(1.0 <= surround_left - left <= 5.0 and 1.0 <= surround_right - right <= 5.0,
                         (left, right, surround_left, surround_right))
-        self.assertLess(surround_left, -40)
+        self.assertLess(surround_left, -35)
+
+    def test_a_surround_only_clip_comes_out_much_louder_behind_than_in_front_with_back_speakers(self):
+        stereo, long = stereo_matrix_clip(self.folder / 'b-a.mkv', 'surround', 2), five_one_clip(self.folder / 'b-b.mkv', 4, back=True)
+        output, _, _ = self.join('back', stereo, long)
+        left, right, centre, bass, surround_left, surround_right = channel_levels(output, 0.5, 1.8)
+        # Re-measured 21 December 2026 (back layouts such as AAC, ALAC and many FLAC and PCM 5.1): the back channels about 15 dB
+        # ABOVE the fronts and only about 3 dB below the Lt/Rt.
+        self.assertTrue(11.0 <= surround_left - left <= 19.0 and 11.0 <= surround_right - right <= 19.0,
+                        (left, right, surround_left, surround_right))
+
+    def test_the_guide_figures_match_the_measured_levels_for_noise_in_both_layout_families(self):
+        # Measured with FFmpeg's own matrix encoder and the app's own upmix filter chain (no join): the fronts at about -43 dB in
+        # both, the surrounds -40 dB (side) or -28 dB (back).
+        for layout, low, high in (('5.1(side)', 1.0, 5.0), ('5.1', 11.0, 19.0), ('5.0', 11.0, 19.0), ('quad(side)', 1.0, 5.0)):
+            with self.subTest(layout=layout):
+                text = subprocess.run([media.FFMPEG, '-hide_banner', '-nostats', '-f', 'lavfi', '-i',
+                                       'anoisesrc=c=pink:r=48000:a=0.3:seed=5:d=3,pan=5.1(side)|SL=c0|SR=c0,'
+                                       'aresample=ochl=stereo:matrix_encoding=dolby,apad=pad_len=4096,'
+                                       f'surround=chl_in=stereo:chl_out={layout}:win_size=4096,atrim=start_sample=4096,'
+                                       'astats=measure_perchannel=RMS_level:measure_overall=none', '-f', 'null', '-'],
+                                      capture_output=True).stderr.decode()
+                levels = [float(v) for v in re.findall(r'RMS level dB: (-?[\d.]+)', text)]
+                self.assertTrue(low <= levels[-1] - levels[0] <= high, (layout, levels))
 
     def test_keep_speakers_places_the_stereo_in_front_and_says_nothing_is_unfolded(self):
         stereo, long = stereo_matrix_clip(self.folder / 'k-a.mkv', 'surround', 2), five_one_clip(self.folder / 'k-b.mkv', 4)
@@ -304,11 +370,74 @@ class JoinEndToEndTests(unittest.TestCase):
         self.assertIn('the folded-in surround is not unfolded', printed)
         self.assertNotIn('not a Dolby Pro Logic decoder', printed)
 
+    def test_with_every_loss_agreed_except_the_mark_nothing_is_written(self):
+        stereo, long = stereo_matrix_clip(self.folder / 'x-a.mkv', 'centre', 2), five_one_clip(self.folder / 'x-b.mkv', 4)
+        sources = [stereo, long]
+        result = worker.check_join_clips(sources, [worker.join_probe(path) for path in sources], [Fraction(2), Fraction(4)], 'mix', '.mkv')
+        ids = [item['id'] for item in option_for(result, 1)['losses']]
+        others = [item for item in ids if 'surround mark' not in item]
+        self.assertTrue(others and len(others) < len(ids), ids)
+        output = self.folder / 'except-mark.mkv'
+        job = {'sources': [str(path) for path in sources], 'destination': str(output), 'trims': [{}, {}], 'convertAudioTo': 1,
+               'speakers': 'mix', 'acceptedLosses': others}
+        with patch.object(worker, 'start_run_log', return_value=(output.with_suffix('.log'), None)), \
+                patch.object(worker, 'close_run_log'), patch.object(worker, 'report_failure', lambda stage, error: None), \
+                patch('sys.stdout', new_callable=io.StringIO) as printed, self.assertRaises(SystemExit):
+            worker.run_join_job(job)
+        self.assertFalse(output.exists(), printed.getvalue()[-1500:])
+
     def test_without_agreement_the_join_is_refused_and_nothing_is_saved(self):
         stereo, long = stereo_matrix_clip(self.folder / 'n-a.mkv', 'centre', 2), five_one_clip(self.folder / 'n-b.mkv', 4)
         output, printed, _ = self.join('refused', stereo, long, agree=False)
         self.assertFalse(output.exists(), printed[-1500:])
         self.assertIn('agree', printed.lower())
+
+
+HEADPHONE_FINDINGS = {'binaural tagged': [('binaural', 'tag')], 'dolby headphone': [('dolby_headphone', 'sound')],
+                      'dts headphone box': [('dts_headphone', 'box')], 'dts headphone sound': [('dts_headphone', 'sound')],
+                      'dts-uhd binaural': [('dtsuhd_binaural', 'sound')], 'headphone processed tag': [('headphone_processed', 'tag')],
+                      'binaural and dolby surround': [('binaural', 'tag'), ('dolby_surround', 'sound')]}
+
+
+class HeadphoneRefusalTests(unittest.TestCase):
+    """Binaural and headphone-processed stereo is never widened or converted to a surround format in a join (D-495)."""
+
+    def test_no_kind_is_widened_for_any_target_in_either_speaker_mode_and_a_plain_reason_is_given(self):
+        for long in (AC3_5_1, EAC3_5_1, DTS_5_1, FLAC_5_1, AAC_5_1):
+            for name, findings in HEADPHONE_FINDINGS.items():
+                for speakers in ('keep', 'mix'):
+                    with self.subTest(long=long['codec_name'], kind=name, speakers=speakers):
+                        result = check(long, AC3_STEREO, speakers, MARKED, findings)
+                        # Matching the surround clip (clip 1 = index 0) would widen the stereo track: not offered at all.
+                        self.assertIsNone(option_for(result, 0), result['options'])
+                        self.assertTrue(all(option['reference'] != 0 for option in result['options']))
+                        self.assertIn('headphone effect', ' '.join(result['differences']))
+
+    def test_the_gate_refuses_each_kind_for_every_target_and_still_allows_stereo_to_stereo(self):
+        for name, findings in HEADPHONE_FINDINGS.items():
+            for codec in ('ac3', 'eac3', 'dts', 'flac', 'pcm_s24le', 'aac', 'alac'):
+                with self.subTest(kind=name, target=codec), patch.object(worker, 'stereo_findings', return_value=findings):
+                    wide = worker.join_gate(Path('b.mkv'), AC3_STEREO, audio(codec, '5.1(side)', 6), movie=clip(AC3_STEREO))
+                    self.assertFalse(wide['allowed'])
+                    self.assertEqual(wide['losses'], [])
+                    self.assertIn('headphone effect', wide['reasons'][0])
+                    same = worker.join_gate(Path('b.mkv'), AC3_STEREO, audio(codec, 'stereo', 2), movie=clip(AC3_STEREO))
+                    self.assertNotIn('headphone effect', ' '.join(same['reasons']))
+
+    def test_a_title_alone_does_not_refuse(self):
+        with patch.object(worker, 'stereo_findings', return_value=[('binaural', 'name')]):
+            self.assertIsNone(worker.join_headphone_kind(clip(AC3_STEREO), AC3_STEREO))
+
+    def test_the_surround_clips_can_still_be_converted_down_to_the_stereo_track(self):
+        result = check(AC3_5_1, AC3_STEREO, 'mix', MARKED, [('binaural', 'tag')])
+        self.assertIsNotNone(option_for(result, 1), result['differences'])
+
+    def test_the_run_refuses_a_lossless_widening_even_if_the_check_was_skipped(self):
+        stereo = dict(AC3_STEREO, index=1)
+        target = dict(FLAC_5_1, sample_rate='48000')
+        with patch.object(worker, 'stereo_findings', return_value=[('binaural', 'tag')]):
+            answer = worker.join_gate(Path('b.mkv'), stereo, target, movie=clip(stereo))
+        self.assertFalse(answer['allowed'])
 
 
 if __name__ == '__main__':
