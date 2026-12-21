@@ -85,6 +85,17 @@ struct JoinSoundDriftCheck {
         check(JoinSoundDrift.earlyCap == 60, "early cap 60")
         check(JoinSoundDrift.note.contains("Early sound (before its picture) is also capped at 60 ms"), "the note names the early cap")
         check(JoinSoundDrift.overNote.contains("more than 60 ms early or more than 100 ms late"), "the choice note names both caps")
+        // Typing and saving (issue #671): nothing is saved while typing; "12.5" never leaves "12" saved, a whole number is saved by commit only.
+        check(!JoinSoundDrift.savesWhileTyping, "nothing is saved per keystroke")
+        check(JoinSoundDrift.commit("12.5", previous: 30).limit == 30, "12.5 saves nothing, so the saved limit is not 12")
+        // A queued join with a drift question is held for review; a watched one asks at once (D-498).
+        let held = JoinSoundDrift.Item(id: "x", text: "t", ms: 11)
+        check(JoinSoundDrift.holdsForReview(queued: true, offered: [held]), "a queued join is held for review")
+        check(!JoinSoundDrift.holdsForReview(queued: false, offered: [held]), "a watched join asks at once")
+        check(!JoinSoundDrift.holdsForReview(queued: true, offered: []), "nothing to ask, nothing held")
+        check(JoinSoundDrift.heldNote.contains("Nothing was saved") && JoinSoundDrift.heldNote.contains("join anyway"), "the held note")
+        let again = try? JSONDecoder().decode([JoinSoundDrift.Item].self, from: JSONEncoder().encode([held]))
+        check(again == [held], "held figures survive saving and reading back")
         print("DONE")
         exit(failures == 0 ? 0 : 1)
     }

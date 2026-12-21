@@ -35047,6 +35047,15 @@ def predict_clip_section(source, movie, trim, conversions):
     return {'name': source.name, 'pictures': count, 'lead_in': 0, 'length': length, 'last': picture, 'sound': sound}
 
 
+# UNFORECAST_ENDINGS: what the notice for a join whose drift cannot be forecast says happens if the real drift is over the limit, by the
+# over-the-limit choice (D-497). Ask each time: asked when the join runs (a queued join is held for review, D-498); Keep with a warning: made,
+# with the real drift written to the Run Log; Refuse: refused.
+UNFORECAST_ENDINGS = {
+    'ask': 'If it turns out to be more than your limit, you are asked when the join runs (a join in the queue is stopped for review instead).',
+    'keep': 'If it turns out to be more than your limit, the join is made and the real drift is written to the Run Log.',
+    'refuse': 'If it turns out to be more than your limit, the join is refused and nothing is saved.'}
+
+
 # predict_join_drift: forecast, before anything is made, how far each sound track of an MP4 or MOV join would be from its pictures when
 # every sound track plays as one unbroken run (D-496). The layout step works the same sum from the facts of the staged files and has the
 # last word; this uses the first and last seconds of each source track, so it is exact when those facts equal the staged ones. Inputs: the
@@ -35070,8 +35079,7 @@ def predict_join_drift(sources, movies, trims, plans, container, limit):
         if end is not None or (begin and conversions):
             # No figure; the notice says so.
             return {'worst': Fraction(0), 'over': False, 'unforecast': True,
-                    'line': 'The sound drift of this join cannot be forecast, because a clip is cut. If it turns out to be more than your limit, '
-                            'you are told before anything is saved.'}
+                    'line': 'The sound drift of this join cannot be forecast, because a clip is cut. ' + UNFORECAST_ENDINGS.get(drift_mode(limit), UNFORECAST_ENDINGS['refuse'])}
     try:
         # One forecast section per clip.
         sections = [predict_clip_section(source, movie, trim, conversions or [])

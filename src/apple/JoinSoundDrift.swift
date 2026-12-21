@@ -52,6 +52,10 @@ enum JoinSoundDrift {
     /// typing 5 gives 5, and "12.5" or "-5" are never quietly turned into other numbers). Input: the text. Output: the same text, at most 8 characters.
     static func typing(_ text: String) -> String { String(text.prefix(8)) }
 
+    /// Whether a number is saved while it is still being typed. It is not: a whole number is saved only on Return, on leaving the field and when
+    /// Settings closes, so "12" is never saved on the way to a "12.5" that is then refused.
+    static let savesWhileTyping = false
+
     /// What a typed text is worth as a limit.
     enum Entry: Equatable {
         /// Nothing typed (or only spaces).
@@ -155,7 +159,7 @@ enum JoinSoundDrift {
         + "above the limit, so Ask each time asks about every drift. Sound more than 60 ms early or more than 100 ms late is always refused, whatever you choose."
 
     /// One drift above the limit, as the worker offers it (D-497). `id` is what is sent back as agreed.
-    struct Item: Decodable, Equatable {
+    struct Item: Codable, Equatable {
         // The id the worker recognises, for example "sound drift: track 3 (German, Dolby Digital): 11 ms in clip 2".
         let id: String
         // The sentence shown, for example "The German, Dolby Digital sound of clip 2 may be up to 11 ms early after the join (your limit is 5 ms)".
@@ -202,6 +206,14 @@ enum JoinSoundDrift {
         items.map { "• \($0.text)" }.joined(separator: "\n")
             + "\n\nJoin anyway makes the file and agrees to exactly these figures. Choose MKV keeps the sound exact; nothing is saved here."
     }
+
+    /// Whether a join that stopped for drift above the limit is held for review instead of asking now (D-498). Input: whether the join runs as
+    /// part of the queue (not one the person started and watches), and the drifts the worker named. Output: true for a queued join with drifts, so it
+    /// never stops the queue at the question; false for a watched join, which shows the box at once.
+    static func holdsForReview(queued: Bool, offered: [Item]) -> Bool { queued && !offered.isEmpty }
+
+    /// The words on the finished row and in the Run Log for a queued join held for review (D-498).
+    static let heldNote = "Stopped for review: the sound would be off by more than your limit. Nothing was saved. Open Stopped for review in the Queue tab to join anyway, choose MKV or cancel."
 
     /// The ids sent back to the worker as agreed. Input: the drifts agreed to. Output: their ids.
     static func agreedIds(_ items: [Item]) -> [String] { items.map(\.id) }

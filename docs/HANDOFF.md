@@ -1,5 +1,8 @@
 # Handoff (current state only; overwritten, not appended)
 
+## Branch `b93-audio-match`, queued join held for review at the drift question (D-498, plan section 20.4)
+- Built, not yet reviewed, GUI NOT launched: a join in the queue that stops at the run-time sound drift question is marked Stopped for review with its real figures (`StoppedReview.drift`, saved queue `SavedReview.drift`), nothing saved, queue carries on; Review… shows the box, Join anyway re-queues it first with `agreedDrift`. A watched join asks at once. Also: typed limit saved only on Return, leaving the field or closing Settings; the unforecast notice is worded per choice. Tests `tests/test_join_queued_drift_review.py`, `tests/join_sound_drift_check.swift`. Not checked: no window, no real saved-queue restart.
+
 ## Branch `b93-audio-match`, third drift review fixes (plan section 20.3)
 - Built, not yet reviewed: 1 ms agreement tolerance (`DRIFT_AGREE_TOLERANCE_MS`); no forecast for end-cut clips or a start cut beside a made track (`unforecast`); the run asks with the real figures (`JoinNeedsAgreement`, `MEEDYA_DRIFT_AGREEMENT=`, app reruns once with `agreedDrift`); per-track answers always sent for two or more tracks; figures shown only for the recommended combination; typed limit keeps text as typed, saves valid numbers, refuses non-whole with a note. Tests `tests/test_join_drift_agreement.py`, `tests/join_sound_drift_check.swift`, `tests/join_audio_choice_check.swift`. Not checked: no window launched (box and rerun type-checked only); no player; forecast 1-sample gap for made tracks not traced; converting to lossless PCM fails with "does not have the approved speaker layout" in the rig's one-box PCM answer (seen, not investigated).
 

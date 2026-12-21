@@ -684,13 +684,13 @@ private struct JoiningSettings: View {
             // How far the sound of an MP4 or MOV join may drift from its pictures (D-496): a whole number the person types, 0 to 100.
             HStack {
                 // The number field: what is typed stays as typed; it is made usable (empty reads as 20, above 100 as 100) when Return is
-                // pressed or the field is left, so typing 5 into an emptied field gives 5.
+                // pressed, the field is left or Settings closes, so typing 5 into an emptied field gives 5.
                 TextField("Largest sound drift allowed in an MP4 or MOV join (ms)", text: Binding(
                     get: { driftDraft ?? String(JoinSoundDrift.limit(stored: soundDriftLimit)) },
                     set: {
-                        // Kept as typed; a whole number is saved at once, so closing Settings never loses it.
+                        // Kept exactly as typed and never saved per keystroke (so "12" is not saved on the way to "12.5"); it is saved on Return,
+                        // on leaving the field and when Settings closes (JoinSoundDrift.savesWhileTyping is false).
                         driftDraft = JoinSoundDrift.typing($0)
-                        if case .value(let typed) = JoinSoundDrift.entry(driftDraft ?? "") { soundDriftLimit = typed }
                     }))
                     .frame(maxWidth: 380)
                     // Return saves it.
@@ -3156,6 +3156,8 @@ private struct StoppedReview: Identifiable {
     let job: QueuedRemux
     // The details that were not on the agreed list.
     let items: [LossItem]
+    // The sound drifts above the limit that stopped a queued join for the person's answer (D-498); empty for every other review.
+    var drift: [JoinSoundDrift.Item] = []
 }
 
 /// Tracks completed jobs and the current fraction across a queue run.
@@ -4052,6 +4054,19 @@ final class Workflow: ObservableObject {
         (try? JSONEncoder().encode(items)).flatMap { String(data: $0, encoding: .utf8) } ?? ""
     }
 
+    /// The sound drifts of a queued join held for review, as text for the saved queue; nil when there are none or they cannot be written (D-498).
+    private static func encodedDrift(_ drift: [JoinSoundDrift.Item]) -> String? {
+        // Nothing to keep.
+        guard !drift.isEmpty else { return nil }
+        return (try? JSONEncoder().encode(drift)).flatMap { String(data: $0, encoding: .utf8) }
+    }
+
+    /// The sound drifts read back from the saved queue; none when the text is missing or cannot be read (D-498).
+    private static func decodedDrift(_ text: String?) -> [JoinSoundDrift.Item] {
+        guard let text, let found = try? JSONDecoder().decode([JoinSoundDrift.Item].self, from: Data(text.utf8)) else { return [] }
+        return found
+    }
+
     /// The details read back from the saved queue, or nil when the text cannot be read.
     private static func decodedItems(_ text: String) -> [LossItem]? {
         try? JSONDecoder().decode([LossItem].self, from: Data(text.utf8))
@@ -4097,7 +4112,7 @@ final class Workflow: ObservableObject {
                     finishedJobs.append(FinishedJob(name: job.name, state: .failed, note: why))
                 } else if let items = Self.decodedItems(kept.items) {
                     // A job stopped for review holds no output name while it sits in the list (Run Again checks the name then).
-                    stoppedReviews.append(StoppedReview(job: job, items: items))
+                    stoppedReviews.append(StoppedReview(job: job, items: items, drift: Self.decodedDrift(kept.drift)))
                     finishedJobs.append(FinishedJob(name: job.name, state: .stopped, note: "Stopped for details to review. Nothing was saved."))
                 } else {
                     // The list of details cannot be read: the job is not lost, it can go back in the queue.
@@ -4150,7 +4165,7 @@ final class Workflow: ObservableObject {
         func record(_ job: QueuedRemux) -> SavedJob { job.saved(added: addedFacts[job.id], facts: facts) }
         do {
             // Jobs stopped for review, and failed jobs that offer Put Back, are kept too (D-400).
-            let review = stoppedReviews.map { SavedReview(job: record($0.job), items: Self.encodedItems($0.items)) }
+            let review = stoppedReviews.map { SavedReview(job: record($0.job), items: Self.encodedItems($0.items), drift: Self.encodedDrift($0.drift)) }
             let putBack = finishedJobs.compactMap { row in
                 failedJobShelf.job(forRow: row.id).map { SavedPutBack(job: record($0), note: row.note) }
             }
@@ -5456,6 +5471,8 @@ final class Workflow: ObservableObject {
     func review(_ stopped: UUID) {
         // Find the record.
         guard let review = stoppedReviews.first(where: { $0.id == stopped }) else { return }
+        // A queued join held for its sound drift is answered with the same box a watched join shows (D-498).
+        if !review.drift.isEmpty { reviewDrift(review); return }
         // Output format from the destination file's extension.
         let format = URL(fileURLWithPath: review.job.destinationKey).pathExtension.uppercased()
         // Items that can be agreed; some losses cannot be (the dialog then offers no Run Again).
@@ -5501,6 +5518,46 @@ final class Workflow: ObservableObject {
         stoppedReviews.removeAll { $0.id == stopped }
         // Tell the person.
         status = "\(job.name) is back at the front of the queue without those details."
+    }
+
+    /// Answers the sound drift question of a queued join that was held for review (D-498). Input: the held review. Shows the same box as a join the
+    /// person watches. Join anyway puts the job at the front of the queue with exactly those figures agreed; Choose MKV and Cancel save nothing and
+    /// leave the job in the list (the person can remove it with the cross).
+    private func reviewDrift(_ review: StoppedReview) {
+        // Not while a job is running, and only with the box answered.
+        guard !running else { status = "Wait for the running jobs to finish, then review this join."; return }
+        switch approveSoundDrift(review.drift) {
+        case .joinAnyway:
+            // Exactly these figures are agreed; the worker still refuses a drift above them and the caps.
+            guard let arguments = argumentsAgreeing(review.job.arguments, to: review.drift) else {
+                status = "The join could not be set up with your agreement. Nothing was saved."
+                return
+            }
+            var job = review.job
+            job.arguments = arguments
+            // It goes first, so it must not take away a file a waiting job needs, and its name must still be free.
+            if let file = QueueJobRules.orderProblem(([job] + pendingJobs).map(\.files)) {
+                status = QueueJobRules.clashMessage(file)
+                return
+            }
+            if reservedDestinations.contains(job.destinationKey) {
+                status = "A job in the queue now uses the name \(job.outputName). Remove that job first."
+                return
+            }
+            if let words = claimRefusal(claimWants(job)) {
+                status = words
+                return
+            }
+            // The output name is reserved again and the job goes first.
+            reservedDestinations.insert(job.destinationKey)
+            pendingJobs.insert(job, at: 0)
+            stoppedReviews.removeAll { $0.id == review.id }
+            status = "\(job.name) is back at the front of the queue, agreeing to the sound drift."
+        case .chooseMKV:
+            status = "Nothing was saved. Add the join again with MKV as the format to keep the sound exact."
+        case .cancel:
+            status = "Nothing was saved."
+        }
     }
 
     /// Remove a stopped job from the list without running it again.
@@ -9300,6 +9357,8 @@ final class Workflow: ObservableObject {
                 }
                 // Run the worker; `stoppable` lets the Stop button end it. The statistics closure gets the worker's phase reports.
                 var success = false
+                // The drifts of a queued join held for the person's answer instead of asking while the queue waits (D-498).
+                var heldDrift: [JoinSoundDrift.Item] = []
                 if stopRequested {
                     // Stop was pressed before the worker started: nothing is started.
                     lastRunStopped = true
@@ -9334,6 +9393,8 @@ final class Workflow: ObservableObject {
                 }
                 // Stopped only because drift above the limit was not agreed to: show the real figures once, and run again if the person agrees.
                 guard !success, !askedAboutDrift, !stopRequested, job.jobKind == .join, !driftItems.isEmpty else { break }
+                // A queued join never stops the queue at the question: it is held for review with its real figures and the queue goes on (D-498).
+                if JoinSoundDrift.holdsForReview(queued: includesWaiting, offered: driftItems) { heldDrift = driftItems; break }
                 askedAboutDrift = true
                 // The same box the check shows (Return chooses MKV, never Join anyway).
                 switch approveSoundDrift(driftItems) {
@@ -9394,6 +9455,13 @@ final class Workflow: ObservableObject {
                     // Show it in the finished list as stopped.
                     finishedJobs.append(FinishedJob(name: job.name, state: .stopped,
                                                     note: "Stopped for details to review. Nothing was saved."))
+                // A queued join held for its sound drift answer (D-498): nothing was saved, the figures are kept, the queue goes on.
+                } else if !heldDrift.isEmpty {
+                    reviews += 1
+                    outcome = .stoppedForReview
+                    stoppedReviews.append(StoppedReview(job: job, items: [], drift: heldDrift))
+                    finishedJobs.append(FinishedJob(name: job.name, state: .stopped, note: JoinSoundDrift.heldNote))
+                    appendToTranscript(JoinSoundDrift.heldNote + "\n")
                 // Anything else counts as a failure.
                 } else {
                     // Count the failure.

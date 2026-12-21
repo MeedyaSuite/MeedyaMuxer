@@ -92,6 +92,8 @@ struct SavedReview: Codable, Equatable {
     var job: SavedJob
     /// The details that were not on the agreed list, as the app's own JSON text (empty when they could not be written).
     var items: String
+    /// The sound drifts above the limit that held a queued join for the person's answer, as JSON text (D-498). Absent in a file from an older build.
+    var drift: String? = nil
 }
 
 /// A failed job that offers Put Back in Queue, kept with the sentence its row showed (D-400).
