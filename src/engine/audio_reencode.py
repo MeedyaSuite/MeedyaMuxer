@@ -581,3 +581,244 @@ def check(ffmpeg, ffprobe, source, original, output, written, target):
         if wrong:
             problems.append(f'the {WORDS.get(name, name)} was not kept')
     return problems, sum(sizes)
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# What each join target can carry, and the gate that uses it (#661, D-485 to D-488; plan docs/plans/join-audio-match.md,
+# stage 1). Nothing here converts anything: it only answers "may this track be turned into that format, and what is lost?".
+# Kept in this one file so it can move to MeedyaSuite-core unchanged (D-307).
+# ---------------------------------------------------------------------------------------------------------------------
+
+# The features of a track that a conversion must keep (D-486), each in plain words. Order is the order reasons are given in.
+UNIQUE_FEATURES = ('dialnorm', 'surround_mark', 'headphone_mark', 'surround_ex', 'downmix', 'details')
+# In the 'carries' tables below: True = the target keeps it; False = it cannot; 'default' = only the ordinary value
+# (dialogue level -31 dB) is possible, because the encoder cannot write another.
+# Speaker arrangements (FFmpeg names, as ffprobe reports them) each lossy encoder takes, measured on FFmpeg 9.1.
+_DOLBY_LAYOUTS = frozenset(('mono', 'stereo', '3.0(back)', '3.0', 'quad(side)', 'quad', '4.0', '5.0(side)', '5.0', '2.1',
+                            '3.1', '4.1', '5.1(side)', '5.1'))
+# FFmpeg's DTS core encoder ('dca') takes only these (measured), at most 48 kHz.
+_DTS_LAYOUTS = frozenset(('mono', 'stereo', 'quad(side)', '5.0(side)', '5.1(side)'))
+# FFmpeg's native AAC encoder ('aac') writes these arrangements under exactly the name given (measured on FFmpeg 9.1, 21 December
+# 2026: any other name is silently relabelled or mixed into one of these, for example 5.1(side) is written as 5.1). Sample rates
+# 7350 Hz to 96000 Hz.
+_AAC_LAYOUTS = frozenset(('mono', 'stereo', '2.1', '3.0', '3.0(back)', '4.0', 'quad', '3.1', '4.1', '5.0', '5.1', '7.0', '7.1',
+                          '7.1(wide)'))
+_AAC_RATES = (7350, 8000, 11025, 12000, 16000, 22050, 24000, 32000, 44100, 48000, 64000, 88200, 96000)
+# FFmpeg's ALAC encoder ('alac') takes only these (its own list; anything else is mixed into one of them). Any sample rate.
+_ALAC_LAYOUTS = frozenset(('mono', 'stereo', '3.0', '4.0', '5.0', '5.1', '6.1(back)', '7.1(wide)'))
+# The one table: target code -> name, lossy or not, speaker arrangements (None = any up to `max_channels`), sample rates,
+# and what it carries. Dolby targets copy every Dolby setting (see `carried`) FROM THE FILE BEING MATCHED, so for them True
+# means "can be written"; whether the source's own value survives is decided by `dolby_copy_differences`. The DTS core encoder writes a fixed header
+# (no dialogue level other than the ordinary one, no marks, no downmix, no extras), so it carries nothing else; stage 3
+# may raise 'dialnorm' to True once the header write and read-back exist. Uncompressed targets keep the sound exactly and
+# no setting at all.
+JOIN_TARGET_CARRIES = {
+    'ac3': {'name': 'Dolby Digital', 'lossy': True, 'layouts': _DOLBY_LAYOUTS, 'max_channels': 6,
+            'rates': (32000, 44100, 48000),
+            'carries': {name: True for name in UNIQUE_FEATURES}},
+    'eac3': {'name': 'Dolby Digital Plus', 'lossy': True, 'layouts': _DOLBY_LAYOUTS, 'max_channels': 6,
+             'rates': (32000, 44100, 48000),
+             'carries': {name: True for name in UNIQUE_FEATURES}},
+    'dts': {'name': 'DTS', 'lossy': True, 'layouts': _DTS_LAYOUTS, 'max_channels': 6,
+            'rates': (8000, 11025, 12000, 16000, 22050, 24000, 32000, 44100, 48000),
+            'carries': {'dialnorm': 'default', 'surround_mark': False, 'headphone_mark': False, 'surround_ex': False,
+                        'downmix': False, 'details': False}},
+    # AAC and ALAC (Apple's lossless format) carry none of the Dolby or DTS labels: no dialogue level, marks, downmix levels or
+    # night-mode values (measured: neither encoder has an option for any of them), so a labelled source gives a refusal for AAC
+    # (lossy: the labels would be lost without the person being able to keep the sound exact) and a listed loss for ALAC (lossless,
+    # D-489), as for FLAC.
+    'aac': {'name': 'AAC', 'lossy': True, 'layouts': _AAC_LAYOUTS, 'max_channels': 8, 'rates': _AAC_RATES,
+            'carries': {'dialnorm': 'default', 'surround_mark': False, 'headphone_mark': False, 'surround_ex': False,
+                        'downmix': False, 'details': False}},
+    'alac': {'name': 'ALAC', 'lossy': False, 'layouts': _ALAC_LAYOUTS, 'max_channels': 8, 'rates': None,
+             'carries': {'dialnorm': 'default', 'surround_mark': False, 'headphone_mark': False, 'surround_ex': False,
+                         'downmix': False, 'details': False}},
+    'flac': {'name': 'FLAC', 'lossy': False, 'layouts': None, 'max_channels': 8, 'rates': None,
+             'carries': {'dialnorm': 'default', 'surround_mark': False, 'headphone_mark': False, 'surround_ex': False,
+                         'downmix': False, 'details': False}},
+    'pcm_s16le': {'name': 'PCM 16-bit', 'lossy': False, 'layouts': None, 'max_channels': 8, 'rates': None,
+                  'carries': {'dialnorm': 'default', 'surround_mark': False, 'headphone_mark': False,
+                              'surround_ex': False, 'downmix': False, 'details': False}},
+    'pcm_s24le': {'name': 'PCM 24-bit', 'lossy': False, 'layouts': None, 'max_channels': 8, 'rates': None,
+                  'carries': {'dialnorm': 'default', 'surround_mark': False, 'headphone_mark': False,
+                              'surround_ex': False, 'downmix': False, 'details': False}},
+}
+# Words in a probed profile or codec name that mean spatial or object sound (Atmos, DTS:X, DTS-UHD, IAMF, Auro-3D).
+_SPATIAL_WORDS = ('atmos', 'dts:x', 'dts-uhd', 'iamf', 'auro')
+# The ordinary downmix level (-3 dB), which is what a Dolby stream says when nobody chose anything else.
+_ORDINARY_MIX = '0.707106'
+# The two downmix levels FFmpeg's and HandBrake's Dolby encoders write into every 5.1 file by default (centre -4.5 dB,
+# surround -6 dB). They are the encoder's defaults, not something anyone chose, so conversions that lose them are an agreed
+# loss, not a refusal (D-491). Any other pair of levels is deliberate and still refuses (D-486).
+_DEFAULT_CENTRE_MIX, _DEFAULT_SURROUND_MIX = '0.594603', '0.500000'
+DEFAULT_DOWNMIX_TEXT = 'downmix levels (centre -4.5 dB, surround -6 dB)'
+_CENTRE_MIX_NAMES = ('center_mixlev', 'ltrt_cmixlev', 'loro_cmixlev')
+_SURROUND_MIX_NAMES = ('surround_mixlev', 'ltrt_surmixlev', 'loro_surmixlev')
+# Source codecs whose sound is already uncompressed or lossless, so converting them adds no second round of compression.
+_LOSSLESS_SOURCES = ('flac', 'alac', 'truehd', 'mlp', 'wavpack', 'tta', 'ape')
+
+
+def spatial_sound(track):
+    """The name of the spatial or object sound a probed track has (Atmos, DTS:X and so on), or '' when it has none."""
+    text = f"{track.get('profile', '')} {track.get('codec_name', '')}".lower()
+    return next((word for word in _SPATIAL_WORDS if word in text), '')
+
+
+def is_default_downmix(settings):
+    """True when the downmix levels a track states are exactly the encoder default pair (centre -4.5 dB, surround -6 dB, in
+    every place they are stated) and no downmix preference is stated (D-491). Anything else is a deliberate choice."""
+    centre = [str(settings[name]) for name in _CENTRE_MIX_NAMES if name in settings]
+    surround = [str(settings[name]) for name in _SURROUND_MIX_NAMES if name in settings]
+    return (bool(centre) and bool(surround) and not settings.get('dmix_mode')
+            and all(value == _DEFAULT_CENTRE_MIX for value in centre)
+            and all(value == _DEFAULT_SURROUND_MIX for value in surround))
+
+
+def unique_features(settings):
+    """The unique features a track's frame settings (from `read_frame`) state, as {feature: plain description}.
+    Only values a plain encoder would not write by itself count: dialogue level other than -31 dB, a surround, headphone or
+    EX mark, downmix levels other than -3 dB or a stated downmix preference, and the service type, mixing level, room type
+    and copyright mark. Night-mode values are not listed here: they are the agreed loss (D-486)."""
+    found = {}
+    level = settings.get('dialnorm', -31)
+    if level != -31:
+        found['dialnorm'] = f'dialogue level ({level} dB)'
+    if settings.get('dsur_mode') == 2 or settings.get('lt_rt'):
+        found['surround_mark'] = 'Dolby Surround (matrix-encoded stereo) mark'
+    if settings.get('dheadphone_mode') == 2:
+        found['headphone_mark'] = 'Dolby Headphone mark'
+    if settings.get('dsurex_mode') in (2, 3) or settings.get('es_matrix'):
+        found['surround_ex'] = 'Surround EX / DTS-ES back-centre mark'
+    levels = [settings[name] for name in ('center_mixlev', 'surround_mixlev', 'ltrt_cmixlev', 'ltrt_surmixlev',
+                                         'loro_cmixlev', 'loro_surmixlev') if name in settings]
+    if settings.get('dmix_mode') or any(value != _ORDINARY_MIX for value in levels):
+        found['downmix'] = DEFAULT_DOWNMIX_TEXT if is_default_downmix(settings) else 'downmix levels'
+    if any(settings.get(name) for name in ('audio_service_type', 'mixing_level', 'room_type', 'copyright')):
+        found['details'] = 'service type, mixing level, room type or copyright mark'
+    return found
+
+
+# The frame-setting names behind each unique feature, so the setting a source states can be compared with the one a Dolby
+# target will write (the file being matched supplies the target's settings, not the clip being converted).
+FEATURE_KEYS = {'dialnorm': ('dialnorm',), 'surround_mark': ('dsur_mode', 'lt_rt'), 'headphone_mark': ('dheadphone_mode',),
+                'surround_ex': ('dsurex_mode', 'es_matrix'),
+                'downmix': ('center_mixlev', 'surround_mixlev', 'ltrt_cmixlev', 'ltrt_surmixlev', 'loro_cmixlev',
+                            'loro_surmixlev', 'dmix_mode'),
+                'details': ('audio_service_type', 'mixing_level', 'room_type', 'copyright')}
+
+
+def dolby_copy_differences(source_settings, reference_settings, codec):
+    """The unique features (keys of UNIQUE_FEATURES) on which the converted track would NOT match the clip, because a join
+    copies the settings of the file being matched, not of the clip being converted (#661, D-486). Compared both ways: a
+    feature the clip states that the written settings lack or change, and a feature the written settings state that the
+    clip does not (its unstated value is the ordinary one: dialogue level -31 dB, -3 dB downmix levels, no marks), so
+    nothing changes silently. A clip with no readable settings (PCM, AAC, FLAC) has the ordinary values."""
+    # What the encoder will really be given: the reference's settings, cut down to what it can take.
+    kept = carried(reference_settings, codec) if reference_settings else {}
+    stated, written = unique_features(source_settings), unique_features(kept)
+    differing = []
+    for feature in UNIQUE_FEATURES:
+        if feature not in stated and feature not in written:
+            continue
+        # Stated by one side only, or stated by both with another value for a setting both name.
+        if feature not in stated or feature not in written or any(
+                name in source_settings and name in kept and str(source_settings[name]) != str(kept[name])
+                for name in FEATURE_KEYS[feature]):
+            differing.append(feature)
+    return differing
+
+
+def downmix_difference_is_default(source_settings, reference_settings, codec):
+    """For a Dolby target, whether every downmix level involved in a difference is the encoder default pair (D-491): the
+    clip's own levels (if it states any) and the levels the matched file will write. True means an agreed loss; False means
+    a deliberately chosen level is involved and the conversion is refused."""
+    kept = carried(reference_settings, codec) if reference_settings else {}
+    return all(feature not in side or side['downmix'] == DEFAULT_DOWNMIX_TEXT
+               for side in (unique_features(source_settings), unique_features(kept)) for feature in ('downmix',))
+
+
+# The words a join uses for a stereo track whose matrix mark cannot be kept because the track is widened to more speakers (D-488).
+# MATRIX_UPMIX_LABEL is the label in the "Upmix or downmix" mode (exact wording fixed by the owner). The two effect texts are for
+# the loss list: the first when the surround channels are estimated, the second when the stereo just plays from the front speakers.
+MATRIX_UPMIX_LABEL = 'Approximate surround upmix (not Dolby Pro Logic)'
+MATRIX_LOSS_MIX = ('This stereo track says it holds surround sound folded into two channels. A track with more speakers cannot '
+                   'say that. Its centre, surround and bass channels are estimated by an approximate surround upmix '
+                   '(not Dolby Pro Logic).')
+MATRIX_LOSS_KEEP = ('This stereo track says it holds surround sound folded into two channels. A track with more speakers cannot '
+                    'say that, and nothing unfolds it: it plays from the front left and right speakers.')
+
+
+def matrix_mark_loss(source_codec, speakers):
+    """The loss item for the matrix mark (Dolby Surround, or DTS Lt/Rt) of a stereo track that is widened to more speakers:
+    {'heading', 'effect', 'widened': True}. `source_codec` names the track's own format ('dts' gives the DTS heading); `speakers`
+    is the join's speaker mode ('mix' says the surround channels are estimated; anything else says nothing unfolds the sound)."""
+    return {'heading': 'DTS Lt/Rt matrix mark' if source_codec == 'dts' else 'Dolby Surround mark',
+            'effect': MATRIX_LOSS_MIX if speakers == 'mix' else MATRIX_LOSS_KEEP, 'widened': True}
+
+
+def join_target_gate(track, settings, target, shape=True, widened=False, speakers='keep'):
+    """May this probed audio `track` (with the frame `settings` read from it, {} when unknown) be turned into `target`
+    (a key of JOIN_TARGET_CARRIES) so joined clips match? Returns {'allowed': bool, 'reasons': [plain sentences, empty
+    when allowed], 'losses': [{heading, effect}] the person must agree to when allowed}. Spatial sound, a layout or rate
+    the encoder cannot hold, and any unique feature a lossy target cannot carry refuse it (D-485, D-486). Labels an
+    uncompressed target (PCM, FLAC) cannot carry, night-mode values and the second round of compression are listed
+    losses, never refusals (D-489). Sample rate is never changed here. With `shape=False` the speaker arrangement and
+    sample rate are not judged (a caller that has its own checks for them passes it). With `widened=True` (a stereo track that
+    is to get more speakers) the Dolby Surround or DTS Lt/Rt mark is never a refusal, for any target that cannot carry it: it is
+    a listed loss, worded for the speaker mode `speakers` (D-488)."""
+    entry = JOIN_TARGET_CARRIES.get(target)
+    if entry is None:
+        return {'allowed': False, 'reasons': [f'{target} is not a format a join can convert audio to.'], 'losses': []}
+    name, reasons = entry['name'], []
+    spatial = spatial_sound(track)
+    if spatial:
+        reasons.append(f'This track has spatial or object sound ({track.get("profile") or spatial}). Converting it to '
+                       f'{name} would lose that, so it is left as it is.')
+    layout, channels = track.get('channel_layout'), track.get('channels') or 0
+    layout = layout or {1: 'mono', 2: 'stereo'}.get(channels)
+    if not shape:
+        pass
+    elif entry['layouts'] is not None and layout not in entry['layouts']:
+        reasons.append(f'{name} cannot hold the speaker arrangement of this track ({layout or f"{channels} channels"}).')
+    elif channels > entry['max_channels']:
+        reasons.append(f'{name} cannot hold {channels} channels.')
+    rate = int(track.get('sample_rate') or 0)
+    if shape and entry['rates'] is not None and rate not in entry['rates']:
+        reasons.append(f'{name} cannot be made at {rate} Hz, and a join never changes the sample rate.')
+    label_losses = []
+    feature_headings = {'dialnorm': 'Dialogue level', 'surround_mark': 'Dolby Surround mark', 'headphone_mark': 'Headphone mark',
+                        'surround_ex': 'Surround EX / DTS-ES mark', 'downmix': 'Downmix levels',
+                        'details': 'Service type, mixing level, room type or copyright mark'}
+    for feature, description in unique_features(settings).items():
+        carries = entry['carries'][feature]
+        if carries is True:
+            continue
+        if widened and feature == 'surround_mark':
+            # A widened stereo track cannot keep the matrix mark in any target, lossy or not: an agreed loss, never a refusal (D-488).
+            label_losses.append(matrix_mark_loss(track.get('codec_name'), speakers))
+            continue
+        if carries == 'default' and feature == 'dialnorm' and settings.get('dialnorm', -31) == -31:
+            continue
+        if feature == 'downmix' and description == DEFAULT_DOWNMIX_TEXT:
+            # The encoder's own default pair: an agreed loss for every target that cannot hold it (D-491).
+            label_losses.append({'heading': 'Downmix levels (centre -4.5 dB, surround -6 dB)',
+                                 'effect': f'{name} cannot hold this track\'s {description}. They are the encoder\'s '
+                                           f'default values, so they are not kept.'})
+            continue
+        if not entry['lossy']:
+            # Uncompressed targets keep the sound exactly, so a label they cannot hold is a listed loss, never a refusal (D-489).
+            label_losses.append({'heading': feature_headings[feature],
+                                 'effect': f'{name} cannot hold this track\'s {description}, so it is not kept.'})
+            continue
+        reasons.append(f'{name} cannot keep this track\'s {description}, so this track is not converted to it.')
+    if reasons:
+        return {'allowed': False, 'reasons': reasons, 'losses': []}
+    losses = list(label_losses)
+    if entry['lossy'] and str(track.get('codec_name', '')) not in _LOSSLESS_SOURCES and not str(
+            track.get('codec_name', '')).startswith('pcm'):
+        losses.append({'heading': 'Re-encoded', 'effect': 'This is a second round of compression: some sound quality is '
+                       'lost for good in the new track. The original file is not changed.'})
+    if track.get('codec_name') in SOURCE_NAMES:
+        losses.append({'heading': 'Dynamic range compression values',
+                       'effect': 'Night mode on a receiver or television will have no effect.'})
+    return {'allowed': True, 'reasons': [], 'losses': losses}

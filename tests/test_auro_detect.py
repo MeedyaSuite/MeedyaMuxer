@@ -1396,7 +1396,10 @@ class DetectedTrackJobTests(unittest.TestCase):
         # Run the check.
         result = self.checked()
         # Only the lossless option may be offered.
-        self.assertEqual([option['reference'] for option in result['options']], [worker.LOSSLESS_AUDIO])
+        # Beside PCM, the Dolby clip may be matched to the Auro clip's FLAC, or both made FLAC, because the Auro track itself is
+        # left as it is (#661); no lossy choice is offered.
+        self.assertEqual([option['reference'] for option in result['options']],
+                         [worker.LOSSLESS_AUDIO, 0, worker.LOSSLESS_FLAC])
         # The information names clip 1 as protected.
         self.assertIn('Clip 1 (carried.mkv): Auro-3D detected on track 2. It is protected.', result['information'])
 
@@ -1426,7 +1429,9 @@ class DetectedTrackJobTests(unittest.TestCase):
         output = self.folder / 'lossless.mkv'
         # A join with the lossless conversion.
         job = {'sources': [str(self.carried), str(self.dolby)], 'destination': str(output), 'trims': [{}, {}],
-               'convertAudioTo': worker.LOSSLESS_AUDIO}
+               'convertAudioTo': worker.LOSSLESS_AUDIO,
+               # The Dolby clip's night-mode values cannot be kept in PCM: an agreed loss (D-486).
+               'acceptedLosses': ['audio track 2: night-mode values (dynamic range) in clip 2']}
         # Capture standard output so the test run stays quiet, with the run log mocked away.
         with self.quiet(), patch('sys.stdout', new_callable=io.StringIO):
             # Run the real join job with the printed output captured; it writes the joined file.
@@ -1489,7 +1494,7 @@ class DetectedTrackJobTests(unittest.TestCase):
         # A faked check result of not checked.
         not_checked = {1: (detect.NOT_CHECKED, 'the time limit was reached')}
         # protect '1' = setting on, '0' = off; expected is the exact option list or None for 'must include option 1'.
-        for protect, expected in (('1', [worker.LOSSLESS_AUDIO]), ('0', None)):
+        for protect, expected in (('1', [worker.LOSSLESS_AUDIO, 0, worker.LOSSLESS_FLAC]), ('0', None)):
             # Set the setting and fake the check for each case.
             with self.subTest(protect), self.quiet(), patch.dict(os.environ,
                                                                  {'MEEDYA_PROTECT_UNCHECKED_AURO': protect}), \

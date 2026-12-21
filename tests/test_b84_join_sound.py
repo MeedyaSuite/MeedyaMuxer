@@ -56,6 +56,10 @@ class JoinSoundTests(unittest.TestCase):
         # Reference clips with Dolby sound, and PCM clips with the same speakers.
         cls.ac3 = cls.clip('ac3', ['-c:a', 'ac3', '-b:a', '640k', *AC3_OPTIONS], 6)
         cls.eac3 = cls.clip('eac3', ['-c:a', 'eac3', '-b:a', '768k', *EAC3_OPTIONS], 6)
+        # The same settings at a lower bit rate: converting them to the reference changes the format's bit rate and nothing else.
+        # (Without the headphone mark, which no Dolby encoder is given, so a clip that states it is refused, not converted.)
+        cls.ac3_low = cls.clip('ac3low', ['-c:a', 'ac3', '-b:a', '448k', *AC3_OPTIONS[:2], *AC3_OPTIONS[4:]], 6)
+        cls.eac3_low = cls.clip('eac3low', ['-c:a', 'eac3', '-b:a', '448k', *EAC3_OPTIONS], 6)
         cls.pcm51 = cls.clip('pcm51', ['-c:a', 'pcm_s24le'], 6)
         cls.pcm71 = cls.clip('pcm71', ['-c:a', 'pcm_s24le'], 8)
 
@@ -97,12 +101,14 @@ class JoinSoundTests(unittest.TestCase):
         # One conversion: the PCM track to the target.
         conversions = [(self.sound(movie), target)]
         # Silence the progress lines.
-        with patch.object(worker, 'progress'):
+        # (A Dolby clip always loses its night-mode values, which the person agrees to; this test is about the settings, so the
+        # agreement is taken as given.)
+        with patch.object(worker, 'progress'), patch.object(worker, 'agree_to_losses', lambda *args, **kwargs: None):
             # Convert into its own folder.
             return worker.convert_join_audio(pcm, movie, conversions, reference, self.folder / name)
 
-    # Scenario (a): an AC-3 5.1 reference with Surround EX, the extended downmix and a mixing level, joined with a PCM
-    # clip. Every setting the re-encode carries must read back from the converted track.
+    # Scenario (a): an AC-3 5.1 reference with Surround EX, the extended downmix and a mixing level, joined with an AC-3 clip
+    # that states the same settings (a clip that did not state them is refused: D-486, see the next test). Every setting the re-encode carries must read back from the converted track.
     def test_ac3_settings_all_read_back(self):
         # What the reference states, and what the encoder can be given.
         wanted = reencode.carried(self.settings(self.ac3, self.sound(worker.join_probe(self.ac3))), 'ac3')
@@ -112,7 +118,7 @@ class JoinSoundTests(unittest.TestCase):
             # Present on the reference.
             self.assertIn(name, wanted)
         # Convert.
-        output, movie = self.convert(self.pcm51, self.ac3, 'a')
+        output, movie = self.convert(self.ac3_low, self.ac3, 'a')
         # Read the converted track back.
         written = self.settings(output, self.sound(movie))
         # Every carried setting reads back unchanged.
@@ -123,6 +129,18 @@ class JoinSoundTests(unittest.TestCase):
         self.assertEqual(worker.join_track_signature(self.sound(movie))['channel_layout'],
                          worker.join_track_signature(self.sound(worker.join_probe(self.ac3)))['channel_layout'])
 
+    # A clip that does not state the settings the matched file states is refused, in words that say the matched file has them
+    # (not that this track would lose them), and nothing is written (D-486, D-491).
+    def test_settings_only_the_matched_file_states_are_refused(self):
+        # Convert the plain PCM clip to the reference with all the settings.
+        with self.assertRaises(ValueError) as caught:
+            # One conversion.
+            self.convert(self.pcm51, self.ac3, 'a2')
+        # The wording names the matched file as the one that states them.
+        self.assertIn('The file being matched states its own dialogue level, which this track does not state', str(caught.exception))
+        # Not the reversed wording.
+        self.assertNotIn('would be lost', str(caught.exception))
+
     # Scenario (b): an E-AC-3 reference. The downmix levels, which the old reader ignored, are kept.
     def test_eac3_downmix_levels_kept(self):
         # What the reference states, and what the encoder can be given.
@@ -132,7 +150,7 @@ class JoinSoundTests(unittest.TestCase):
             # Present on the reference.
             self.assertIn(name, wanted)
         # Convert.
-        output, movie = self.convert(self.pcm51, self.eac3, 'b')
+        output, movie = self.convert(self.eac3_low, self.eac3, 'b')
         # Read the converted track back.
         written = self.settings(output, self.sound(movie))
         # Every carried setting reads back unchanged.

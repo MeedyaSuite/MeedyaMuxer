@@ -8,5 +8,6 @@
 **Rules out:** creating DTS with the experimental encoder.
 **Where:** `src/remux_helper.py` Joining; being implemented.
 **Supersedes:** nothing.
+**Superseded in part by:** [D-485](485-a-join-may-make-dts-sound-with-ffmpegs-own-experimental-encoder-and-the-matching-format-is-pre-selected.md)
 
 **Issue:** [#38](https://github.com/MeedyaSuite/MacRemuxHelper/issues/38)
