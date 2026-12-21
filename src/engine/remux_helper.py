@@ -26444,6 +26444,155 @@ def join_drift_limit(job):
     return value
 
 
+# JOIN_OVER_LIMIT_MODES: what an MP4 or MOV join does when its sound would drift more than the limit (D-497): 'refuse' (the join is not
+# made), 'ask' (the person is shown the figure and agrees to it first) or 'keep' (the join is made with a warning). A job without the
+# field has 'refuse', which is how joins behaved before.
+JOIN_OVER_LIMIT_MODES = ('refuse', 'ask', 'keep')
+
+
+# join_over_limit: the over-the-limit choice a join job carries (D-497). Input: the job dict. Output: 'refuse', 'ask' or 'keep'. Raises
+# ValueError, in plain words, for anything else.
+def join_over_limit(job):
+    # The field, absent in older jobs.
+    value = job.get('mp4OverLimit')
+    # Absent: refuse, as before.
+    if value is None:
+        # Today's behaviour.
+        return 'refuse'
+    # One of the three words.
+    if value not in JOIN_OVER_LIMIT_MODES:
+        # Refuse in plain words; nothing is guessed.
+        raise ValueError('The saved join names an over-the-limit choice that cannot be read (it must be Refuse, Ask each time or '
+                         'Keep with a warning). Check it again.')
+    # The choice.
+    return value
+
+
+# JoinDriftPolicy: the drift limit as the layout code sees it (D-497). It IS a whole number, the ceiling the layout works to (so every
+# test of "is there a limit" and every sum in mp4_edits is unchanged), and it also carries what the person allows and what happens
+# above that. With 'refuse' there is no policy object: the plain limit is used, as in D-496.
+class JoinDriftPolicy(int):
+    # The ceiling, the person's limit and the choice for drift above it.
+    def __new__(cls, ceiling, allowed, mode):
+        # The number is the ceiling.
+        self = super().__new__(cls, ceiling)
+        # The most the person allows without being asked (ms).
+        self.allowed = allowed
+        # 'ask' or 'keep'.
+        self.mode = mode
+        # The new object.
+        return self
+
+
+# drift_allowed: the limit the person typed, from a plain limit or a JoinDriftPolicy (D-497). Output: whole milliseconds.
+def drift_allowed(limit):
+    # A policy carries it; a plain limit is it.
+    return getattr(limit, 'allowed', int(limit))
+
+
+# drift_mode: what happens above the person's limit, from a plain limit or a JoinDriftPolicy (D-497). Output: 'refuse', 'ask' or 'keep'.
+def drift_mode(limit):
+    # A plain limit refuses.
+    return getattr(limit, 'mode', 'refuse')
+
+
+# join_drift_policy: the limit for a join job as the layout code takes it (D-497). Inputs: the job and the output's extension. Output: 0 for
+# a container that is not MP4 or MOV; the plain limit with 'refuse'; otherwise a JoinDriftPolicy whose ceiling is the hard cap. Note the
+# meaning at a limit of 0 with Ask each time or Keep with a warning: every drift above nothing counts as over the limit, so each one is asked
+# about or warned about, and none is refused unless it passes the hard cap.
+def join_drift_policy(job, extension):
+    # Other containers have no drift.
+    if extension not in QUICKTIME_EXTENSIONS:
+        # Nothing to apply.
+        return 0
+    # What the person typed and what to do above it.
+    limit, mode = join_drift_limit(job), join_over_limit(job)
+    # Refuse: exactly D-496.
+    if mode == 'refuse':
+        # The plain limit.
+        return limit
+    # Ask or Keep: the layout works to the hard cap and the judging is done against the person's limit.
+    return JoinDriftPolicy(JOIN_DRIFT_HARD_CAP, limit, mode)
+
+
+# DRIFT_ID: the shape of the id of a drift the person agreed to: 'sound drift: track 2 (French, Dolby Digital): 27 ms in clip 3' (D-497).
+DRIFT_ID = re.compile(r'^sound drift: track (\d+) \(.*\): (\d+) ms in clip (\d+)$')
+
+
+# join_agreed_drift: the drifts a join job says the person agreed to (D-497). Input: the job dict. Output: {(track, clip): milliseconds}.
+# Raises ValueError for a field that cannot be read.
+def join_agreed_drift(job):
+    # The field, absent unless the person was asked.
+    value = job.get('agreedDrift')
+    # Absent: nothing agreed.
+    if value is None:
+        # Nothing.
+        return {}
+    # A list of text ids.
+    if not isinstance(value, list) or not all(isinstance(each, str) and DRIFT_ID.match(each) for each in value):
+        # Refuse in plain words.
+        raise ValueError('The saved join names agreed sound drifts that cannot be read. Check it again.')
+    # The largest figure agreed for each track and clip.
+    agreed = {}
+    # Each id.
+    for each in value:
+        # Its three numbers.
+        track, ms, clip = (int(part) for part in DRIFT_ID.match(each).groups())
+        # Keep the largest.
+        agreed[(track, clip)] = max(agreed.get((track, clip), 0), ms)
+    # The agreed figures.
+    return agreed
+
+
+# drift_items: the drifts above what the person allows, with the words and the id the app shows and sends back (D-497). Inputs: the error
+# in seconds at each join of each track ({track position: [error]}; plus means late), the sections the errors were worked from and the
+# limit the person allows in ms. Output: list of {id, text, ms, track, clip, words}, in track and clip order.
+def drift_items(errors, sections, allowed):
+    # The answer.
+    items = []
+    # Each sound track, in order.
+    for number in sorted(errors):
+        # Each join: error k belongs to the later clip, index k + 1.
+        for k, error in enumerate(errors[number]):
+            # Not above the limit (at a limit of 0 any drift counts).
+            if abs(error) <= Fraction(allowed, 1000):
+                # Nothing to say.
+                continue
+            # Whole milliseconds, rounded up, so the figure agreed is never smaller than the drift.
+            ms = math.ceil(abs(error) * 1000)
+            # The words naming the track in that clip.
+            words = join_sound_words(sections[k + 1]['sound'][number])
+            # The item.
+            items.append({'id': f'sound drift: track {number + 1} ({words}): {ms} ms in clip {k + 2}',
+                          'text': f'The {words} sound of clip {k + 2} may be up to {ms} ms {"early" if error < 0 else "late"} after the join '
+                                  f'(your limit is {allowed} ms)',
+                          'ms': ms, 'track': number + 1, 'clip': k + 2, 'words': words})
+    # The items.
+    return items
+
+
+# drift_not_agreed: the items the person has not agreed to (D-497). Inputs: the items, the policy and the agreed figures. Output: list of
+# items; empty unless the choice is 'ask'. An item is agreed when the same track and clip were agreed at a figure no smaller.
+def drift_not_agreed(items, limit, agreed):
+    # Only Ask each time needs agreement.
+    if drift_mode(limit) != 'ask':
+        # Nothing to agree.
+        return []
+    # What was agreed, if anything.
+    agreed = agreed or {}
+    # The items whose figure is above what was agreed (or never agreed).
+    return [item for item in items if agreed.get((item['track'], item['clip']), 0) < item['ms']]
+
+
+# drift_refusal_text: the refusal for drift the person has not agreed to (D-497). Input: the items not agreed. Output: text.
+def drift_refusal_text(items):
+    # One sentence per drift.
+    said = '; '.join(item['text'] for item in items)
+    # The complete refusal.
+    return (f'Joining into MP4 or MOV would put the sound off by more than you allow, and you have not agreed to it: {said}. '
+            'Choose MKV, or join again and choose Join anyway. Nothing was saved.')
+
+
 # JOIN_DTS_MP4_KEPT: the sound formats that can stay as they are beside a DTS made in an MP4 or MOV join (the DTS is made exactly as long
 # as a kept Dolby or DTS track, and AAC is lined up its own way). Measured; PCM, MP2 and MP3 beside a new DTS still end a few ms apart.
 JOIN_DTS_MP4_KEPT = ('aac', 'ac3', 'eac3', 'dts')
@@ -28933,6 +29082,8 @@ def check_join_clips(sources, movies, durations, speakers='keep', container='.mk
         label = f'{"Convert anyway: match" if warning else "Match"} {sources[reference].name}'
         # The option dict the app shows.
         option = {'reference': reference, 'label': label, 'detail': '\n'.join(summary),
+                  # Drift above the person's limit that this answer would leave, shown with its figure (D-497); none when it keeps it exact.
+                  'drift': (forecast or {}).get('items', []),
                   'title': (f'Convert to {made}, matching {sources[reference].name}' if made
                             else f'Convert to match {sources[reference].name}'),
                   'summary': reencoded_summary({i for i, _, _ in changes}, durations),
@@ -28960,8 +29111,9 @@ def check_join_clips(sources, movies, durations, speakers='keep', container='.mk
         plans, blocked = plan_lossless_audio(sources, movies, majority, speakers, flac, container,
                                              only=None if peers is None else {peers[majority]['index']}, alac=alac)
         # With a drift limit (D-496) the lossless answer is forecast too.
-        if limit > 0 and any(plans) and not blocked and (forecast := predict_join_drift(
-                sources, movies, trims, plans, container, limit)) and forecast['over']:
+        forecast = predict_join_drift(sources, movies, trims, plans, container, limit) if limit > 0 and any(plans) and not blocked else None
+        # Over what is ever allowed (or the person's limit, with Refuse).
+        if forecast and forecast['over']:
             # Not offered, for the reason.
             blocked = [f'{forecast["reason"][:1].upper()}{forecast["reason"][1:]}.']
         # Nothing to change, or something blocks it.
@@ -29000,6 +29152,8 @@ def check_join_clips(sources, movies, durations, speakers='keep', container='.mk
         lossless_options.append({
             'reference': LOSSLESS_ALAC if alac else LOSSLESS_FLAC if flac else LOSSLESS_AUDIO,
             'label': f'Convert to lossless {name}', 'recommended': False,
+            # Drift above the person's limit that this answer would leave, shown with its figure (D-497).
+            'drift': (forecast or {}).get('items', []),
             'title': ('Convert to lossless audio (ALAC)' if alac else 'Convert to lossless audio (FLAC)' if flac
                       else 'Convert to uncompressed audio (PCM)'),
             'button': f'Convert to {name}',
@@ -29030,6 +29184,11 @@ def check_join_clips(sources, movies, durations, speakers='keep', container='.mk
         # Failing those, the first choice there is (a match of a clip that is not the majority, when no lossless choice can be
         # made; for example Auro-3D PCM beside Dolby sound).
         best = majority_option or pcm_option or (lossless_options[0] if lossless_options else options[0])
+        # An answer that would drift past the person's limit is never the recommended one (D-497): the first answer that keeps the
+        # sound within the limit is, or none.
+        if best and best.get('drift'):
+            # The first answer without drift, in the order of preference above.
+            best = next((option for option in (majority_option, pcm_option, *lossless_options, *options) if option and not option.get('drift')), None)
         # If there is one...
         if best:
             # Mark it recommended.
@@ -30564,7 +30723,7 @@ def join_layout_sections(path, facts, sources):
 
 # Refuse before the export a join whose sound cannot be placed: a codec the layout cannot line up, or sound that
 # stops a picture or more before its pictures do.
-def check_join_sound(joined, facts, sources, limit=0):
+def check_join_sound(joined, facts, sources, limit=0, agreed=None):
     # Plan the layout without writing it, to find out whether it can be done.
     try:
         # The sections as the layout writer takes them.
@@ -30575,6 +30734,8 @@ def check_join_sound(joined, facts, sources, limit=0):
         if limit > 0:
             # Exact starts, so the forecast does not depend on rounding to the clock.
             starts = mp4_edits.exact_section_starts(sections, 1000, limit)
+            # Each track's errors, to find the drifts above the person's limit (D-497).
+            every = {}
             # Each sound track other than AAC.
             for number, sound in enumerate(sections[0]['sound']):
                 # AAC keeps its edit lists.
@@ -30583,12 +30744,20 @@ def check_join_sound(joined, facts, sources, limit=0):
                     continue
                 # Which packets would be left out, and the drift that leaves.
                 found = mp4_edits.sound_trims(sections, number, starts, 1)
+                # Remember it.
+                every[number] = found['errors']
                 # More than the person allows: refuse, in plain words.
                 if found['worst'] > Fraction(limit, 1000):
                     # The join with the largest error.
                     k = max(range(len(found['errors'])), key=lambda index: abs(found['errors'][index]))
                     # The complete refusal.
                     raise mp4_edits.DriftError(mp4_edits.drift_refusal(sections, number, k + 1, found['errors'][k], limit))
+            # Ask each time (D-497): drift above the limit that was not agreed to stops the join before the export is made.
+            unagreed = drift_not_agreed(drift_items(every, sections, drift_allowed(limit)), limit, agreed)
+            # Something was not agreed.
+            if unagreed:
+                # Refuse, saying which.
+                raise mp4_edits.DriftError(drift_refusal_text(unagreed))
     # Over the limit: the message is complete.
     except mp4_edits.DriftError as error:
         # Refuse the join with a notice that says why in a few words.
@@ -30639,7 +30808,7 @@ def failed_check(error):
 # Place the pictures of an MP4 or MOV join where their sound plays, and hide any lead-in pictures. This is used for
 # two or more sections, and for one section that hides pictures. Nothing that fails a check is published.
 # Lay out an MP4 or MOV join so that each clip's pictures sit where its sound plays, and hide lead-in pictures. Output: the file to use (a new file or the export itself). Raises JoinNotSaved when a check fails.
-def lay_out_join(exported, facts, sources, parts=None, runs=(), limit=0):
+def lay_out_join(exported, facts, sources, parts=None, runs=(), limit=0, agreed=None):
     # True when any clip has lead-in pictures to hide.
     hiding = any(section.get('lead_in') for section in facts)
     # Tell the user.
@@ -30649,6 +30818,13 @@ def lay_out_join(exported, facts, sources, parts=None, runs=(), limit=0):
     try:
         # Write the layout and keep the plan used.
         output, plan, sections = write_join_layout(exported, facts, sources, limit)
+        # With a drift limit (D-496, D-497) the written file's own drift is judged against what was predicted and agreed.
+        if limit > 0:
+            # Raises JoinNotSaved, and removes the new file, when it is not good enough.
+            drift_report = judge_written_drift(output, plan, sections, limit, agreed)
+        else:
+            # Nothing to say.
+            drift_report = []
         # Check hidden lead-ins only when there are any.
         if hiding:
             # The extra check (lead-in checks).
@@ -30657,6 +30833,10 @@ def lay_out_join(exported, facts, sources, parts=None, runs=(), limit=0):
         if any(runs):
             # Their extra check.
             check_recompressions(parts, exported, output, plan, runs)
+    # A refusal that is already complete (the sound drift was not agreed to, or the finished file is worse than allowed, D-497).
+    except JoinNotSaved:
+        # Pass it on as it is.
+        raise
     # A failed lead-in or recompression check.
     except lead_in_checks.CheckFailed as error:
         # Refuse with a notice that says which kind of check failed.
@@ -30706,7 +30886,7 @@ def lay_out_join(exported, facts, sources, parts=None, runs=(), limit=0):
         # ...say that no picture is held.
         progress('No picture is held at any join. Sound and pictures stay in step.')
     # Sound tracks played as one unbroken run with whole packets left out (D-496): say how far the sound can be from its pictures.
-    for line in drift_lines(plan, sections):
+    for line in drift_lines(plan, sections, drift_allowed(limit)) + drift_report:
         # Each line goes to the Run Log and the progress display.
         progress(line)
     # The joined file's sound tracks.
@@ -30728,9 +30908,88 @@ def lay_out_join(exported, facts, sources, parts=None, runs=(), limit=0):
     return output
 
 
+# judge_written_drift: judge the finished file's sound drift (D-497) and write the Run Log lines for it. Inputs: the new file, the layout's plan,
+# the sections, the limit (a plain one or a JoinDriftPolicy) and the figures the person agreed to. Output: lines for the Run Log with the
+# predicted and the measured drift of each track. Raises JoinNotSaved, after removing the new file, when drift above the limit was not agreed
+# to, or the file's drift is worse than allowed: with Ask each time, more than the agreed figure rounded up to a whole millisecond; otherwise
+# more than the prediction plus 1 ms.
+def judge_written_drift(output, plan, sections, limit, agreed):
+    # What the layout predicted for each track.
+    predicted = plan.get('drift', {}).get('tracks', {})
+    # Nothing was left out of any track: nothing to judge or say.
+    if not predicted:
+        # No lines.
+        return []
+    # What the person allows, and what is done above it.
+    allowed, mode = drift_allowed(limit), drift_mode(limit)
+    try:
+        # The drift the written file really has (read from its tables).
+        measured = mp4_edits.written_drift(output, sections)
+        # The drifts above the person's limit, as predicted.
+        items = drift_items(predicted, sections, allowed) if mode != 'refuse' else []
+        # Ask each time: they must have been agreed to.
+        unagreed = drift_not_agreed(items, limit, agreed)
+        # Not agreed.
+        if unagreed:
+            # Refuse.
+            raise JoinNotSaved(drift_refusal_text(unagreed), 'the sound drift was not agreed')
+        # The figure the finished file may not pass for each track and join, in seconds.
+        for item in items:
+            # The agreed figure for Ask each time; for Keep it is the prediction.
+            if mode == 'ask':
+                # Whole milliseconds the person agreed to (never below the item's own).
+                predicted_bound = Fraction(max(item['ms'], (agreed or {}).get((item['track'], item['clip']), 0)), 1000)
+                # The measured error at that join.
+                found = abs(measured[item['track'] - 1][item['clip'] - 2])
+                # Worse than agreed.
+                if found > predicted_bound:
+                    # Refuse.
+                    raise JoinNotSaved(f'The finished file\'s sound is {math.ceil(found * 1000)} ms off at clip {item["clip"]} '
+                                       f'({item["words"]}), more than the {predicted_bound * 1000} ms you agreed to. Nothing was saved.',
+                                       'the written sound drift was worse than agreed')
+        # Every track and join: the measured drift may not pass the prediction by more than a millisecond.
+        for number, errors in predicted.items():
+            # Each join.
+            for k, error in enumerate(errors):
+                # Items agreed to at a larger figure were checked above.
+                if mode == 'ask' and abs(error) > Fraction(allowed, 1000):
+                    # Next join.
+                    continue
+                # Worse than predicted.
+                if abs(measured[number][k]) > abs(error) + Fraction(1, 1000):
+                    # Refuse.
+                    raise JoinNotSaved(f'The finished file\'s sound is {math.ceil(abs(measured[number][k]) * 1000)} ms off at clip {k + 2} '
+                                       f'({join_sound_words(sections[k + 1]["sound"][number])}), more than the {math.ceil(abs(error) * 1000)} ms '
+                                       'forecast. Nothing was saved.', 'the written sound drift was worse than forecast')
+    # Any failure: take the new file away.
+    except BaseException:
+        # Remove the working file.
+        output.unlink(missing_ok=True)
+        # Raise the original error.
+        raise
+    # The Run Log: predicted and measured, per track.
+    lines = []
+    # Each track.
+    for number in sorted(predicted):
+        # The worst of its joins, predicted and measured, in whole milliseconds.
+        before = math.ceil(max((abs(error) for error in predicted[number]), default=Fraction(0)) * 1000)
+        # Measured.
+        after = math.ceil(max((abs(error) for error in measured[number]), default=Fraction(0)) * 1000)
+        # The words naming the track.
+        lines.append(f'Sound drift, track {number + 1} ({join_sound_words(sections[0]["sound"][number])}): predicted up to {before} ms, '
+                     f'measured up to {after} ms.')
+    # Keep with a warning (or Ask, once agreed): say so plainly.
+    for item in items:
+        # The warning.
+        lines.append(f'Warning: {item["text"]}; the join was kept '
+                     f'{"because you agreed to it" if mode == "ask" else "because Settings, Joining says to keep it with a warning"}.')
+    # The lines.
+    return lines
+
+
 # drift_lines: the Run Log lines for a join whose sound tracks were played as one unbroken run with packets left out (D-496); none
 # when nothing was left out. Inputs: the plan from plan_join_edits and the sections. Output: list of text lines.
-def drift_lines(plan, sections):
+def drift_lines(plan, sections, allowed=None):
     # The facts the layout recorded.
     drift = plan.get('drift') or {}
     # Nothing was left out, or nothing is out of step.
@@ -30743,7 +31002,7 @@ def drift_lines(plan, sections):
     # The track's words.
     words = join_sound_words(sections[index - 1]['sound'][number])
     # The overall line.
-    lines = [mp4_edits.drift_summary(worst, words, index, drift['limit'])]
+    lines = [mp4_edits.drift_summary(worst, words, index, drift['limit'] if allowed is None else allowed)]
     # One line for each stretch of sound left out at the end of a clip.
     for track, k, seconds in drift['cuts']:
         # Say how much, where and of which track.
@@ -34668,8 +34927,8 @@ def predict_join_drift(sources, movies, trims, plans, container, limit):
             return None
         # Where the pictures start (exact).
         starts = mp4_edits.exact_section_starts(sections, 1000, limit)
-        # The worst drift, which track and join, and the answer.
-        worst, found = Fraction(0), None
+        # The worst drift, which track and join, and the answer; and every track's errors for the list of drifts above the limit.
+        worst, found, every = Fraction(0), None, {}
         # Every track but AAC (which keeps its edit lists).
         for number, sound in enumerate(sections[0]['sound']):
             # AAC is not counted.
@@ -34678,6 +34937,8 @@ def predict_join_drift(sources, movies, trims, plans, container, limit):
                 continue
             # Which packets would be left out and the drift that leaves.
             trims_found = mp4_edits.sound_trims(sections, number, starts, 1)
+            # Remember it for the list.
+            every[number] = trims_found['errors']
             # Each join's error.
             for k, error in enumerate(trims_found['errors']):
                 # A larger drift than any before.
@@ -34700,14 +34961,25 @@ def predict_join_drift(sources, movies, trims, plans, container, limit):
     # The words that name the track.
     words = join_sound_words(sections[index]['sound'][number])
     # The forecast.
-    forecast = {'worst': worst, 'over': worst > Fraction(limit, 1000),
-                'line': mp4_edits.drift_summary(worst, words, index + 1, limit)}
+    # What the person allows, and what happens above it (D-497): with Ask or Keep only the hard cap refuses.
+    allowed, mode = drift_allowed(limit), drift_mode(limit)
+    # The forecast.
+    forecast = {'worst': worst, 'over': worst > Fraction(int(limit) if mode != 'refuse' else allowed, 1000),
+                'line': mp4_edits.drift_summary(worst, words, index + 1, allowed), 'advice': 'Choose MKV, or raise the limit.'}
+    # The drifts above the person's limit, for the person to agree to or be warned of.
+    if mode != 'refuse' and not forecast['over']:
+        # The list.
+        forecast['items'] = drift_items(every, sections, allowed)
     # More than the limit: say why.
     if forecast['over']:
         # The clause: which sound, of which clip, how far and which way, against what limit.
         forecast['reason'] = (f'the {sections[index]["sound"][number].get("label") or ""} sound of clip {index + 1} ({sources[index].name}) '
                               f'would be {max(round(worst * 1000), 1)} ms {"early" if error < 0 else "late"} against its pictures, more than the '
-                              f'{limit} ms allowed in Settings, Joining')
+                              + (f'{int(limit)} ms MeedyaMuxer ever allows' if mode != 'refuse' else f'{allowed} ms allowed in Settings, Joining'))
+        # The hard cap cannot be raised.
+        if mode != 'refuse':
+            # Say so.
+            forecast['advice'] = 'Choose MKV.'
     # Hand back the forecast.
     return forecast
 
@@ -35046,7 +35318,7 @@ def run_join_check(job):
         # Read each clip's optional start and end (seconds or frame numbers).
         trims = join_job_trims(job, len(sources))
         # How far the sound may drift in an MP4 or MOV join (D-496); 0 for every other output, and for a job that does not say.
-        limit = join_drift_limit(job) if Path(job.get('destination') or 'x.mkv').suffix.lower() in QUICKTIME_EXTENSIONS else 0
+        limit = join_drift_policy(job, Path(job.get('destination') or 'x.mkv').suffix.lower())
         # Probe every clip with ffprobe and refuse anything unreadable.
         movies = read_join_inputs(sources, trimming=len(sources) == 1)
         # Refuse MP2 sound going into MP4 now rather than at the join's last check (#203).
@@ -35144,11 +35416,15 @@ def run_join_check(job):
                 # Over the limit: refuse, in the words the join itself would use.
                 if forecast['over']:
                     # Nothing was made.
-                    raise ValueError(f'Joining into MP4 or MOV would put {forecast["reason"]}. Choose MKV, or raise the limit. Nothing was saved.')
+                    raise ValueError(f'Joining into MP4 or MOV would put {forecast["reason"]}. {forecast["advice"]} Nothing was saved.')
                 # Under it: tell the person how far the sound can be from its pictures.
                 if forecast.get('line'):
                     # With the other notices.
                     notices.append(forecast['line'])
+                # Drift above the person's limit (D-497): Ask each time shows each figure to agree to; Keep with a warning says it plainly.
+                if forecast.get('items'):
+                    # The app shows these and sends the ids back as agreedDrift.
+                    result['drift'] = {'mode': drift_mode(limit), 'limit': drift_allowed(limit), 'items': forecast['items']}
             # Add what detection found to the information shown.
             if found:
                 # Append to any information already there.
@@ -36421,7 +36697,9 @@ def run_join_job(job, nested=False, staged=False, batch=False):
         # What the job converts: one answer for the whole join, or one for each differing track (refuses both together).
         whole_answer, track_answers = join_audio_request(job)
         # How far the sound may drift in an MP4 or MOV join (D-496); 0 for every other output, and for a job that does not say.
-        drift_limit = join_drift_limit(job) if extension in QUICKTIME_EXTENSIONS else 0
+        drift_limit = join_drift_policy(job, extension)
+        # The drifts the person agreed to (D-497).
+        agreed_drifts = join_agreed_drift(job)
         # Only when audio is being converted.
         if whole_answer is not None or track_answers is not None:
             # Look for Auro-3D tracks by examining the sound.
@@ -36514,7 +36792,7 @@ def run_join_job(job, nested=False, staged=False, batch=False):
                 check_steps.begin(progress, None, job_progress.inner)
             # Everything the build and finish steps need, in one dict (the at function lets them name the step running).
             plan = {'extension': extension, 'layout': layout, 'reference': whole_answer, 'tracks': track_answers, 'speakers': speakers,
-                    'layered': layered, 'recorded': recorded, 'choices': choices, 'at': at, 'limit': drift_limit}
+                    'layered': layered, 'recorded': recorded, 'choices': choices, 'at': at, 'limit': drift_limit, 'agreedDrift': agreed_drifts}
             # Notes that build_join adds to, for the final report.
             early = []
             # For each time the join was made again: whether an exact start may have been at fault.
@@ -36601,7 +36879,7 @@ def run_join_job(job, nested=False, staged=False, batch=False):
                     # Record the step name, so a failure message can say where the join stopped.
                     at('Lining up the sound at each join point')
                     # Check the sound at every join point against each section's measured facts.
-                    check_join_sound(output, [facts[number] for number in range(len(sources))], sources, plan['limit'])
+                    check_join_sound(output, [facts[number] for number in range(len(sources))], sources, plan['limit'], plan.get('agreedDrift'))
                 # Record the step name, so a failure message can say where the join stopped.
                 at('Reading the HDR10 details')
                 # Work out the HDR10 details to write and whether none may be written.
@@ -36689,7 +36967,7 @@ def run_join_job(job, nested=False, staged=False, batch=False):
                     # Tell the progress meter a layout step is starting.
                     job_progress.step('layout', size=file_bytes(output), watch=folder)
                     # Several sections or hidden lead-ins: place pictures where their sound plays. A single section uses the simpler lining up.
-                    output = (lay_out_join(output, sections, sources, staged, [movie.get('run') for movie in movies], plan['limit'])
+                    output = (lay_out_join(output, sections, sources, staged, [movie.get('run') for movie in movies], plan['limit'], plan.get('agreedDrift'))
                               if sound_led
                               else line_up_single_section(output, sections, sources))
                     # Only when a new file was made.

@@ -1011,6 +1011,10 @@ def _sound_words(sound):
     return sound.get('label') or sound_label(sound['codec'])
 
 
+# HARD_CAP_MS: the most sound drift (milliseconds) an MP4 or MOV join may ever have; the same number as JOIN_DRIFT_HARD_CAP in remux_helper.py.
+HARD_CAP_MS = 100
+
+
 # The complete refusal for a join whose predicted drift is over the limit (D-496). Inputs: the sections, the sound track's number,
 # the index of the later clip of the join, the error in seconds (+ late, - early) and the limit in milliseconds. Output: text.
 def drift_refusal(sections, number, index, error, limit):
@@ -1018,6 +1022,12 @@ def drift_refusal(sections, number, index, error, limit):
     # The track's facts in the clip that is out.
     sound = sections[index]['sound'][number]
     # Say how far and which way, against its pictures.
+    # The hard cap is not a Settings value: it can never be raised (D-497).
+    if limit >= HARD_CAP_MS:
+        # Say so.
+        return (f'Joining into MP4 or MOV would put the {_sound_words(sound)} sound of {_clip_name(index + 1, sections[index])} '
+                f'{_whole_ms(abs(error))} ms {"early" if error < 0 else "late"} against its pictures, more than the {HARD_CAP_MS} ms '
+                'MeedyaMuxer ever allows. Choose MKV. Nothing was saved.')
     return (f'Joining into MP4 or MOV would put the {_sound_words(sound)} sound of {_clip_name(index + 1, sections[index])} '
             f'{_whole_ms(abs(error))} ms {"early" if error < 0 else "late"} against its pictures, more than the {limit} ms '
             'allowed in Settings, Joining. Choose MKV, or raise the limit. Nothing was saved.')
@@ -2218,6 +2228,24 @@ def _check_sound(movie, sections, limit=0):
 
 # Check 1 of the written file, for AAC: the roll group ('sbgp' box, type 'roll'), which players need to place the
 # sound after seeking and at the start (pre-roll), covers every sound packet. Raises ValueError when it does not.
+def written_drift(path, sections):
+    """How far each sound track other than AAC is from its pictures at each join in the file as written (D-497).
+
+    Read from the written tables alone: the sections' starts as the written edits show them, then the same sum sound_trims
+    does. Input: the written file's path and the sections it was made from. Output: {track position: [error in seconds at each
+    join; plus means the sound is late]}.
+    """
+    # Open the file for reading (the with-statement closes it even if an error is raised).
+    with open(path, 'rb') as file:
+        # Read the movie index.
+        _, _, movie = library.mp4_movie_index(file)
+    # When the written edits show each section's first picture.
+    starts = _written_starts(movie, sections)
+    # One list of errors for each sound track that is not AAC.
+    return {number: sound_trims(sections, number, starts, 1)['errors']
+            for number, sound in enumerate(sections[0]['sound']) if sound['codec'] != 'aac'}
+
+
 def _check_sound_groups(movie, sections):
     """Check 1, for AAC: the roll group, which players need to place the sound, covers every packet."""
     # The sound tracks.
