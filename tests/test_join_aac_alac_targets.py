@@ -521,9 +521,13 @@ class AacMakersAndRatesTests(unittest.TestCase):
 
     def test_the_two_makers_have_different_setup_signatures_and_ffmpeg_with_ffmpeg_still_matches(self):
         for layout in ('stereo', '5.1'):
-            signs = {kind: worker.join_probe(self.made(f'sg-{layout[0]}', kind, layout, 48000, 1, '.mkv'))['streams'][1]
-                     ['join_setup_hash'] for kind in ('ffmpeg', 'apple')}
-            self.assertNotEqual(signs['ffmpeg'], signs['apple'])
+            tracks = {kind: worker.join_probe(self.made(f'sg-{layout[0]}', kind, layout, 48000, 1, '.mkv'))['streams'][1]
+                      for kind in ('ffmpeg', 'apple')}
+            # What decides whether AAC is offered tells them apart; the plain-join check keeps the raw bytes, as before AAC was a target.
+            self.assertNotEqual(tracks['ffmpeg']['join_offer_hash'], tracks['apple']['join_offer_hash'])
+            self.assertNotIn('join_setup_hash', tracks['ffmpeg'])
+            self.assertNotEqual(worker.join_track_signature(tracks['ffmpeg'])['extradata_hash'],
+                                worker.join_track_signature(tracks['apple'])['extradata_hash'])
         self.assertNotEqual(worker.aac_setup_hash(bytes.fromhex('1190'), 1024), worker.aac_setup_hash(bytes.fromhex('1190'), 2112))
         self.assertEqual(worker.aac_setup_hash(bytes.fromhex('119056e500'), 1024), worker.aac_setup_hash(bytes.fromhex('1190'), 1024))
 
@@ -533,6 +537,94 @@ class AacMakersAndRatesTests(unittest.TestCase):
                 with self.subTest(rate=rate, extension=extension):
                     self.every_offer_joins_in_sync(f'lr{rate}-', ('ffmpeg', 'flac'), 'stereo', extension, rate)
                     self.every_offer_joins_in_sync(f'ld{rate}-', ('flac', 'ffmpeg'), 'stereo', extension, rate)
+
+
+@unittest.skipUnless(READY, 'FFmpeg with x264, AAC and ALAC, and MKVToolNix, are needed')
+class AacPlainJoinAndShiftTests(unittest.TestCase):
+    """Round 2 review of D-492: (S1) two clips from one encoder, one with an edit list and one without, are still joined as they were
+    before AAC was a target (the start-up length only decides whether AAC is OFFERED); (S2) a converted AAC clip that sits even a
+    little out of step is refused at every sample rate, and the low rates that really need a longer end allowance still pass."""
+
+    @classmethod
+    def setUpClass(cls):
+        folder = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(folder.cleanup)
+        cls.folder = Path(folder.name)
+
+    def made(self, name, kind, layout, rate, seed, extension):
+        """A short clip: see AacMakersAndRatesTests.made."""
+        return AacMakersAndRatesTests.made(self, name, kind, layout, rate, seed, extension)
+
+    def without_edit_list(self, clip, name, extension):
+        """A copy of `clip` whose sound has no edit list (its start-up length reads 0 in MP4 and MOV); an MKV is rewritten by
+        MKVToolNix instead."""
+        copy = self.folder / f'{name}{extension}'
+        if extension == '.mkv':
+            subprocess.run(['mkvmerge', '-o', str(copy), str(clip)], check=True, capture_output=True)
+        else:
+            subprocess.run([media.FFMPEG, '-v', 'error', '-nostdin', '-y', '-i', str(clip), '-c', 'copy', '-use_editlist', '0', str(copy)],
+                           check=True)
+        return copy
+
+    def test_the_raw_setup_hash_ignores_the_start_up_length_and_the_offer_hash_does_not(self):
+        plain, padded = worker.aac_setup_hash(bytes.fromhex('1190')), worker.aac_setup_hash(bytes.fromhex('1190'), 0)
+        self.assertEqual(plain, worker.aac_setup_hash(bytes.fromhex('119056e500')))
+        self.assertNotEqual(plain, padded)
+        self.assertNotEqual(worker.aac_setup_hash(bytes.fromhex('1190'), 0), worker.aac_setup_hash(bytes.fromhex('1190'), 1024))
+
+    def test_one_encoder_with_and_without_an_edit_list_joins_plain_in_sync_in_either_order(self):
+        for extension in ('.mp4', '.mov', '.mkv'):
+            for layout in ('stereo', '5.1'):
+                name = f'ed-{layout[0]}-{extension[1:]}'
+                with self.subTest(extension=extension, layout=layout):
+                    edit = self.made(f'{name}a', 'ffmpeg', layout, 48000, 1, extension)
+                    other = self.made(f'{name}b', 'ffmpeg', layout, 48000, 2, extension)
+                    bare = self.without_edit_list(other, f'{name}n', extension)
+                    for order in ((edit, bare), (bare, edit)):
+                        movies = [worker.join_probe(path) for path in order]
+                        lengths = [Fraction(movie['format']['duration']) for movie in movies]
+                        result = worker.check_join_clips(list(order), movies, lengths, 'keep', extension)
+                        # Nothing differs, so nothing is converted and no choice is asked for.
+                        self.assertEqual(result.get('differences'), [])
+                        self.assertEqual(references(result), [])
+                        # In MP4 and MOV a clip WITHOUT an edit list first is refused at the boundary by the join itself, as before
+                        # AAC was a target (an overlap, unrelated to the setup check): only the other order is joined here.
+                        if extension != '.mkv' and order[0] is bare:
+                            continue
+                        output = join_clips(self.folder, f'{name}-{order[0].stem}', list(order), None, extension)
+                        self.assertEqual(stream_facts(output)[0], 'aac')
+                        self.assertLessEqual(abs(picture_offset_ms(output, order[1], 50)), 2.0)
+
+    def test_a_shifted_conversion_is_refused_at_every_rate_and_an_unshifted_one_passes(self):
+        real = worker.run
+        shift = ['0']
+
+        def shifted(*command, **kwargs):
+            """worker.run, but the AAC conversion's sound is delayed by shift[0] seconds before it is encoded."""
+            words = list(command)
+            for position, word in enumerate(words):
+                if word.startswith('-c:') and word[3:].isdigit() and words[position + 1] == 'aac' and float(shift[0]):
+                    number = word[3:]
+                    step = f'asetpts=PTS+{shift[0]}/TB'
+                    if f'-filter:{number}' in words:
+                        words[words.index(f'-filter:{number}') + 1] += ',' + step
+                    else:
+                        words[-1:-1] = [f'-filter:{number}', step]
+                    break
+            return real(*words, **kwargs)
+
+        for rate in (48000, 44100, 16000):
+            clips = [self.made(f'sh{rate}{n}', kind, 'stereo', rate, n + 1, '.mkv') for n, kind in enumerate(('ffmpeg', 'flac'))]
+            for seconds in ('0', '0.030', '0.058', '0.063'):
+                with self.subTest(rate=rate, shift=seconds), patch.object(worker, 'run', shifted):
+                    shift[0] = seconds
+                    if seconds == '0':
+                        output = join_clips(self.folder, f'sh{rate}-ok', clips, 0, '.mkv')
+                        self.assertLessEqual(abs(clip_offset_ms(output, clips, 1, 50, rate)), 2.0)
+                    else:
+                        with self.assertRaises(AssertionError) as raised:
+                            join_clips(self.folder, f'sh{rate}-{seconds}', clips, 0, '.mkv')
+                        self.assertIn('changed length or sync', str(raised.exception))
 
 
 if __name__ == '__main__':

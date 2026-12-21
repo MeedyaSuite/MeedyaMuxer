@@ -24750,7 +24750,7 @@ def alac_setup_hash(setup):
 
 # join_audio_setup_hash: the join setup hash of one AAC or ALAC track in a file. Inputs: the file and the probed track. Output:
 # text (see aac_setup_hash, alac_setup_hash) or None when it cannot be read. With `padded` an AAC hash also carries the track's
-# start-up length (the 'offer hash', see aac_setup_hash). Side effect: runs ffprobe once.
+# start-up length (the 'offer hash', see aac_setup_hash; it is only used to decide whether AAC is offered). Side effect: runs ffprobe once.
 def join_audio_setup_hash(path, track, padded=False):
     # The raw setup bytes of the track.
     setup = ffprobe_bytes(run(tool('ffprobe'), '-v', 'error', '-select_streams', str(track['index']), '-show_data',
@@ -24801,15 +24801,18 @@ def join_probe(path):
                 'stream=extradata', '-of', 'default=nw=1', str(path))), track)
             # Done with this track.
             continue
-        # AAC and ALAC: the part of the setup data that decides whether two tracks can share one output track (#661).
+        # AAC and ALAC: the part of the setup data that decides whether AAC or ALAC may be made to continue the track (#661).
         if track.get('codec_name') in ('aac', 'alac'):
-            # The hash, or None when the setup data cannot be read (then the raw hash stays in force).
-            if found := join_audio_setup_hash(path, track):
-                # Store it in place of the raw setup hash (this is what the plain-join check compares).
-                track['join_setup_hash'] = found
-                # AAC also gets the hash with its start-up length, used only to decide whether AAC is offered to match the track.
-                track['join_offer_hash'] = found if track.get('codec_name') != 'aac' else (
-                    f"{found}:pad{int(track['initial_padding'])}" if track.get('initial_padding') is not None else found)
+            # ALAC: the hash is also what the plain-join check compares (no clip was ever joined by an ALAC check before).
+            # AAC: the plain-join check keeps the raw setup bytes, as it did before AAC was a target (clips of one encoder with and
+            # without an edit list join as they always did; FFmpeg's and Apple's AAC stay apart); only the offer hash is made here.
+            if found := join_audio_setup_hash(path, track, padded=True):
+                # The hash used to decide whether AAC or ALAC is offered to match this track.
+                track['join_offer_hash'] = found
+                # ALAC only: also the plain-join hash.
+                if track.get('codec_name') == 'alac':
+                    # Store it in place of the raw setup hash.
+                    track['join_setup_hash'] = found
             # Done with this track.
             continue
         # Only HEVC and MPEG-2 need a setup hash; skip other codecs.
@@ -26488,8 +26491,10 @@ def join_made_setup_hash(codec, layout, rate, depth, channels):
 def join_setup_layout(track):
     # The layout the track states.
     layout = join_track_signature(track)['channel_layout']
+    # The hash to compare: the offer hash (AAC carries its start-up length in it), else the plain-join hash.
+    own = track.get('join_offer_hash') or track.get('join_setup_hash')
     # Not read: nothing to compare.
-    if not track.get('join_setup_hash'):
+    if not own:
         # The track's own name (the join's own check of the written track still applies).
         return layout
     # An unnamed arrangement cannot be asked of the encoder.
@@ -26504,7 +26509,7 @@ def join_setup_layout(track):
         made = join_made_setup_hash(track['codec_name'], name, int(track.get('sample_rate') or 0), join_flac_depth(track),
                                     int(track.get('channels') or 0))
         # The same setup data: it can be continued.
-        if made == track.get('join_offer_hash', track['join_setup_hash']):
+        if made == own:
             # Use this name.
             return name
     # No name gives the same setup data.
