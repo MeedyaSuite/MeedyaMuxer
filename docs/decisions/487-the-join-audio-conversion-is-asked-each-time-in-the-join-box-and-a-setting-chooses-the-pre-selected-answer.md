@@ -10,4 +10,6 @@
 **Supersedes:** nothing.
 **Related:** D-002, D-005, D-007, D-016, D-485.
 
+**Superseded in part by:** [D-492](492-the-pre-selected-join-audio-format-is-the-single-longest-clips-and-aac-and-alac-join-the-formats-a-join-can-make.md)
+
 **Issue:** [#661](https://github.com/MeedyaSuite/MeedyaMuxer/issues/661)

@@ -21,7 +21,7 @@ struct JoinAudioChoiceCheck {
         check(JoinAudioChoice.setting(stored: "flac") == "flac", "flac kept")
         check(JoinAudioChoice.setting(stored: "pcm") == "pcm", "pcm kept")
         check(JoinAudioChoice.all == ["majority", "flac", "pcm"], "the three values")
-        check(JoinAudioChoice.title("majority").hasPrefix("Match the format of most of the running time"), "default title")
+        check(JoinAudioChoice.title("majority").hasPrefix("Match the format of the longest clip"), "default title")
 
         // Pre-selection: choices are [match clip 3, PCM, FLAC]; the worker recommends the first.
         let refs = [2, JoinAudioChoice.pcmReference, JoinAudioChoice.flacReference]

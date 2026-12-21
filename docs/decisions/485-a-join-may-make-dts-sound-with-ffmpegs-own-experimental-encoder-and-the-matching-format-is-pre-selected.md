@@ -10,4 +10,6 @@
 **Supersedes:** D-008 in part (the sentence "DTS is never created", for joins only).
 **Related:** D-002, D-005, D-007, D-016, D-018, D-044, D-113, D-155, D-308 (all still stand), and D-009 and D-327 (D-327 is about oversized re-encodes, not joins).
 
+**Superseded in part by:** [D-492](492-the-pre-selected-join-audio-format-is-the-single-longest-clips-and-aac-and-alac-join-the-formats-a-join-can-make.md)
+
 **Issue:** [#661](https://github.com/MeedyaSuite/MeedyaMuxer/issues/661)

@@ -24668,6 +24668,63 @@ def flac_setup_hash(setup, track):
     return f'flac:{packed >> 12}:{((packed >> 9) & 7) + 1}:{((packed >> 4) & 31) + 1}'
 
 
+# aac_setup_hash: the part of an AAC track's setup data (its AudioSpecificConfig) that decides whether two tracks can share one
+# output track, as text. FFmpeg's own encoder follows the two plain bytes (kind of AAC, sample rate, speaker arrangement) with a
+# three-byte note that says "no SBR here" (56 e5 00); Apple's and others' leave it off. Both describe the same sound and every
+# player reads them the same, so the note is left out of the comparison when the arrangement is one of the standard ones (a track
+# whose arrangement is written out in full, or that signals SBR, keeps every byte). Input: the setup bytes. Output: text like
+# 'aac:<sha-256>', or None when there are no bytes. Pure.
+def aac_setup_hash(setup):
+    # Nothing to hash.
+    if not setup:
+        # Unknown.
+        return None
+    # The plain two bytes: 5 bits kind of AAC, 4 bits sample rate (15 means written out), 4 bits speaker arrangement (0 means
+    # written out in full).
+    standard = (len(setup) >= 2 and setup[0] >> 3 == 2 and ((setup[0] & 7) << 1 | setup[1] >> 7) != 15
+                and (setup[1] >> 3) & 15 != 0)
+    # Leave out the "no SBR" note when that is all that follows.
+    if standard and setup[2:] in (b'', b'\x56\xe5\x00'):
+        # Only the two plain bytes count.
+        setup = setup[:2]
+    # The hash, with a prefix so it never equals another codec's.
+    return 'aac:' + hashlib.sha256(setup).hexdigest()
+
+
+# alac_setup_hash: the part of an ALAC track's setup data (its 24-byte 'magic cookie', with or without the 12 bytes in front of it)
+# that decides whether two tracks can share one output track, as text. Each encode states its own largest frame size and average
+# bit rate (and the longest run), which describe nothing a player needs, so they are left out; the frame length, bit depth, the
+# three Rice coder settings, the channel count and the sample rate must be equal. Anything after the cookie (a speaker layout
+# note) is hashed as it is. Input: the setup bytes. Output: text like 'alac:4096:24:40:10:14:6:48000:<hash of the rest>', or None
+# when the bytes are not an ALAC cookie. Pure.
+def alac_setup_hash(setup):
+    # The cookie starts after the 12-byte 'alac' atom header when there is one.
+    cookie = setup[12:] if setup[4:8] == b'alac' else setup
+    # A cookie is 24 bytes.
+    if len(cookie) < 24:
+        # Not one.
+        return None
+    # frame length (4), compatible version (1), bit depth (1), history multiplier (1), initial history (1), K limit (1),
+    # channels (1), max run (2), max frame bytes (4), average bit rate (4), sample rate (4).
+    frame, _, depth, mult, history, limit, channels = struct.unpack('>IBBBBBB', cookie[:10])
+    # The rate at the end of the cookie.
+    rate = struct.unpack('>I', cookie[20:24])[0]
+    # Whatever follows the cookie.
+    rest = hashlib.sha256(cookie[24:]).hexdigest()[:16] if cookie[24:] else '-'
+    # The text.
+    return f'alac:{frame}:{depth}:{mult}:{history}:{limit}:{channels}:{rate}:{rest}'
+
+
+# join_audio_setup_hash: the join setup hash of one AAC or ALAC track in a file. Inputs: the file and the probed track. Output:
+# text (see aac_setup_hash, alac_setup_hash) or None when it cannot be read. Side effect: runs ffprobe once.
+def join_audio_setup_hash(path, track):
+    # The raw setup bytes of the track.
+    setup = ffprobe_bytes(run(tool('ffprobe'), '-v', 'error', '-select_streams', str(track['index']), '-show_data',
+                              '-show_entries', 'stream=extradata', '-of', 'default=nw=1', str(path)))
+    # The hash for the codec.
+    return aac_setup_hash(setup) if track.get('codec_name') == 'aac' else alac_setup_hash(setup)
+
+
 # Probe a clip for joining. MPEG-2 clips that repeat their sequence header inside the video
 # may differ in declared bit rate, because the decoder reads each clip's own header.
 # join_probe: probes one clip and prepares it for joining. Input: file path. Output: the probe dict with
@@ -24707,6 +24764,14 @@ def join_probe(path):
             track['join_setup_hash'] = flac_setup_hash(ffprobe_bytes(run(
                 tool('ffprobe'), '-v', 'error', '-select_streams', str(track['index']), '-show_data', '-show_entries',
                 'stream=extradata', '-of', 'default=nw=1', str(path))), track)
+            # Done with this track.
+            continue
+        # AAC and ALAC: the part of the setup data that decides whether two tracks can share one output track (#661).
+        if track.get('codec_name') in ('aac', 'alac'):
+            # The hash, or None when the setup data cannot be read (then the raw hash stays in force).
+            if found := join_audio_setup_hash(path, track):
+                # Store it in place of the raw setup hash.
+                track['join_setup_hash'] = found
             # Done with this track.
             continue
         # Only HEVC and MPEG-2 need a setup hash; skip other codecs.
@@ -26213,7 +26278,7 @@ def trim_join_clip(source, movie, start, end, folder, packets=None, quicktime=Fa
 
 # Audio formats that can be produced to match another clip.
 # Audio formats a clip's sound can be converted to when joining needs the clips to match: code name to the name people see.
-JOIN_AUDIO_TARGETS = {'ac3': 'Dolby Digital', 'eac3': 'Dolby Digital Plus', 'dts': 'DTS',
+JOIN_AUDIO_TARGETS = {'ac3': 'Dolby Digital', 'eac3': 'Dolby Digital Plus', 'dts': 'DTS', 'aac': 'AAC', 'alac': 'ALAC',
                       'pcm_s16le': 'PCM 16-bit', 'pcm_s24le': 'PCM 24-bit', 'flac': 'FLAC'}
 
 
@@ -26227,10 +26292,10 @@ LOSSLESS_FLAC = -2
 LOSSLESS_CHOICES = (LOSSLESS_AUDIO, LOSSLESS_FLAC)
 
 
-# is_lossless_target: True when a join audio target keeps the sound exactly (PCM or FLAC). Input: codec name.
+# is_lossless_target: True when a join audio target keeps the sound exactly (PCM, FLAC or ALAC). Input: codec name.
 def is_lossless_target(codec):
-    # PCM comes in many widths, all named pcm_...; FLAC is the one other lossless target.
-    return str(codec).startswith('pcm_') or codec == 'flac'
+    # PCM comes in many widths, all named pcm_...; FLAC and ALAC are the other lossless targets.
+    return str(codec).startswith('pcm_') or codec in ('flac', 'alac')
 
 
 # Frame settings read from a source track, kept so the gate does not run ffprobe again for the same track (#661).
@@ -26311,6 +26376,151 @@ def join_dts_reason(track, container='.mkv'):
     return None
 
 
+# The speaker names that mean the same speakers, written by side or by back (a Dolby 5.1 is called 5.1(side), an AAC one 5.1).
+# Moving a track between two of these names only relabels it; no sound moves.
+JOIN_SAME_SPEAKER_NAMES = (frozenset(('5.1', '5.1(side)')), frozenset(('5.0', '5.0(side)')),
+                           frozenset(('quad', 'quad(side)')))
+
+
+# join_same_speakers: True when two speaker layout names are the same or only differ by side and back (see JOIN_SAME_SPEAKER_NAMES).
+# Inputs: two layout names (either may be None). Output: bool. Pure.
+def join_same_speakers(first, second):
+    # Both must be known; the same name is the same speakers.
+    return bool(first and second) and (first == second or any({first, second} <= group for group in JOIN_SAME_SPEAKER_NAMES))
+
+
+# join_reshuffle_reason: why AAC or ALAC cannot take this track's speakers without moving sound between them, or None. These
+# two encoders only hold some arrangements, and FFmpeg quietly mixes any other into one it holds (a 7.1 into a 7.1(wide)), so a
+# track whose channel count is the target's but whose speakers differ is refused instead (D-486). A different channel count is
+# decided by the speaker choice (speaker_blocker). Inputs: the clip's track, the matched track, the target's name. Output: sentence or None.
+def join_reshuffle_reason(track, target, name):
+    # A different channel count is the speaker choice's to decide.
+    if track.get('channels') != target.get('channels'):
+        # Not decided here.
+        return None
+    # The two layout names (unnamed six or eight channel PCM read as 5.1 or 7.1).
+    old, new = speaker_layout(track), speaker_layout(target)
+    # One or two channels are never reshuffled.
+    if (track.get('channels') or 0) <= 2 or join_same_speakers(old, new):
+        # Fine.
+        return None
+    # Plain wording: name both arrangements.
+    count = f'{track.get("channels")} channels'
+    # Both names, or the counts when a layout is not named.
+    return (f'{name} would move sound between speakers for this track ({old or count} to {new or count}), '
+            'so it is not converted to it.')
+
+
+# join_made_setup_hash: the join setup hash of a short AAC or ALAC clip made the way a join makes it, so the setup data a join would
+# write can be compared with the track it must continue. Inputs: codec ('aac' or 'alac'), speaker layout name, sample rate, bit
+# depth (ALAC) and channel count. Output: the hash, or None when the encoder cannot make it. Side effects: runs ffmpeg and ffprobe
+# once for each distinct set of arguments, then remembers the answer.
+@lru_cache(maxsize=None)
+def join_made_setup_hash(codec, layout, rate, depth, channels):
+    # A throw-away folder for the quarter-second clip.
+    with tempfile.TemporaryDirectory() as folder:
+        # The clip.
+        made = Path(folder) / 'made.mkv'
+        # Silence is enough: the setup data does not depend on the sound.
+        command = [tool('ffmpeg'), '-v', 'error', '-nostdin', '-f', 'lavfi', '-i', f'anullsrc=r={rate}:cl={layout}', '-t', '0.25',
+                   '-c:a', codec, '-ar', str(rate), '-ac', str(channels), '-channel_layout', layout]
+        # AAC is given its bit rate; ALAC its sample size, as a join gives them.
+        command += (['-b:a', str(join_target_rate({'codec_name': 'aac', 'channels': channels}))] if codec == 'aac'
+                    else ['-sample_fmt', 's16p' if depth == 16 else 's32p', '-bits_per_raw_sample', str(depth)])
+        # Make it and read the setup data back.
+        try:
+            # Make the clip.
+            run(*command, str(made))
+            # Its sound track.
+            written = next(track for track in probe(made)['streams'] if track['codec_type'] == 'audio')
+            # The hash.
+            return join_audio_setup_hash(made, written)
+        # The encoder cannot make it (or the clip could not be read).
+        except (RuntimeError, ValueError, StopIteration, OSError):
+            # Nothing to compare.
+            return None
+
+
+# join_setup_layout: the speaker layout name an AAC or ALAC encoder must be given so its setup data equals the matched track's, or None
+# when no name gives the same setup data. AAC writes a full speaker description (a PCE) for 5.1(side) and none for 5.1, and both
+# are called 5.1 by ffprobe, so the track's own name and its side or back twin are both tried (measured, 21 December 2026). The
+# setup data of the track is compared with that of a short clip made the way the join makes it (join_made_setup_hash). A track
+# whose own hash was not read (a made-up track, or setup data that cannot be read) is not judged: its own layout name is returned.
+# Input: the matched track (probe dict). Output: a layout name or None.
+def join_setup_layout(track):
+    # The layout the track states.
+    layout = join_track_signature(track)['channel_layout']
+    # Not read: nothing to compare.
+    if not track.get('join_setup_hash'):
+        # The track's own name (the join's own check of the written track still applies).
+        return layout
+    # An unnamed arrangement cannot be asked of the encoder.
+    if not layout:
+        # No name to use.
+        return None
+    # The track's own name first, then the one that differs only by side or back.
+    twins = [name for group in JOIN_SAME_SPEAKER_NAMES if layout in group for name in sorted(group) if name != layout]
+    # Try each.
+    for name in [layout, *twins]:
+        # What the join would write for that name.
+        made = join_made_setup_hash(track['codec_name'], name, int(track.get('sample_rate') or 0), join_flac_depth(track),
+                                    int(track.get('channels') or 0))
+        # The same setup data: it can be continued.
+        if made == track['join_setup_hash']:
+            # Use this name.
+            return name
+    # No name gives the same setup data.
+    return None
+
+
+# join_setup_reason: why the setup data a join would write for AAC or ALAC differs from the track it must continue, or None.
+# Input: the matched track (probe dict) and the target's name. Output: sentence or None.
+def join_setup_reason(track, name):
+    # A name that gives the same setup data exists (or the track is not judged).
+    if join_setup_layout(track):
+        # Fine.
+        return None
+    # Plain wording.
+    return (f'the {name} made here has other setup data than this track (a different encoder, or a setting a player needs), '
+            'so the join could not continue it.')
+
+
+# join_aac_reason: why AAC cannot be made to match this track, or None when it can (#661, D-492). Only AAC-LC, the ordinary kind, is
+# written (HE-AAC, xHE-AAC and the others are different formats FFmpeg's encoder does not write). AAC is carried by MKV, MP4 and
+# MOV, each checked with a real join (21 December 2026). Inputs: the track to match (probe dict) and the output extension.
+# Output: one plain sentence, or None. The speakers, rate and labels are judged by the gate.
+def join_aac_reason(track, container='.mkv'):
+    # What FFprobe calls this AAC: LC is the ordinary kind.
+    profile = str(track.get('profile') or '')
+    # Anything else is another AAC format.
+    if profile != 'LC':
+        # Plain wording that names the format.
+        return f'{profile or "This kind of AAC"} cannot be produced here, only AAC-LC (the ordinary kind of AAC) can.'
+    # Containers that hold it.
+    if container != '.mkv' and container not in QUICKTIME_EXTENSIONS:
+        # Plain wording.
+        return 'AAC can only be written into MKV, MP4 or MOV files.'
+    # The setup data must be the same as the track's.
+    return join_setup_reason(track, 'AAC')
+
+
+# join_alac_reason: why ALAC cannot be made to match this track, or None when it can (#661, D-492). ALAC sound packets are 4096
+# samples with a shorter last one, which this app cannot line up in an MP4 or MOV join (check_join_sound refuses it), so ALAC is
+# offered for MKV only, as FLAC is. A depth other than 16 or 24 bits cannot be made. Inputs: the track to match and the output
+# extension. Output: one plain sentence, or None.
+def join_alac_reason(track, container='.mkv'):
+    # MP4 and MOV cannot line ALAC sound up.
+    if container != '.mkv':
+        # Plain wording that names where it can go.
+        return 'ALAC sound cannot be lined up in an MP4 or MOV join yet. Choose MKV, or another way to match the sound.'
+    # Only 16 and 24 bits.
+    if join_flac_depth(track) not in (16, 24):
+        # Plain wording.
+        return f'ALAC at {join_flac_depth(track)} bits per sample cannot be made here, only 16 or 24.'
+    # The setup data must be the same as the track's.
+    return join_setup_reason(track, 'ALAC')
+
+
 # join_spatial_view: a copy of a probed track in which spatial sound ffprobe does not name is named, so the central gate sees it:
 # IAMF (it is a group of streams, not a codec name) and DTS-UHD. Inputs: the track and its clip's probe dict (None when
 # unknown). Output: a track dict.
@@ -26367,7 +26577,7 @@ def join_gate(source, track, target, reference_source=None, reference_track=None
     # Ask the gate with the track's own frame settings.
     # DTS holds fewer speaker arrangements than the other targets, so the gate judges its speakers and rate as well.
     answer = reencode.join_target_gate(view, join_track_settings(source, track), target['codec_name'],
-                                       shape=target['codec_name'] == 'dts')
+                                       shape=target['codec_name'] in ('dts', 'aac', 'alac'))
     # Only a Dolby target with a known matched file copies settings from somewhere else.
     if target['codec_name'] not in JOIN_DOLBY_BIT_RATES or reference_source is None or reference_track is None:
         # Nothing more to compare.
@@ -26445,10 +26655,26 @@ JOIN_DOLBY_BIT_RATES = {'ac3': 640_000, 'eac3': 768_000}
 # The bit rate of every lossy format a join makes: the Dolby rates above, and 1509 kbit/s for DTS (the usual full-rate DTS core
 # figure, D-009; FFmpeg's encoder takes 32 to 3840 kbit/s and ffprobe reports 1509 as 1536).
 JOIN_TARGET_BIT_RATES = {**JOIN_DOLBY_BIT_RATES, 'dts': 1_509_000}
+# The bit rate AAC is made at, by number of channels (bits per second). FFmpeg's own AAC encoder is plainer than Apple's, so these
+# are generous: 192 kbit/s stereo, 448 kbit/s for 5.1 (about 75 kbit/s a channel), 576 kbit/s for 7.1. The highest rate AAC allows is
+# 288 kbit/s a channel, which none of these come near. AAC is lossy, so the Run Log names a conversion of lossy sound as a second
+# round of compression.
+JOIN_AAC_BIT_RATES = {1: 96_000, 2: 192_000, 3: 256_000, 4: 320_000, 5: 384_000, 6: 448_000, 7: 512_000, 8: 576_000}
+
+
+# join_target_rate: the bit rate (bits per second) a lossy join target is made at, or None for a lossless one. Inputs: the target's
+# probe dict (its codec_name and channels). Output: int or None.
+def join_target_rate(target):
+    # AAC depends on the channel count.
+    if target.get('codec_name') == 'aac':
+        # The table's rate for that many channels (the largest known when more).
+        return JOIN_AAC_BIT_RATES.get(int(target.get('channels') or 2), JOIN_AAC_BIT_RATES[8])
+    # Dolby and DTS have one rate each.
+    return JOIN_TARGET_BIT_RATES.get(target.get('codec_name'))
 # The start-up delay of each lossy encoder, in samples, measured on FFmpeg 9.1 (20 December 2026): the decoded sound comes out
 # this many samples after the sound that went in. Dolby Digital and Dolby Digital Plus 256 (5.3 ms at 48 kHz), DTS 512 (10.7 ms).
 # Only some of it is removed by hand: see JOIN_ENCODER_TRIM.
-JOIN_ENCODER_DELAY = {'ac3': 256, 'eac3': 256, 'dts': 512}
+JOIN_ENCODER_DELAY = {'ac3': 256, 'eac3': 256, 'dts': 512, 'aac': 1024}
 # The part of that delay the join removes itself, by dropping that many samples from the start of what the encoder is given.
 # FFmpeg's Dolby encoders already RECORD their 256-sample delay in the file (the track's initial padding: MKV codec delay, MP4
 # edit list) and the join keeps that offset by placing the pictures 5 ms later, so trimming again would play converted Dolby
@@ -26457,7 +26683,7 @@ JOIN_ENCODER_DELAY = {'ac3': 256, 'eac3': 256, 'dts': 512}
 JOIN_ENCODER_TRIM = {'dts': 512}
 # The delay each encoder RECORDS in the file for a player to skip. A bare decode of the written packets (which is what the
 # decoded-sync check does) still shows it, so the check expects exactly this many samples of lag and no more.
-JOIN_RECORDED_DELAY = {'ac3': 256, 'eac3': 256, 'dts': 0}
+JOIN_RECORDED_DELAY = {'ac3': 256, 'eac3': 256, 'dts': 0, 'aac': 1024}
 # The encoders that do not hand back the last delay's worth of sound when they finish (measured: DTS ends 512 samples early),
 # so that many silent samples are added at the end of what they are given.
 JOIN_ENCODER_TAIL = frozenset({'dts'})
@@ -27275,7 +27501,7 @@ def silence_format(template):
     # Use the template's own format when this app can write it and it is not object audio.
     # FLAC is a conversion target (#661) but silence is never made as FLAC: its checksum and length would differ from the clip's.
     # DTS is a join target too, but silence is not made as DTS either: a track with no clip behind it stays uncompressed.
-    if template.get('codec_name') in JOIN_AUDIO_TARGETS and template.get('codec_name') not in ('flac', 'dts') and not has_object_audio(template):
+    if template.get('codec_name') in JOIN_AUDIO_TARGETS and template.get('codec_name') not in ('flac', 'dts', 'aac', 'alac') and not has_object_audio(template):
         # Same format.
         return template
     # Otherwise 24-bit uncompressed PCM, clearing the details that no longer apply (dict() copy with changes).
@@ -27606,6 +27832,14 @@ def compare_join_clip(source, movie, reference, speakers='keep', reference_sourc
         elif expected.get('codec_name') == 'dts' and (reason := join_dts_reason(expected, container)):
             # Block: the wanted format cannot be produced.
             blocking.append(f'{source.name} audio differs, and {reason}')
+        # Only plain AAC-LC, in a container that holds it, with setup data a join can continue (#661).
+        elif expected.get('codec_name') == 'aac' and (reason := join_aac_reason(expected, container)):
+            # Block: the wanted format cannot be produced.
+            blocking.append(f'{source.name} audio differs, and {reason}')
+        # ALAC, in MKV only, at a depth it can be made at, with setup data a join can continue (#661).
+        elif expected.get('codec_name') == 'alac' and (reason := join_alac_reason(expected, container)):
+            # Block: the wanted format cannot be produced.
+            blocking.append(f'{source.name} audio differs, and {reason}')
         # Dolby Digital formats hold at most 5.1 here, so more than 6 channels cannot be produced.
         elif expected.get('codec_name') in {'ac3', 'eac3'} and (expected.get('channels') or 0) > 6:
             # Block.
@@ -27623,6 +27857,11 @@ def compare_join_clip(source, movie, reference, speakers='keep', reference_sourc
         elif blocker := speaker_blocker(source, track, expected, speakers) or auro_blocker(source, track, expected):
             # Block with that message.
             blocking.append(blocker)
+        # AAC and ALAC hold only some speaker arrangements, and FFmpeg would quietly mix any other into one of them (#661).
+        elif expected.get('codec_name') in ('aac', 'alac') and (
+                reason := join_reshuffle_reason(track, expected, JOIN_AUDIO_TARGETS[expected['codec_name']])):
+            # Block, naming the clip.
+            blocking.append(f'{source.name}: {reason}')
         # FLAC can only be made where the output container holds it, at a depth it can be made at (#661).
         elif expected.get('codec_name') == 'flac' and (reason := join_flac_reason(expected, container)
                                                        or join_flac_depth_reason(expected)):
@@ -27634,6 +27873,10 @@ def compare_join_clip(source, movie, reference, speakers='keep', reference_sourc
             blocking.extend(f'{source.name}: {reason}' for reason in gate['reasons'])
         # Everything checks out.
         else:
+            # AAC and ALAC are written with the speaker name that gives the matched track's own setup data.
+            if expected.get('codec_name') in ('aac', 'alac'):
+                # Carry it on the target so the conversion uses it.
+                expected = dict(expected, encode_layout=join_setup_layout(expected))
             # Record the pair: this track is to be converted to the reference track's format.
             conversions.append((track, expected))
     # Return the conversions and the blocking messages.
@@ -27653,7 +27896,7 @@ def join_flac_depth_reason(target):
     # Stated depths other than 16 and 24 cannot be made.
     if join_flac_depth(target) not in (16, 24):
         # Plain wording.
-        return f'FLAC at {join_flac_depth(target)} bits per sample cannot be made here, only 16 or 24.'
+        return f'{JOIN_AUDIO_TARGETS.get(target.get("codec_name"), "FLAC")} at {join_flac_depth(target)} bits per sample cannot be made here, only 16 or 24.'
     # Fine.
     return None
 
@@ -27774,18 +28017,12 @@ def join_audio_format(movie):
                       sort_keys=True)
 
 
-# Order clips so the audio format covering the most running time comes first.
-# clips_by_format_coverage: orders clips so that the audio format covering the most running time comes first.
-# Inputs: probe dicts, durations. Output: list of clip numbers.
-def clips_by_format_coverage(movies, durations):
-    # Total running time per audio format.
-    totals = {}
-    # Each clip with its length.
-    for movie, length in zip(movies, durations):
-        # Add the length to that format's total (dict.get supplies 0 the first time).
-        totals[join_audio_format(movie)] = totals.get(join_audio_format(movie), 0) + length
-    # Sort by largest total first, then longer clip, then lowest number.
-    return sorted(range(len(movies)), key=lambda i: (-totals[join_audio_format(movies[i])], -durations[i], i))
+# Order clips so the single longest clip comes first (D-492: the pre-selected audio format is the longest clip's, not the one
+# covering the most running time in total; with two clips they are the same).
+# clips_by_longest: orders clips longest first, then lowest clip number. Inputs: probe dicts, durations. Output: list of clip numbers.
+def clips_by_longest(movies, durations):
+    # Longest first; a tie goes to the lowest clip number (sorted is stable and the key ends with the number).
+    return sorted(range(len(movies)), key=lambda i: (-durations[i], i))
 
 
 # speaker_note: the short phrase added to a conversion line to say what happens to the speakers.
@@ -27852,8 +28089,8 @@ def check_join_clips(sources, movies, durations, speakers='keep', container='.mk
         # Continue below (pass does nothing).
         pass
     # Clip numbers with the best-covered format first.
-    order = clips_by_format_coverage(movies, durations)
-    # The clip with the majority format.
+    order = clips_by_longest(movies, durations)
+    # The longest single clip: its format is the one pre-selected (D-492). (The name is kept from the earlier rule.)
     majority = order[0]
 
     # Offer conversion only when audio is the sole obstacle.
@@ -27867,7 +28104,7 @@ def check_join_clips(sources, movies, durations, speakers='keep', container='.mk
                     for line in compare_join_clip(source, without_audio(movie), without_audio(movies[majority]))[1]]
     # Lines to show, conversion options, and keys already offered.
     differences, matches, seen = [], [], set()
-    # The option matching the majority format.
+    # The option matching the longest clip's format.
     majority_option = None
     # Try each clip as the one to match.
     for reference in order:
@@ -27928,9 +28165,15 @@ def check_join_clips(sources, movies, durations, speakers='keep', container='.mk
         # Skip choices that would round lossy sound down to 16-bit PCM.
         # The same for a 16-bit FLAC to match: a lossy track is held at 24 bits in the lossless choice instead.
         if any((target['codec_name'] == 'pcm_s16le' and track.get('codec_name') != 'pcm_s16le')
-               or (target['codec_name'] == 'flac' and join_flac_depth(target) == 16 and not (
-                   track.get('codec_name') == 'pcm_s16le' or (track.get('codec_name') == 'flac' and join_flac_depth(track) == 16)))
+               or (target['codec_name'] in ('flac', 'alac') and join_flac_depth(target) == 16 and not (
+                   track.get('codec_name') == 'pcm_s16le'
+                   or (track.get('codec_name') in ('flac', 'alac') and join_flac_depth(track) == 16)))
                for _, track, target in changes):
+            # Say why an ALAC match is not offered (the FLAC and PCM ones are covered by the lossless choices beside it).
+            if any(target['codec_name'] == 'alac' for _, _, target in changes):
+                # Plain words.
+                differences.append('ALAC at 16 bits would round the sound of a clip that is not 16-bit lossless, '
+                                   'which loses quality; the 24-bit lossless choices keep it exactly.')
             # Next reference.
             continue
         # Remember the key.
@@ -27940,7 +28183,7 @@ def check_join_clips(sources, movies, durations, speakers='keep', container='.mk
         # For each change...
         for i, track, target in changes:
             # The bit rate of a Dolby or DTS target.
-            rate = JOIN_TARGET_BIT_RATES.get(target['codec_name'])
+            rate = join_target_rate(target)
             # The produced format including that rate.
             produced = dict(target, bit_rate=rate) if rate else target
             # Add a bullet line: clip, old format, new format and speaker note.
@@ -27962,6 +28205,16 @@ def check_join_clips(sources, movies, durations, speakers='keep', container='.mk
             # Plain words, as the sound check measured them.
             summary.append('DTS is made with FFmpeg\'s DTS encoder, which is marked experimental and is the plainest of the '
                            'choices. It writes the ordinary dialogue level, and no volume range instructions (night mode).')
+        # AAC is made with FFmpeg's own encoder, as AAC-LC, and carries none of the Dolby details.
+        if any(target['codec_name'] == 'aac' for _, _, target in changes):
+            # Plain words: what is made, and what AAC does not carry.
+            summary.append('AAC is made as AAC-LC (the ordinary kind) with FFmpeg\'s own encoder at a set bit rate for its speakers. '
+                           'It carries no dialogue level, marks or volume range instructions (night mode).')
+        # ALAC is lossless and carries none of the Dolby details.
+        if any(target['codec_name'] == 'alac' for _, _, target in changes):
+            # Plain words.
+            summary.append('ALAC (Apple Lossless) keeps the sound exactly. It carries no dialogue level, marks or volume range '
+                           'instructions (night mode), and can only be used in an MKV.')
         # Reassure that other audio is untouched.
         summary.append('All other audio is copied unchanged.')
         # Format names of the targets without bit depth.
@@ -27982,7 +28235,7 @@ def check_join_clips(sources, movies, durations, speakers='keep', container='.mk
                   'losses': [loss_items.make_item(phrase, movies[reference], 'MKV', name) for phrase, name in phrases]}
         # Add the option.
         matches.append(option)
-        # Remember the option that matches the format of most of the running time. It is pre-selected even when some clips are
+        # Remember the option that matches the format of the longest clip. It is pre-selected even when some clips are
         # compressed a second time (D-485); the box says so and offers the lossless choices beside it.
         if join_audio_format(movies[reference]) == join_audio_format(movies[majority]):
             # Store it.
@@ -28049,7 +28302,7 @@ def check_join_clips(sources, movies, durations, speakers='keep', container='.mk
         options = []
     # If there are options...
     if options:
-        # The recommended one: the majority match, else PCM.
+        # The recommended one: the match of the longest clip's format, else PCM.
         # Failing those, the first choice there is (a match of a clip that is not the majority, when no lossless choice can be
         # made; for example Auro-3D PCM beside Dolby sound).
         best = majority_option or pcm_option or (lossless_options[0] if lossless_options else options[0])
@@ -28352,8 +28605,8 @@ def convert_join_audio(source, movie, conversions, reference_path, folder, speak
             agree_to_losses(join_label_phrases(source, track, target, clip, movie=movie), progress, JOIN_SOUND_ADVICE)
         # DTS: the gate refuses a label it cannot write (the ordinary dialogue level is the only one), and the night-mode values
         # it never writes are a loss the person must have agreed to (D-485, D-486).
-        elif target['codec_name'] == 'dts':
-            # The gate's answer for this track and the DTS target.
+        elif target['codec_name'] in ('dts', 'aac'):
+            # The gate's answer for this track and the DTS or AAC target.
             answer = join_gate(source, track, target, movie=movie)
             # Refuse with its plain reasons; nothing is written.
             if not answer['allowed']:
@@ -28392,8 +28645,8 @@ def convert_join_audio(source, movie, conversions, reference_path, folder, speak
             continue
         # Target codec.
         codec = target['codec_name']
-        # Target channel layout.
-        layout = join_track_signature(target)['channel_layout']
+        # Target channel layout (AAC and ALAC: the name that gives the matched track's setup data).
+        layout = target.get('encode_layout') or join_track_signature(target)['channel_layout']
         # Set codec, sample rate and channel count.
         command.extend((f'-c:{number}', codec, f'-ar:{number}', str(target['sample_rate']),
                         f'-ac:{number}', str(target['channels'])))
@@ -28401,14 +28654,14 @@ def convert_join_audio(source, movie, conversions, reference_path, folder, speak
         if layout:
             # ...set it.
             command.extend((f'-channel_layout:{number}', layout))
-        # FLAC is made at the depth of the FLAC being matched (16 or 24 bits); a stream cannot change depth part way (#661).
-        if codec == 'flac':
+        # FLAC and ALAC are made at the depth of the one being matched (16 or 24 bits); a stream cannot change depth part way (#661).
+        if codec in ('flac', 'alac'):
             # Refuse a depth that cannot be made, before encoding.
             if reason := join_flac_depth_reason(target):
                 # Plain message naming the clip.
                 raise ValueError(f'{source.name}: {reason}')
-            # 16 bits as 16-bit samples; 24 bits as 32-bit samples that hold 24 bits.
-            command.extend((f'-sample_fmt:{number}', 's16' if join_flac_depth(target) == 16 else 's32',
+            # 16 bits as 16-bit samples; 24 bits as 32-bit samples that hold 24 bits (ALAC's encoder takes planar samples only).
+            command.extend((f'-sample_fmt:{number}', ('s16' if join_flac_depth(target) == 16 else 's32') + ('p' if codec == 'alac' else ''),
                             f'-bits_per_raw_sample:{number}', str(join_flac_depth(target))))
         # Track number.
         index = track['index']
@@ -28434,8 +28687,8 @@ def convert_join_audio(source, movie, conversions, reference_path, folder, speak
         # Text for the progress line about copied Dolby settings.
         note = ''
         # Bit rate for Dolby targets, if any.
-        rate = JOIN_TARGET_BIT_RATES.get(codec)
-        # Dolby and DTS are made at a set bit rate.
+        rate = join_target_rate(target)
+        # Dolby, DTS and AAC are made at a set bit rate.
         if rate:
             # Set the bit rate.
             command.extend((f'-b:{number}', str(rate)))
@@ -28488,7 +28741,7 @@ def convert_join_audio(source, movie, conversions, reference_path, folder, speak
         written = result['streams'][positions[index]]
         # The codec, channels and sample rate must be as approved, and a FLAC must have the approved depth.
         if any(str(written.get(key)) != str(target.get(key)) for key in ('codec_name', 'channels', 'sample_rate')) or (
-                target['codec_name'] == 'flac' and join_flac_depth(written) != join_flac_depth(target)):
+                target['codec_name'] in ('flac', 'alac') and join_flac_depth(written) != join_flac_depth(target)):
             # Refuse.
             raise ValueError(f'{source.name}: the converted track does not have the approved format.')
         # The speaker layout must be as approved too: a layout that was folded down is refused before it is published.
@@ -28551,7 +28804,7 @@ def convert_join_audio(source, movie, conversions, reference_path, folder, speak
                 # Refuse.
                 raise ValueError(f'{source.name}: the converted audio changed sync with the video.')
             # The raw format both sides are compared in: the PCM target itself, or 24-bit for FLAC.
-            raw = (f'pcm_s{join_flac_depth(target)}le') if codec == 'flac' else codec
+            raw = (f'pcm_s{join_flac_depth(target)}le') if codec in ('flac', 'alac') else codec
             # Bytes per sample frame: bit depth from the raw format name (pcm_s24le) over 8, times channels.
             width = int(raw[5:7]) // 8 * int(target['channels'])
             # Prove the samples are the original ones, with silence only before and after.
@@ -28727,11 +28980,15 @@ def join_far_lag(first, second, reach, block=16):
 # the Run Log. Raises ValueError when it is more than 2 ms out. Side effects: runs ffmpeg, makes and removes one work file.
 def verify_decoded_sync(source, original, mix, output, position, written, folder, seconds=None):
     # The bare stream formats ffmpeg writes: Dolby Digital, Dolby Digital Plus and DTS.
-    fmt = {'ac3': 'ac3', 'eac3': 'eac3', 'dts': 'dts'}[written['codec_name']]
+    # AAC is copied into a bare Matroska file instead (ADTS cannot say every speaker arrangement, for example 7.1) and read back with
+    # the decoder told not to skip the start-up samples the file records, which shows the same lag a bare stream does.
+    fmt = {'ac3': 'ac3', 'eac3': 'eac3', 'dts': 'dts', 'aac': 'matroska'}[written['codec_name']]
+    # What goes before the input when the copy is read: its format, or the decoder option that keeps the recorded start-up samples.
+    reading = ['-flags2', '+skip_manual'] if fmt == 'matroska' else ['-f', fmt]
     # The delay the file records for this encoder, which the bare decode still shows.
     recorded = JOIN_RECORDED_DELAY[written['codec_name']]
     # The converted packets as a bare stream, in the work folder.
-    bare = folder / f'sync-{position}.{fmt}'
+    bare = folder / f'sync-{position}.{"mka" if fmt == "matroska" else fmt}'
     # The sample rate of the sound, for turning samples into milliseconds.
     rate = int(written['sample_rate'])
     # Where each measured window starts (seconds into the sound): the start, and the last 4 seconds when the sound is longer.
@@ -28751,7 +29008,7 @@ def verify_decoded_sync(source, original, mix, output, position, written, folder
             first = join_mono_samples([*full_range_decode_options([original]), '-i', str(source)],
                                       ['-map', f'0:{original["index"]}'], mix, skip=start)
             # The converted packets decoded the same way.
-            second = join_mono_samples(['-f', fmt, *full_range_decode_options([dict(written, index=0)]), '-i', str(bare)],
+            second = join_mono_samples([*reading, *full_range_decode_options([dict(written, index=0)]), '-i', str(bare)],
                                        [], None, skip=start)
             # Lined up within what any encoder adds, around what this one records.
             measured = join_sound_lag(first, second, 1200, recorded)
@@ -28761,7 +29018,7 @@ def verify_decoded_sync(source, original, mix, output, position, written, folder
                 first = join_mono_samples([*full_range_decode_options([original]), '-i', str(source)],
                                           ['-map', f'0:{original["index"]}'], mix, skip=start, channel=0)
                 # The converted one.
-                second = join_mono_samples(['-f', fmt, *full_range_decode_options([dict(written, index=0)]), '-i', str(bare)],
+                second = join_mono_samples([*reading, *full_range_decode_options([dict(written, index=0)]), '-i', str(bare)],
                                            [], None, skip=start, channel=0)
                 # Measured again; the better of the two readings is kept.
                 again = join_sound_lag(first, second, 1200, recorded)
@@ -34328,8 +34585,8 @@ def build_join(sources, movies, trims, methods, attempt_folder, plan, early):
             at('Converting the approved audio')
             # Lossless means converting to PCM, or to FLAC.
             if reference in LOSSLESS_CHOICES:
-                # The clip whose format covers the most running time is the reference.
-                majority = clips_by_format_coverage(
+                # The longest single clip is the reference (D-492).
+                majority = clips_by_longest(
                     movies, [Fraction(movie['format'].get('duration') or 0) for movie in movies])[0]
                 # Plan the PCM conversions and the differences that block the join.
                 plans, blocked = plan_lossless_audio(sources, movies, majority, speakers, reference == LOSSLESS_FLAC, extension)

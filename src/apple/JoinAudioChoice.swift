@@ -1,7 +1,7 @@
 // The join audio box's pre-selected answer (a Setting) and the rules for which losses a chosen answer asks the person to agree to.
 // Copyright © 2026 MWBM Partners. All rights reserved.
 
-// Decisions D-485 (DTS may be made, the matching format is pre-selected), D-486 (night-mode values are an agreed loss), D-487 (the box
+// Decisions D-485 (DTS may be made, the matching format is pre-selected), D-492 (the pre-selected format is the single longest clip's), D-486 (night-mode values are an agreed loss), D-487 (the box
 // asks each time; a Setting only chooses the pre-selected answer), D-489 and D-491 (labels and default downmix levels are agreed
 // losses). Plan: docs/plans/join-audio-match.md, stage 4, issue #661.
 //
@@ -16,7 +16,8 @@ import Foundation // Decodable, String
 /// An enum with no cases is only a namespace. The Setting never skips the box (D-487): it only decides which radio button is on
 /// when the box opens, and the person can always pick another.
 enum JoinAudioChoice {
-    /// The settings key holding the text value ("majority", "flac" or "pcm"). A missing or unknown value reads as "majority".
+    /// The settings key holding the text value ("majority", "flac" or "pcm"). A missing or unknown value reads as "majority". The stored
+    /// value "majority" (a name from the earlier rule) now means "match the format of the longest clip" (D-492), so nothing stored needs changing.
     static let key = "join.audioPreselect"
     /// The worker's number for "convert every clip to lossless PCM" (`LOSSLESS_AUDIO` in the worker).
     static let pcmReference = -1
@@ -34,16 +35,16 @@ enum JoinAudioChoice {
         switch value {
         case "flac": return "Lossless FLAC (about half the size of PCM)"
         case "pcm": return "Lossless PCM (uncompressed, the largest)"
-        default: return "Match the format of most of the running time (Recommended)"
+        default: return "Match the format of the longest clip (Recommended)"
         }
     }
 
     /// The plain-English note under the Setting. It says what the Setting does and what it never does.
     static let note = "Chooses which answer is already selected when the box \"Choose how to join the audio\" opens. The box is still shown every time, and you can pick another answer there."
     /// The longer explanation under the Setting, with every term defined.
-    static let noteDetail = "When clips have different sound, joining asks you how to make it match. \"Match the format of most of the running time\" "
-        + "converts only the shorter clips to the format the longest part of the join already uses; those clips are compressed a second time, "
-        + "so a little quality is lost for good. Lossless FLAC and lossless PCM keep the sound exactly as it is, but FLAC (an MKV-only format) is "
+    static let noteDetail = "When clips have different sound, joining asks you how to make it match. \"Match the format of the longest clip\" "
+        + "converts the other clips to the format the single longest clip already has (Dolby Digital, DTS, AAC, ALAC and FLAC can all be made); "
+        + "a clip whose sound is already compressed is compressed a second time, so a little quality is lost for good. Lossless FLAC and lossless PCM keep the sound exactly as it is, but FLAC (an MKV-only format) is "
         + "about half the size of PCM (uncompressed sound). Neither lossless choice can hold small labels some tracks carry (for example a dialogue "
         + "level, which says how loud speech is meant to be). If the answer you chose here cannot be offered for this join, the answer the app "
         + "recommends is selected instead and the box says why the other was not offered."
@@ -56,7 +57,7 @@ enum JoinAudioChoice {
     static func preselectedIndex(references: [Int], recommended: Int?, setting stored: String?) -> Int {
         // The worker's own recommendation, or the first choice.
         let fallback = recommended.flatMap { references.indices.contains($0) ? $0 : nil } ?? 0
-        // The lossless number the Setting asks for, or nil for "match the format of most of the running time".
+        // The lossless number the Setting asks for, or nil for "match the format of the longest clip".
         let wanted: Int?
         switch setting(stored: stored) {
         case "flac": wanted = flacReference

@@ -598,6 +598,14 @@ _DOLBY_LAYOUTS = frozenset(('mono', 'stereo', '3.0(back)', '3.0', 'quad(side)', 
                             '3.1', '4.1', '5.1(side)', '5.1'))
 # FFmpeg's DTS core encoder ('dca') takes only these (measured), at most 48 kHz.
 _DTS_LAYOUTS = frozenset(('mono', 'stereo', 'quad(side)', '5.0(side)', '5.1(side)'))
+# FFmpeg's native AAC encoder ('aac') writes these arrangements under exactly the name given (measured on FFmpeg 9.1, 21 December
+# 2026: any other name is silently relabelled or mixed into one of these, for example 5.1(side) is written as 5.1). Sample rates
+# 7350 Hz to 96000 Hz.
+_AAC_LAYOUTS = frozenset(('mono', 'stereo', '2.1', '3.0', '3.0(back)', '4.0', 'quad', '3.1', '4.1', '5.0', '5.1', '7.0', '7.1',
+                          '7.1(wide)'))
+_AAC_RATES = (7350, 8000, 11025, 12000, 16000, 22050, 24000, 32000, 44100, 48000, 64000, 88200, 96000)
+# FFmpeg's ALAC encoder ('alac') takes only these (its own list; anything else is mixed into one of them). Any sample rate.
+_ALAC_LAYOUTS = frozenset(('mono', 'stereo', '3.0', '4.0', '5.0', '5.1', '6.1(back)', '7.1(wide)'))
 # The one table: target code -> name, lossy or not, speaker arrangements (None = any up to `max_channels`), sample rates,
 # and what it carries. Dolby targets copy every Dolby setting (see `carried`) FROM THE FILE BEING MATCHED, so for them True
 # means "can be written"; whether the source's own value survives is decided by `dolby_copy_differences`. The DTS core encoder writes a fixed header
@@ -615,6 +623,16 @@ JOIN_TARGET_CARRIES = {
             'rates': (8000, 11025, 12000, 16000, 22050, 24000, 32000, 44100, 48000),
             'carries': {'dialnorm': 'default', 'surround_mark': False, 'headphone_mark': False, 'surround_ex': False,
                         'downmix': False, 'details': False}},
+    # AAC and ALAC (Apple's lossless format) carry none of the Dolby or DTS labels: no dialogue level, marks, downmix levels or
+    # night-mode values (measured: neither encoder has an option for any of them), so a labelled source gives a refusal for AAC
+    # (lossy: the labels would be lost without the person being able to keep the sound exact) and a listed loss for ALAC (lossless,
+    # D-489), as for FLAC.
+    'aac': {'name': 'AAC', 'lossy': True, 'layouts': _AAC_LAYOUTS, 'max_channels': 8, 'rates': _AAC_RATES,
+            'carries': {'dialnorm': 'default', 'surround_mark': False, 'headphone_mark': False, 'surround_ex': False,
+                        'downmix': False, 'details': False}},
+    'alac': {'name': 'ALAC', 'lossy': False, 'layouts': _ALAC_LAYOUTS, 'max_channels': 8, 'rates': None,
+             'carries': {'dialnorm': 'default', 'surround_mark': False, 'headphone_mark': False, 'surround_ex': False,
+                         'downmix': False, 'details': False}},
     'flac': {'name': 'FLAC', 'lossy': False, 'layouts': None, 'max_channels': 8, 'rates': None,
              'carries': {'dialnorm': 'default', 'surround_mark': False, 'headphone_mark': False, 'surround_ex': False,
                          'downmix': False, 'details': False}},

@@ -647,16 +647,20 @@ class MatchingTests(unittest.TestCase):
         self.assertEqual([option['reference'] for option in result['options']],
                          [worker.LOSSLESS_AUDIO, 0, worker.LOSSLESS_FLAC])
 
-    # Scenario: three clips, two PCM and one ac3. The PCM format wins because two clips use it.
-    def test_majority_counts_all_clips_in_a_format(self):
+    # Scenario: three clips, two PCM and one ac3. The single longest clip decides (D-492), not the format covering most of the time:
+    # the 100 s ac3 clip is longest, so it is the clip to match even though two PCM clips share 120 s between them.
+    def test_the_single_longest_clip_decides_not_the_format_covering_most_time(self):
         # Three file names.
         names = [Path(n) for n in ('a.mkv', 'b.mkv', 'c.mkv')]
         # Two clips with 24-bit PCM, one with ac3.
         movies = [clip(audio('pcm_s24le')), clip(audio('ac3')), clip(audio('pcm_s24le'))]
         # Check with durations 60, 100 and 60 s.
         result = worker.check_join_clips(names, movies, [Fraction(60), Fraction(100), Fraction(60)])
-        # The first option refers to one of the PCM clips (0 or 2).
-        self.assertIn(result['options'][0]['reference'], (0, 2))
+        # The first option refers to the longest clip (the ac3 one, number 1).
+        self.assertEqual(result['options'][0]['reference'], 1)
+        # When a PCM clip is the longest one the PCM format is the one matched (clip 0 or 2).
+        result = worker.check_join_clips(names, movies, [Fraction(110), Fraction(100), Fraction(60)])
+        self.assertEqual(result['options'][0]['reference'], 0)
 
     # Scenario: a clip with an Auro-3D track (by title, then by the 'auro' mark) may be converted only to lossless 24-bit PCM, never lossy.
     def test_auro_audio_only_becomes_24_bit_pcm(self):

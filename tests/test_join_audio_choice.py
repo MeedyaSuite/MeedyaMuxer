@@ -37,8 +37,9 @@ class JoinAudioChoiceSource(unittest.TestCase):
         self.assertIn('@AppStorage(JoinAudioChoice.key) private var audioPreselect = "majority"', APP)
         self.assertIn('"When joined audio must be converted, select first"', APP)
         self.assertIn('UserDefaults.standard.string(forKey: JoinAudioChoice.key)', function('private func chooseAudioConversion('))
-        # The default is "match the format of most of the running time" (D-487).
-        self.assertIn('Match the format of most of the running time (Recommended)', PURE)
+        # The default is "match the format of the longest clip" (D-492, which replaced the running-time rule of D-487).
+        self.assertIn('Match the format of the longest clip (Recommended)', PURE)
+        self.assertNotIn('most of the running time', PURE)
         # The Setting never skips the box (D-487): the box is asked whenever the audio differs.
         self.assertIn('if !check.ready {', function('private func checkJoin('))
 
