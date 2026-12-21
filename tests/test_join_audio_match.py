@@ -257,7 +257,10 @@ class BothWaysLabelTests(unittest.TestCase):
                                              [clip(audio('ac3', '5.1(side)', 6)), clip(audio('pcm_s16le', '5.1(side)', 6))],
                                              [Fraction(5000), Fraction(35)])
         self.assertNotIn(0, [option['reference'] for option in result['options']])
-        self.assertTrue(any('dialogue level would be lost' in line for line in result['differences']), result['differences'])
+        # The matched file (a.mkv) states the level and the PCM clip does not: worded for that direction, not as a loss of the track's own.
+        self.assertTrue(any('The file being matched states its own dialogue level, which this track does not state' in line
+                            for line in result['differences']), result['differences'])
+        self.assertFalse(any('would be lost' in line and 'Not offered' in line for line in result['differences']), result['differences'])
 
     def test_the_flac_block_range_never_states_a_size_under_16(self):
         from flac_streaminfo import stated_block_range

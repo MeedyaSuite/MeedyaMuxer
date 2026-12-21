@@ -26,6 +26,8 @@ from test_join_dts_target import file_start, probe_times
 from test_join_per_track import AC3, DTS, PLAIN, check, movie, track
 
 REASON = 'In an MP4 or MOV join, DTS can only sit beside Dolby Digital, Dolby Digital Plus, DTS or AAC tracks kept as they are.'
+# The same sentence as it reads after 'audio differs, and' in a line.
+REASON_MID = REASON[0].lower() + REASON[1:]
 
 
 def references(result):
@@ -57,7 +59,7 @@ class OfferTests(unittest.TestCase):
             first, second = pair()
             result = check(first, second, container=container)
             self.assertIn(1, references(result), container)
-            self.assertFalse(any(REASON in line for line in result['differences']), result['differences'])
+            self.assertFalse(any(REASON_MID in line for line in result['differences']), result['differences'])
 
     def test_dts_beside_a_kept_dolby_track_is_offered_whole_and_per_track(self):
         for container in ('.mp4', '.mov'):
@@ -78,10 +80,10 @@ class OfferTests(unittest.TestCase):
             first, second = pair(german('pcm_s16le', bits_per_sample=16))
             result = check(first, second, container=container)
             self.assertNotIn(1, references(result), container)
-            self.assertTrue(any(REASON in line and line.startswith('Not offered:') for line in result['differences']), result['differences'])
+            self.assertTrue(any(REASON_MID in line and line.startswith('Not offered:') for line in result['differences']), result['differences'])
             for menu in result['tracks']:
                 self.assertNotIn(1, [option['reference'] for option in menu['options']])
-                self.assertTrue(any(REASON in line for line in menu['notOffered']), menu['notOffered'])
+                self.assertTrue(any(REASON_MID in line for line in menu['notOffered']), menu['notOffered'])
 
     def test_mkv_with_a_kept_pcm_track_still_offers_dts(self):
         first, second = pair(german('pcm_s16le', bits_per_sample=16))
@@ -122,7 +124,7 @@ class PlanTests(unittest.TestCase):
         with patch.object(worker, 'join_track_settings', return_value=PLAIN):
             for answers in ({2: 1, 3: 1}, {2: 1, 3: 0}):
                 _, blocked = worker.plan_join_tracks(paths, [first, second], paths, answers, 'keep', '.mp4')
-                self.assertTrue(any(REASON in line for line in blocked), (answers, blocked))
+                self.assertTrue(any(REASON_MID in line for line in blocked), (answers, blocked))
 
     def test_dts_and_a_dolby_conversion_in_the_same_clip_are_refused_by_the_combined_plan(self):
         # English becomes DTS (clip 2) and French becomes Dolby Digital (clip 1) in clip 3, with only AAC kept: the two
@@ -136,21 +138,89 @@ class PlanTests(unittest.TestCase):
         paths = [Path(f'{n}.mp4') for n in 'abc']
         with patch.object(worker, 'join_track_settings', return_value=PLAIN):
             _, blocked = worker.plan_join_tracks(paths, clips, paths, {2: 1, 3: 0}, 'keep', '.mp4')
-        self.assertTrue(any(REASON in line and line.startswith('c.mp4') for line in blocked), blocked)
+        self.assertTrue(any(REASON_MID in line and line.startswith('c.mp4') for line in blocked), blocked)
 
     def test_the_whole_join_plan_refuses_dts_in_mp4_beside_a_kept_pcm_track(self):
         first, second = pair(german('pcm_s16le', bits_per_sample=16))
         paths = [Path('a.mp4'), Path('b.mp4')]
         with patch.object(worker, 'join_track_settings', return_value=PLAIN):
             _, lines = worker.compare_join_clip(paths[0], first, second, 'keep', paths[1], '.mp4')
-        self.assertTrue(any(REASON in line for line in lines), lines)
+        self.assertTrue(any(REASON_MID in line for line in lines), lines)
 
     def test_mkv_plan_is_not_refused_for_this_reason(self):
         first, second = pair(german('pcm_s16le', bits_per_sample=16))
         paths = [Path('a.mkv'), Path('b.mkv')]
         with patch.object(worker, 'join_track_settings', return_value=PLAIN):
             _, lines = worker.compare_join_clip(paths[0], first, second, 'keep', paths[1], '.mkv')
-        self.assertFalse(any(REASON in line for line in lines), lines)
+        self.assertFalse(any(REASON_MID in line for line in lines), lines)
+
+
+class OrderTests(unittest.TestCase):
+    """The per-track menus judge only what they know, so the order of the tracks does not decide what is offered, and what Return
+    approves is always a combination the run accepts."""
+
+    def plan(self, clips, answers, extension):
+        """The run's combined plan: its blocking lines."""
+        paths = [Path(f'{n}{extension}') for n in 'ab']
+        with patch.object(worker, 'join_track_settings', return_value=PLAIN):
+            return worker.plan_join_tracks(paths, clips, paths, answers, 'keep', extension)[1]
+
+    def test_recommended_answers_are_a_combination_the_run_accepts(self):
+        # Clip 1: AC-3 English and French. Clip 2 (the longest): E-AC-3 English and DTS French. Each menu alone recommends clip 2's
+        # format; together E-AC-3 conversion beside the DTS is refused, so the DTS recommendation is moved.
+        first = movie(track('ac3', 1, 'eng', **AC3), track('ac3', 2, 'fra', **AC3))
+        second = movie(track('eac3', 1, 'eng', bit_rate='640000'), track('dts', 2, 'fra', **DTS))
+        result = check(first, second, container='.mp4')
+        recommended = {menu['output']: next(o['reference'] for o in menu['options'] if o['recommended']) for menu in result['tracks']}
+        # Every menu still has one recommendation, and the first option is the recommended one.
+        for menu in result['tracks']:
+            self.assertEqual(sum(o['recommended'] for o in menu['options']), 1, menu['output'])
+            self.assertTrue(menu['options'][0]['recommended'], menu['output'])
+        self.assertEqual(self.plan([first, second], recommended, '.mp4'), [])
+
+    def test_pcm_to_dts_in_mov_is_offered_for_every_track(self):
+        # Clip 1 is PCM English and French, clip 2 (the longest) DTS English and French: converting both is accepted, so both
+        # menus offer DTS (the earlier track's menu used to count the later one as kept PCM).
+        first = movie(track('pcm_s16le', 1, 'eng', bits_per_sample=16), track('pcm_s16le', 2, 'fra', bits_per_sample=16))
+        second = movie(track('dts', 1, 'eng', **DTS), track('dts', 2, 'fra', **DTS))
+        result = check(first, second, container='.mov')
+        for menu in result['tracks']:
+            self.assertIn(1, [o['reference'] for o in menu['options']], (menu['output'], menu['notOffered']))
+        self.assertEqual(self.plan([first, second], {2: 1, 3: 1}, '.mov'), [])
+
+    def test_join_dts_peers_leaves_out_tracks_claimed_without_being_judged(self):
+        tracks = [{'index': 1, 'codec_type': 'audio', 'codec_name': 'ac3'}, {'index': 2, 'codec_type': 'audio', 'codec_name': 'ac3'}]
+        # Track 2 was claimed by the menu without being judged: not counted as kept.
+        self.assertEqual(worker.join_dts_peers(tracks, tracks[0], {1, 2}, [], [], {1}, {2}), [])
+        # Claimed and matched exactly: kept as it is.
+        self.assertEqual(worker.join_dts_peers(tracks, tracks[0], {1, 2}, [], [], {1}), [('ac3', False)])
+
+
+class WordingTests(unittest.TestCase):
+    """Small wording rules."""
+
+    def test_the_reason_after_and_starts_in_lower_case_but_keeps_abbreviations(self):
+        self.assertEqual(worker.join_lower_first('In an MP4 join.'), 'in an MP4 join.')
+        self.assertEqual(worker.join_lower_first('DTS cannot be made.'), 'DTS cannot be made.')
+
+    def test_the_dolby_settings_refusal_is_worded_for_each_direction(self):
+        # Only the clip states a dialogue level: it would be lost.
+        lost = worker.join_refusal_text('dialnorm', {'dialnorm': -27}, {}, 'ac3')
+        self.assertIn('This track\'s dialogue level would be lost', lost)
+        # Only the matched file states it: the converted track would be given one it never had.
+        given = worker.join_refusal_text('dialnorm', {}, {'dialnorm': -27}, 'ac3')
+        self.assertIn('The file being matched states its own dialogue level, which this track does not state', given)
+        self.assertNotIn('would be lost', given)
+        # Both state it, differently.
+        both = worker.join_refusal_text('dialnorm', {'dialnorm': -24}, {'dialnorm': -27}, 'ac3')
+        self.assertIn('state different dialogue level', both)
+
+    def test_the_frame_length_refusal_names_the_clip(self):
+        tracks = [{'index': 0, 'codec_type': 'video'}, {'index': 1, 'codec_type': 'audio', 'codec_name': 'ac3'}]
+        with patch.object(worker, 'ac3_frame_length', side_effect=ValueError('its AC-3 sound packets do not each hold 1536 samples')):
+            with self.assertRaises(ValueError) as caught:
+                worker.join_dts_whole_length(Path('clip.mp4'), tracks, {2: {}}, {1: [0] * 3}, '.mp4')
+        self.assertTrue(str(caught.exception).startswith('clip.mp4: its AC-3 sound packets'), str(caught.exception))
 
 
 class WholeLengthTests(unittest.TestCase):
@@ -304,7 +374,7 @@ class RealTests(unittest.TestCase):
                 pass
         self.assertFalse(output.exists())
         converter.assert_not_called()
-        self.assertIn(REASON, printed.getvalue())
+        self.assertIn(REASON_MID, printed.getvalue())
 
     def test_a_job_with_a_kept_pcm_track_is_refused_early_and_nothing_is_written(self):
         pcm = ['-c:a', 'pcm_s16le']
@@ -324,7 +394,7 @@ class RealTests(unittest.TestCase):
                     pass
             self.assertFalse(output.exists(), extra)
             converter.assert_not_called()
-            self.assertIn(REASON, printed.getvalue(), extra)
+            self.assertIn(REASON_MID, printed.getvalue(), extra)
 
 
 if __name__ == '__main__':

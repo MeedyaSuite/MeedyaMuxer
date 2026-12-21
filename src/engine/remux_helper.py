@@ -26445,10 +26445,11 @@ def join_dts_mp4_reason(others, container='.mkv'):
 
 # join_dts_peers: what each OTHER sound track of a clip will be, for the DTS check. Inputs: the clip's tracks, the track being
 # converted to DTS, the numbers of tracks already matched, the conversions decided so far (track, target), the reference tracks still
-# waiting (expected, signature) and the per-track menu's reference track numbers (None for the whole join). Output: list of (codec,
-# converted). Tracks whose future is unknown (not yet judged, or outside the per-track menu) are left out; the combined check in
-# plan_join_tracks judges them with full knowledge.
-def join_dts_peers(tracks, track, used, conversions, pending, only):
+# waiting (expected, signature), the per-track menu's reference track numbers (None for the whole join) and the numbers of tracks the
+# menu claimed without judging (`unknown`). Output: list of (codec, converted). Tracks whose future is unknown (not yet judged,
+# outside the per-track menu, or claimed without being judged) are left out; the combined check in plan_join_tracks judges them
+# with full knowledge.
+def join_dts_peers(tracks, track, used, conversions, pending, only, unknown=()):
     # The result.
     peers = []
     # Final codec of tracks already converted, by number.
@@ -26463,6 +26464,10 @@ def join_dts_peers(tracks, track, used, conversions, pending, only):
         if other['index'] in done:
             # It becomes the target's format.
             peers.append((done[other['index']], True))
+        # Claimed without being judged by this menu: its future is not known here.
+        elif other['index'] in unknown:
+            # Left out.
+            continue
         # Already matched exactly, or claimed by nothing it converts to: kept as it is.
         elif other['index'] in used:
             # Kept.
@@ -26717,6 +26722,38 @@ def join_widened_matrix(movie, track, target):
     return None
 
 
+# join_lower_first: a reason sentence made to follow 'and' in the middle of a line: its first letter is lower-cased, unless the word
+# is a name or a capitalised abbreviation such as DTS. Input: the sentence. Output: the sentence.
+def join_lower_first(text):
+    # A second capital means an abbreviation: leave it.
+    return text if text[1:2].isupper() or text[1:2] == '' else text[:1].lower() + text[1:]
+
+
+# join_refusal_text: the sentence for a Dolby setting that stops a conversion, worded for the direction it goes (D-486, D-491). The
+# converted track gets the settings of the matched file, so the setting can be one this clip states and the matched file does not,
+# one the matched file states and this clip does not, or one both state with different values. Inputs: the feature key, the clip
+# track's frame settings, the matched track's frame settings and the matched track's codec. Output: one plain sentence.
+def join_refusal_text(feature, clip_settings, reference_settings, codec):
+    # The plain name of the setting.
+    word = JOIN_FEATURE_WORDS[feature]
+    # Which side states it (the matched side is cut down to what the encoder takes, as the copy does).
+    clip_has = feature in reencode.unique_features(clip_settings)
+    matched_has = feature in reencode.unique_features(reencode.carried(reference_settings, codec) if reference_settings else {})
+    # The matched file states it and this clip does not.
+    if matched_has and not clip_has:
+        # The converted track would gain a setting the clip never had.
+        return (f'The file being matched states its own {word}, which this track does not state, and the converted track would be '
+                'given it. This track is not converted.')
+    # Only this clip states it.
+    if clip_has and not matched_has:
+        # The converted track would lose it.
+        return (f'This track\'s {word} would be lost: the converted track gets the Dolby settings of the file being matched, '
+                'which do not hold it. This track is not converted.')
+    # Both state it, with different values.
+    return (f'This track and the file being matched state different {word}, and the converted track would get the matched '
+            'file\'s. This track is not converted.')
+
+
 # join_gate: asks the central gate (audio_reencode.join_target_gate) whether a track may be converted to the format of the
 # track it must match. Inputs: the file, the clip's track and the target track; for a Dolby target also the matched file and
 # track, and the clip's probe dict (for IAMF). Output: the gate's answer. The speaker arrangement and sample rate are judged
@@ -26784,8 +26821,9 @@ def join_gate(source, track, target, reference_source=None, reference_track=None
         # Everything else blocks (D-486).
         else:
             # Say which one and why.
-            answer['reasons'].append(f'This track\'s {JOIN_FEATURE_WORDS[feature]} would be lost: the converted track gets the Dolby '
-                                     f'settings of the file being matched, which do not hold it. This track is not converted.')
+            answer['reasons'].append(join_refusal_text(feature, join_track_settings(source, track),
+                                                       join_track_settings(reference_source, reference_track),
+                                                       reference_track.get('codec_name')))
             # Refused.
             answer['allowed'] = False
     # A refusal clears the losses, as the gate itself does.
@@ -27977,6 +28015,8 @@ def compare_join_clip(source, movie, reference, speakers='keep', reference_sourc
         else:
             # Come back to it below.
             pending.append((expected, signature))
+    # Tracks claimed without being judged by a per-track menu.
+    unjudged = set()
     # Handle each unmatched reference track.
     for expected, signature in pending:
         # Its kind (video, audio, subtitle).
@@ -27991,6 +28031,8 @@ def compare_join_clip(source, movie, reference, speakers='keep', reference_sourc
             if len(quiet) == 1:
                 # Claim it.
                 used.add(quiet[0]['index'])
+                # Its future is not judged by this menu.
+                unjudged.add(quiet[0]['index'])
             # Next reference track.
             continue
         # Candidate tracks: unused, same position, and same type, language and roles.
@@ -28024,21 +28066,21 @@ def compare_join_clip(source, movie, reference, speakers='keep', reference_sourc
         # Only plain DTS can be made, never DTS-HD, DTS-ES or DTS:X (#661).
         elif expected.get('codec_name') == 'dts' and (reason := join_dts_reason(expected, container)):
             # Block: the wanted format cannot be produced.
-            blocking.append(f'{source.name} audio differs, and {reason}')
+            blocking.append(f'{source.name} audio differs, and {join_lower_first(reason)}')
         # DTS in an MP4 or MOV beside sound tracks it cannot be lined up with at the end of the join (measured) is not offered, so
         # nothing is converted for nothing.
         elif expected.get('codec_name') == 'dts' and (reason := join_dts_mp4_reason(
-                join_dts_peers(tracks, track, used, conversions, pending, only), container)):
+                join_dts_peers(tracks, track, used, conversions, pending, only, unjudged), container)):
             # Block: the wanted format cannot be produced here.
-            blocking.append(f'{source.name} audio differs, and {reason}')
+            blocking.append(f'{source.name} audio differs, and {join_lower_first(reason)}')
         # Only plain AAC-LC, in a container that holds it, with setup data a join can continue (#661).
         elif expected.get('codec_name') == 'aac' and (reason := join_aac_reason(expected, container)):
             # Block: the wanted format cannot be produced.
-            blocking.append(f'{source.name} audio differs, and {reason}')
+            blocking.append(f'{source.name} audio differs, and {join_lower_first(reason)}')
         # ALAC, in MKV only, at a depth it can be made at, with setup data a join can continue (#661).
         elif expected.get('codec_name') == 'alac' and (reason := join_alac_reason(expected, container)):
             # Block: the wanted format cannot be produced.
-            blocking.append(f'{source.name} audio differs, and {reason}')
+            blocking.append(f'{source.name} audio differs, and {join_lower_first(reason)}')
         # Dolby Digital formats hold at most 5.1 here, so more than 6 channels cannot be produced.
         elif expected.get('codec_name') in {'ac3', 'eac3'} and (expected.get('channels') or 0) > 6:
             # Block.
@@ -28460,8 +28502,67 @@ def join_track_menus(sources, movies, durations, speakers, container, whole):
         menus.append({'output': slot['key'], 'label': slot['label'], 'clips': clips, 'options': options, 'notOffered': not_offered})
         # The speaker question names the matrix stereo tracks any choice would widen.
         whole['matrixStereo'].extend(line for line in one.get('matrixStereo', []) if line not in whole['matrixStereo'])
+    # Each menu was judged alone, so the recommended answers together may be a combination the run refuses: that is not recommended.
+    join_settle_recommendations(sources, movies, speakers, container, menus)
     # All the menus.
     return menus
+
+
+# join_settle_recommendations: makes sure the answers the menus recommend (what Return approves) are a combination that
+# plan_join_tracks accepts. Each menu is judged alone, so two DTS or Dolby answers in one MP4 or MOV clip can each look fine and
+# still be refused together. While the combination is refused and some menu recommends a DTS clip, the last such menu's
+# recommendation moves to the next choice that is not DTS (a menu is never left without one). Inputs: as join_track_menus, and the
+# menus, which are changed in place. Output: none.
+def join_settle_recommendations(sources, movies, speakers, container, menus):
+    # The differing tracks by number, for the clips' tracks behind each option.
+    slots = {slot['key']: slot for slot in join_differing_tracks(movies)}
+
+    # is_dts: whether an option is the DTS of a clip.
+    def is_dts(menu, option):
+        # Only a clip's own format can be DTS (a lossless choice is not).
+        return option['reference'] in range(len(sources)) and slots[menu['output']]['peers'][option['reference']].get('codec_name') == 'dts'
+
+    # Menus already moved off DTS.
+    moved = set()
+    # At most one move for each menu.
+    for _ in menus:
+        # The recommended answer of each menu.
+        answers = {m['output']: next((o['reference'] for o in m['options'] if o['recommended']), None) for m in menus}
+        # Nothing recommended somewhere: the combination cannot be judged.
+        if any(answer is None for answer in answers.values()):
+            # Leave it.
+            return
+        # Is it accepted?
+        _, blocked = plan_join_tracks(sources, movies, sources, answers, speakers, container)
+        # Yes: done.
+        if not blocked:
+            # Settled.
+            return
+        # The last menu still recommending DTS.
+        culprit = next((m for m in reversed(menus) if m['output'] not in moved and any(
+            o['recommended'] and is_dts(m, o) for o in m['options'])), None)
+        # None: the refusal is not about DTS, so leave the recommendations.
+        if culprit is None:
+            # Stop.
+            return
+        # The next choice that is not DTS.
+        fallback = next((o for o in culprit['options'] if not o['recommended'] and not is_dts(culprit, o)), None)
+        # None to fall back to: keep the recommendation rather than leave the menu without one.
+        if fallback is None:
+            # Not moved again.
+            moved.add(culprit['output'])
+            # Next round.
+            continue
+        # Move the recommendation.
+        for option in culprit['options']:
+            # Only the fallback is recommended.
+            option['recommended'] = option is fallback
+        # Put it first, as the recommended choice always is, unless every choice is lossless.
+        if any(o['reference'] not in LOSSLESS_CHOICES for o in culprit['options']):
+            # Stable: the others keep their order.
+            culprit['options'].sort(key=lambda option: not option['recommended'])
+        # Not moved again.
+        moved.add(culprit['output'])
 
 
 # join_audio_request: what the job says to convert (D-494). A saved job has either `convertAudioTo` (one answer for the whole join, a
@@ -28544,7 +28645,7 @@ def plan_join_tracks(sources, movies, staged, tracks, speakers, container):
             source, dict(movie, streams=[t for t in movie['streams'] if t['codec_type'] != 'audio']),
             dict(movies[0], streams=[t for t in movies[0]['streams'] if t['codec_type'] != 'audio']))[1] if line not in blocked)
     # The single longest clip: the shape lossless sound is made in (D-492).
-    longest = clips_by_longest(movies, [Fraction(movie['format'].get('duration') or 0) for movie in movies])[0]
+    longest = clips_by_longest(movies, [Fraction((movie.get('format') or {}).get('duration') or 0) for movie in movies])[0]
     # Each differing track with its answer.
     for key, answer in sorted(tracks.items()):
         # Its partner in each clip.
@@ -28590,7 +28691,7 @@ def plan_join_tracks(sources, movies, staged, tracks, speakers, container):
             if target.get('codec_name') == 'dts' and (reason := join_dts_mp4_reason(
                     [value for index, value in final.items() if index != converted['index']], container)):
                 # The line to show, once.
-                line = f'{source.name} audio differs, and {reason}'
+                line = f'{source.name} audio differs, and {join_lower_first(reason)}'
                 # Refuse before anything is converted.
                 if line not in blocked:
                     # Add it.
@@ -29148,7 +29249,13 @@ def join_dts_whole_length(source, tracks, targets, before, container):
         # Nothing to match.
         return None
     # Samples in each packet of the kept track.
-    frame = ac3_frame_length(source, kept) if kept['codec_name'] in ('ac3', 'eac3') else sound_frame_length(source, kept)
+    try:
+        # The frame size (AC-3 and E-AC-3 are read from the frames themselves).
+        frame = ac3_frame_length(source, kept) if kept['codec_name'] in ('ac3', 'eac3') else sound_frame_length(source, kept)
+    # The reading refusal does not say which clip: add it.
+    except ValueError as error:
+        # Name the clip.
+        raise ValueError(f'{source.name}: {error}') from error
     # Its stored length in samples.
     whole = len(before[kept['index']]) * frame
     # DTS frames cannot be cut short.
