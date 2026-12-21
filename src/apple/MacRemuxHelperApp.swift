@@ -1742,6 +1742,18 @@ private struct JoinCheck: Decodable {
         let losses: Lenient<[LossItem]>?
     }
 
+    /// One differing output track and the answers offered for it (D-487, D-494). Absent from an older worker.
+    struct TrackChoice: Decodable {
+        // The joined file's track number, counted from 1 (the key of `convertAudioTracks`).
+        let output: Int
+        // The track's name for the box, for example "Audio track 2 · English · 5.1".
+        let label: String
+        // The answers for this track, in the worker's order; each carries the number that goes into the job.
+        let options: [Option]
+        // The reasons other answers are not offered, each starting "Not offered: ".
+        let notOffered: [String]?
+    }
+
     /// The suggested track pairing, sent when clips do not hold one obvious partner for every track.
     struct Pairing: Decodable {
         struct Choice: Decodable {
@@ -1775,6 +1787,10 @@ private struct JoinCheck: Decodable {
     let pairing: Pairing?
     // Whether the app must ask what to do about speaker layouts.
     let askSpeakers: Bool?
+    /// One entry for each output track whose sound differs; two or more make the box ask once for each track (D-487). Absent from an older worker.
+    let tracks: Lenient<[TrackChoice]>?
+    /// The stereo tracks that hold folded-in surround and would get more speakers (clip, track and kind), for the speaker question (D-488).
+    let matrixStereo: [String]?
     /// What one clip's chosen start will do. The join reads the whole video and has the last word.
     struct Start: Decodable {
         let clip: Int
@@ -1930,6 +1946,152 @@ private final class ConversionPrompt: NSObject {
         // "\r" is Return: only the least-loss option may be approved by Return.
         action.keyEquivalent = selected.recommended ? "\r" : ""
         // Re-lay out the alert, because the button title length may have changed.
+        alert.layout()
+    }
+}
+
+/// The box for two or more differing sound tracks: one menu for each track, "Convert this track to:", with that track's own answers,
+/// the detail of the selected answer and the reasons other answers are not offered (D-487, D-494). Tall boxes scroll.
+@MainActor
+private final class TrackConversionPrompt: NSObject {
+    // The AppKit alert window that holds the menus.
+    let alert = NSAlert()
+    // The differing tracks, in the worker's order.
+    private let tracks: [JoinCheck.TrackChoice]
+    // One menu for each track, in the same order.
+    private var menus: [NSPopUpButton] = []
+    // One wrapping label for each track that shows the detail of the selected answer.
+    private var details: [NSTextField] = []
+    // The alert's action button.
+    private var action = NSButton()
+
+    /// The answer selected in each menu, in the track order.
+    var selections: [(track: JoinCheck.TrackChoice, option: JoinCheck.Option)] {
+        // Each track with the option its menu is on (the first when none is).
+        tracks.indices.map { (tracks[$0], tracks[$0].options[max(0, menus[$0].indexOfSelectedItem)]) }
+    }
+
+    /// Builds the box. Inputs: the differing tracks (each with at least one answer) and the Setting's text that chooses the answer selected
+    /// first in each menu (D-492). Nothing is converted until the person presses the action button.
+    init(_ tracks: [JoinCheck.TrackChoice], preselect: String?) {
+        // Keep the tracks.
+        self.tracks = tracks
+        // NSObject must be initialised before `self` can be used.
+        super.init()
+        // Width of the content in points.
+        let width: CGFloat = 480
+        // The rows, top to bottom.
+        let stack = NSStackView()
+        stack.orientation = .vertical
+        stack.alignment = .leading
+        stack.spacing = 6
+        // A line that says what the box is.
+        let heading = NSTextField(wrappingLabelWithString: "The sound differs on \(tracks.count) tracks. Choose what each one becomes.")
+        heading.font = .boldSystemFont(ofSize: NSFont.systemFontSize)
+        heading.preferredMaxLayoutWidth = width
+        heading.widthAnchor.constraint(equalToConstant: width).isActive = true
+        stack.addArrangedSubview(heading)
+        // One block for each track.
+        for track in tracks {
+            // The track's name.
+            let name = NSTextField(wrappingLabelWithString: track.label)
+            name.font = .boldSystemFont(ofSize: NSFont.systemFontSize)
+            name.preferredMaxLayoutWidth = width
+            name.widthAnchor.constraint(equalToConstant: width).isActive = true
+            // The menu: the worker's titles, "(Recommended)" on its choice.
+            let menu = NSPopUpButton(frame: .zero, pullsDown: false)
+            menu.addItems(withTitles: track.options.map { $0.title + ($0.recommended ? "  (Recommended)" : "") })
+            // The Setting chooses which one is on first; otherwise the worker's recommendation.
+            menu.selectItem(at: JoinAudioChoice.preselectedIndex(references: track.options.map(\.reference),
+                                                                recommended: track.options.firstIndex { $0.recommended }, setting: preselect))
+            menu.target = self
+            menu.action = #selector(changed)
+            menu.widthAnchor.constraint(equalToConstant: width - 22).isActive = true
+            // VoiceOver says which track the menu is for; the help is the detail of the selected answer (kept up to date in `changed`).
+            menu.setAccessibilityLabel(JoinAudioChoice.menuLabel(for: track.label))
+            menus.append(menu)
+            // The row: a caption and the menu.
+            let caption = NSTextField(labelWithString: "Convert this track to:")
+            caption.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+            let row = NSStackView(views: [caption, menu])
+            row.orientation = .horizontal
+            row.spacing = 6
+            // The detail of the selected answer, grey and wrapping.
+            let detail = NSTextField(wrappingLabelWithString: "")
+            detail.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+            detail.textColor = .secondaryLabelColor
+            detail.preferredMaxLayoutWidth = width - 22
+            detail.widthAnchor.constraint(equalToConstant: width - 22).isActive = true
+            details.append(detail)
+            // Indented under the track's name.
+            let indented = NSStackView(views: [row, detail])
+            indented.orientation = .vertical
+            indented.alignment = .leading
+            indented.spacing = 4
+            indented.edgeInsets = NSEdgeInsets(top: 0, left: 22, bottom: 0, right: 0)
+            stack.addArrangedSubview(name)
+            stack.addArrangedSubview(indented)
+            // Why other answers are missing for this track.
+            let reasons = JoinAudioChoice.notOffered(from: track.notOffered ?? [])
+            if !reasons.isEmpty {
+                let missing = NSTextField(wrappingLabelWithString: "Not offered: " + reasons.joined(separator: " "))
+                missing.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+                missing.textColor = .secondaryLabelColor
+                missing.preferredMaxLayoutWidth = width - 22
+                missing.widthAnchor.constraint(equalToConstant: width - 22).isActive = true
+                missing.setAccessibilityLabel("Answers not offered for \(track.label), and why")
+                indented.addArrangedSubview(missing)
+            }
+        }
+        // Fill in each detail (and the menus' help) before the size is measured.
+        refreshDetails()
+        // The content size the rows want.
+        stack.setFrameSize(stack.fittingSize)
+        // A tall box scrolls: no more than 60% of the screen's usable height (a screen is not always known, so fall back to 500 points).
+        let limit = (NSScreen.main?.visibleFrame.height ?? 833) * 0.6
+        let content = stack.fittingSize
+        if content.height > limit {
+            // The scroll view holds the rows.
+            let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: width + 20, height: limit))
+            scroll.hasVerticalScroller = true
+            scroll.drawsBackground = false
+            scroll.documentView = stack
+            scroll.setAccessibilityLabel("Audio tracks to convert")
+            alert.accessoryView = scroll
+        } else {
+            // It fits: no scrolling.
+            alert.accessoryView = stack
+        }
+        alert.messageText = "Choose how to join the audio"
+        alert.informativeText = "The audio formats differ. Converting them changes no picture, and your original files "
+            + "are not changed. Which answer is selected first is chosen in Settings, Trimming and Joining."
+        action = alert.addButton(withTitle: "Convert")
+        alert.addButton(withTitle: "Cancel").keyEquivalent = "\u{1b}"
+        // Return's rule for the first selection.
+        changed()
+    }
+
+    /// Writes each menu's selected answer into its detail label, tooltip and VoiceOver help.
+    private func refreshDetails() {
+        for (index, track) in tracks.enumerated() {
+            // The selected answer.
+            let option = track.options[max(0, menus[index].indexOfSelectedItem)]
+            // Its summary and detail.
+            let text = option.summary + "\n" + option.detail
+            details[index].stringValue = text
+            menus[index].toolTip = option.detail
+            menus[index].setAccessibilityHelp(text)
+        }
+    }
+
+    /// Target of every menu (and called once from init): updates the details and gives Return only to a box whose every menu is on the recommended answer.
+    @objc private func changed() {
+        // The details follow the selection.
+        refreshDetails()
+        // "\r" is Return: only when every track is on the worker's recommended answer, never on one a Setting selected.
+        let recommended = tracks.map { $0.options.firstIndex { $0.recommended } }
+        action.keyEquivalent = JoinAudioChoice.returnApproves(selected: menus.map(\.indexOfSelectedItem), recommended: recommended) ? "\r" : ""
+        // Re-lay out the alert, because a detail's length may have changed.
         alert.layout()
     }
 }
@@ -8192,7 +8354,7 @@ final class Workflow: ObservableObject {
                 // Carry the worker's Auro-3D findings forward into the options before asking.
                 rememberAuro(check, in: &options)
                 // Ask the user how to share one track between different speaker layouts.
-                guard let speakers = chooseSpeakers() else { return stopJoin(cancelled) }
+                guard let speakers = chooseSpeakers(matrix: check.matrixStereo ?? []) else { return stopJoin(cancelled) }
                 // Send the answer ("keep" or "mix") back to the worker.
                 options["speakers"] = speakers
                 // Compare again with the speaker choice applied.
@@ -8219,17 +8381,38 @@ final class Workflow: ObservableObject {
                 // Also write it to the Run Log with the file name so the user knows which clip it is about.
                 joinLog("\(clips[start.clip].url.lastPathComponent): \(start.message)")
             }
-            // Not ready and no way to fix it by converting: list the differences and stop.
-            if !check.ready && check.options.isEmpty {
-                // Show the exact differences in the Run Log, one per line.
-                joinLog("These clips cannot be joined:\n" + check.differences.joined(separator: "\n"))
+            // Two or more differing sound tracks: one menu for each (D-487). Older workers, and one differing track, use the whole-join box.
+            let menus: [JoinCheck.TrackChoice] = JoinAudioChoice.usesPerTrack(trackCount: check.tracks?.value?.count ?? 0)
+                ? (check.tracks?.value ?? []) : []
+            // Not ready and no way to fix it by converting (a track with no answer at all cannot be joined): list the differences and stop.
+            if !check.ready && (menus.isEmpty ? check.options.isEmpty : menus.contains { $0.options.isEmpty }) {
+                // Show the exact differences in the Run Log, one per line, with each track's reasons.
+                joinLog("These clips cannot be joined:\n" + (check.differences + menus.flatMap { track in
+                    JoinAudioChoice.notOffered(from: track.notOffered ?? []).map { "\(track.label): \($0)" } }).joined(separator: "\n"))
                 // Short status line; details are in the Run Log.
                 return stopJoin("These clips cannot be joined. See the Run Log.")
             }
             // When the audio differs, the person chooses how to make it match BEFORE the details are listed, so the one list below
             // holds the join's own losses plus only those of the chosen answer (D-486, D-487). Nothing is converted without this.
             var chosenAnswer: Int?
-            if !check.ready {
+            // The answers chosen for the tracks, as positions in the flattened list of every offered answer (see the losses below).
+            var chosenAnswers: Set<Int> = []
+            if !check.ready && !menus.isEmpty {
+                // Cancel stops the join.
+                guard let picked = chooseTrackConversions(menus) else { return stopJoin(cancelled) }
+                // The job field: the older whole-join answer when every track chose the same thing the whole box offers, else one answer per track.
+                switch JoinAudioChoice.jobAnswer(tracks: picked.map { ($0.track.output, $0.option.reference) },
+                                                 wholeReferences: check.options.map(\.reference)) {
+                case .whole(let reference): options["convertAudioTo"] = reference
+                case .perTrack(let answers): options["convertAudioTracks"] = answers
+                }
+                // Each chosen answer's place after the whole-join answers (which come first in the flattened list).
+                var base = check.options.count
+                for (index, track) in menus.enumerated() {
+                    if let place = track.options.firstIndex(where: { $0.reference == picked[index].option.reference }) { chosenAnswers.insert(base + place) }
+                    base += track.options.count
+                }
+            } else if !check.ready {
                 // Cancel stops the join.
                 guard let answer = chooseAudioConversion(check.options, differences: check.differences) else { return stopJoin(cancelled) }
                 // The worker converts every other clip's audio to match this reference (a clip number, or a lossless choice).
@@ -8240,8 +8423,11 @@ final class Workflow: ObservableObject {
             // `losses` is the worker's list of details the joined file would not keep (nil from an older worker).
             if let everything = check.losses?.value {
                 // The join's own details plus those of the chosen answer: what is shown is exactly what is agreed (D-113).
-                let losses = JoinAudioChoice.lossesToAgree(all: everything, answers: check.options.map { $0.losses?.value ?? [] },
-                                                          chosen: chosenAnswer)
+                // The answers offered for the whole join, then those of every track: one flat list, so one rule covers both boxes.
+                let offered = check.options.map { $0.losses?.value ?? [] } + menus.flatMap { $0.options.map { $0.losses?.value ?? [] } }
+                let losses = menus.isEmpty
+                    ? JoinAudioChoice.lossesToAgree(all: everything, answers: offered, chosen: chosenAnswer)
+                    : JoinAudioChoice.lossesToAgree(all: everything, answers: offered, chosen: chosenAnswers)
                 // The list is shown before the join starts, and what is shown is exactly what is agreed (D-113).
                 // Track notices that are not details of the clips (an unpaired track) are said in the same dialog.
                 // Notices that say a track is left out (not details of clips) are included in the same dialog.
@@ -8548,7 +8734,7 @@ final class Workflow: ObservableObject {
     /// Asks how clips with different speaker layouts (for example 5.1 and stereo) share one track. Returns "keep",
     /// "mix", or nil when cancelled.
     /// Ask how clips with different speaker layouts share one track.
-    private func chooseSpeakers() -> String? {
+    private func chooseSpeakers(matrix: [String] = []) -> String? {
         // Standard macOS alert dialog.
         let alert = NSAlert()
         // Title.
@@ -8557,6 +8743,8 @@ final class Workflow: ObservableObject {
         alert.informativeText = "Keep Speakers: a clip with fewer speakers plays from the matching ones and the rest "
             + "stay silent. Nothing is squeezed into fewer speakers.\n\nUpmix or Downmix: sound is spread across "
             + "more speakers, or folded into fewer, to match the chosen format."
+        // Stereo tracks that hold folded-in surround: say what upmixing does to them and what it cannot do (D-488).
+        if let note = JoinAudioChoice.matrixNote(matrix) { alert.informativeText += "\n\n" + note }
         // First button: keep the speakers as they are.
         alert.addButton(withTitle: "Keep Speakers")
         // Second button: let the worker upmix or downmix.
@@ -8665,6 +8853,17 @@ final class Workflow: ObservableObject {
         // The selected option: its reference tells the worker which clip's audio format to match (or which lossless choice), and its
         // own losses are agreed in the one list that follows.
         return prompt.selected
+    }
+
+    /// Asks what each differing sound track becomes (two or more tracks). Returns each track with its chosen answer, or nil on cancel.
+    /// Nothing is converted without this approval.
+    private func chooseTrackConversions(_ tracks: [JoinCheck.TrackChoice]) -> [(track: JoinCheck.TrackChoice, option: JoinCheck.Option)]? {
+        // TrackConversionPrompt builds the box; the Setting chooses what each menu shows first.
+        let prompt = TrackConversionPrompt(tracks, preselect: UserDefaults.standard.string(forKey: JoinAudioChoice.key))
+        // Cancel gives nil.
+        guard prompt.alert.runModal() == .alertFirstButtonReturn else { return nil }
+        // One answer for each track.
+        return prompt.selections
     }
 
     /// Runs the one ready input straight away, ahead of the waiting queue. Preconditions: `canRemuxNow` is true

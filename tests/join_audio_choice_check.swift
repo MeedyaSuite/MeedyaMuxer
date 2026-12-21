@@ -68,6 +68,53 @@ struct JoinAudioChoiceCheck {
         let probe = try? JSONDecoder().decode(Probe.self, from: Data(json.utf8))
         check(probe?.losses?.value?.first?.itemID.hasPrefix("audio track 1: night-mode") == true, "an option's losses decode")
 
+        // Per-track menus (D-487, D-494). One box per track from two differing tracks; one differing track keeps the whole-join box.
+        check(!JoinAudioChoice.usesPerTrack(trackCount: 0), "an older worker lists no tracks: whole-join box")
+        check(!JoinAudioChoice.usesPerTrack(trackCount: 1), "one differing track: whole-join box")
+        check(JoinAudioChoice.usesPerTrack(trackCount: 2), "two differing tracks: one menu each")
+        check(JoinAudioChoice.alacReference == -3, "ALAC is -3")
+        // Pre-selection per track uses that track's own list: track A offers [clip 3, ALAC, FLAC, PCM] (worker recommends clip 3), track B [ALAC, FLAC, PCM].
+        let trackA = [2, JoinAudioChoice.alacReference, JoinAudioChoice.flacReference, JoinAudioChoice.pcmReference]
+        let trackB = [JoinAudioChoice.alacReference, JoinAudioChoice.flacReference, JoinAudioChoice.pcmReference]
+        check(JoinAudioChoice.preselectedIndex(references: trackA, recommended: 0, setting: nil) == 0, "track A: the longest clip's format")
+        check(JoinAudioChoice.preselectedIndex(references: trackB, recommended: 2, setting: nil) == 2, "track B: the worker's PCM")
+        check(JoinAudioChoice.preselectedIndex(references: trackB, recommended: 2, setting: "flac") == 1, "track B: the flac setting")
+        // Return approves only when every menu is on its recommended answer.
+        check(JoinAudioChoice.returnApproves(selected: [0, 2], recommended: [0, 2]), "all recommended: Return approves")
+        check(!JoinAudioChoice.returnApproves(selected: [0, 1], recommended: [0, 2]), "one menu changed: no Return")
+        check(!JoinAudioChoice.returnApproves(selected: [0, 2], recommended: [0, nil]), "a menu with no recommendation: no Return")
+        check(!JoinAudioChoice.returnApproves(selected: [], recommended: []), "no menus: no Return")
+        check(!JoinAudioChoice.returnApproves(selected: [0], recommended: [0, 1]), "mismatched lists: no Return")
+        // Losses for several chosen answers: the flat list is whole-join answers first, then each track's.
+        let a1 = item("audio track 2: night-mode values (dynamic range) in clip 3", "c.mkv")
+        let b1 = item("audio track 4: dialogue level in clip 3", "c.mkv")
+        let b2 = item("audio track 4: dialogue level in clip 2", "b.mkv")
+        let every = [own, a1, b1, b2]
+        let flat = [[a1], [], [b1], [b2]]
+        check(JoinAudioChoice.lossesToAgree(all: every, answers: flat, chosen: [0, 2]).map(\.itemID) == [own.itemID, a1.itemID, b1.itemID],
+              "two chosen answers add exactly their own losses")
+        check(JoinAudioChoice.lossesToAgree(all: every, answers: flat, chosen: [1, 3]).map(\.itemID) == [own.itemID, b2.itemID],
+              "an answer with no losses adds none; the other adds its own only")
+        check(JoinAudioChoice.lossesToAgree(all: every, answers: flat, chosen: []).map(\.itemID) == [own.itemID], "no chosen answer adds none")
+        check(JoinAudioChoice.lossesToAgree(all: every, answers: flat, chosen: [9]).map(\.itemID) == [own.itemID], "an unknown position adds none")
+        check(JoinAudioChoice.lossesToAgree(all: every, answers: flat, chosen: [0]).map(\.itemID) == JoinAudioChoice.lossesToAgree(all: every, answers: flat, chosen: 0).map(\.itemID),
+              "one chosen position gives what the one-answer form gives")
+        // The job field.
+        check(JoinAudioChoice.jobAnswer(tracks: [(2, 2), (4, 2)], wholeReferences: [2, -1]) == .whole(2), "same offered answer: whole-join field")
+        check(JoinAudioChoice.jobAnswer(tracks: [(2, -2), (4, -2)], wholeReferences: [2, -1]) == .perTrack(["2": -2, "4": -2]),
+              "the same answer the whole box did not offer: per-track field")
+        check(JoinAudioChoice.jobAnswer(tracks: [(2, 2), (4, -2)], wholeReferences: [2, -1, -2]) == .perTrack(["2": 2, "4": -2]),
+              "different answers: per-track field with text keys")
+        check(JoinAudioChoice.jobAnswer(tracks: [(3, -3), (5, -3)], wholeReferences: []) == .perTrack(["3": -3, "5": -3]), "no whole-join answers")
+        // The menu label names the track.
+        check(JoinAudioChoice.menuLabel(for: "Audio track 2 · English · 5.1") == "Convert audio track 2 · English · 5.1, to", "menu label")
+        // The speaker question's matrix note (D-488).
+        check(JoinAudioChoice.matrixNote([]) == nil, "no matrix tracks: no note")
+        let note = JoinAudioChoice.matrixNote(["b.mkv, audio track 1: Dolby Surround / Pro Logic"]) ?? ""
+        check(note.hasPrefix("Approximate surround upmix (not Dolby Pro Logic)"), "the D-488 label")
+        check(note.contains("b.mkv, audio track 1: Dolby Surround / Pro Logic") && note.contains("estimates the centre, surround and bass"), "names the track and the estimate")
+        check(note.contains("Keep Speakers plays them from the front speakers"), "says what Keep Speakers does")
+
         if failures > 0 { print("\(failures) check(s) failed"); exit(1) }
         print("DONE")
     }
