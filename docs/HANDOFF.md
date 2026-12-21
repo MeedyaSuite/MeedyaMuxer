@@ -1,7 +1,7 @@
 # Handoff (current state only; overwritten, not appended)
 
 ## Branch `b93-audio-match`, DTS limit in MP4/MOV (plan section 19)
-- Built, not yet reviewed: DTS is not offered, and a job asking for it is refused before conversion, when the converted clip has other sound tracks in an MP4/MOV join (`join_dts_mp4_reason`); tests `tests/test_join_dts_mp4_multitrack.py`. MKV and single-sound-track MP4 unchanged.
+- Built, not yet reviewed: DTS now works in MP4/MOV joins beside kept Dolby Digital, Dolby Digital Plus, DTS or AAC tracks (the DTS is made exactly as long as the kept track: `join_dts_whole_length`); `join_dts_mp4_reason` now refuses only a kept PCM/MP2/MP3-type track or another conversion to a format other than DTS/AAC, before conversion; plan section 19; tests `tests/test_join_dts_mp4_multitrack.py`. Found, to track: MP4 DTS beside AC-3 originals already fails without conversion when frame counts differ (2 s clip) or a later clip has a start trim; a Dolby conversion beside a kept DTS in a non-last clip may fail the same way (reasoned, not measured). Not verified in a player.
 - Built, not yet reviewed: the join check's loss list holds each (file, id) once (engine merge in `run_join_check`), and `JoinAudioChoice.lossesToAgree` lists each detail once using the chosen answer's own copy; tests `tests/test_join_loss_merge.py`, `tests/join_audio_choice_check.swift`. Whole-app type-check 0 errors; window not launched.
 
 ## Branch `b93-pertrack` (from `b93-audio-match` 187044a4; stage 5b engine, issue #661)

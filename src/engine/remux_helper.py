@@ -26419,21 +26419,66 @@ def join_dts_reason(track, container='.mkv'):
     return None
 
 
-# join_dts_mp4_reason: why DTS cannot be made for a clip in an MP4, M4V or MOV join, or None. When the clip has more than one sound
-# track, the lining-up step at the end of the join always refuses the converted DTS sound (it runs past the pictures), after the whole
-# conversion has run, so it is not offered. MKV and a clip with a single sound track are unaffected. Inputs: the clip's tracks (probe
-# dicts) and the output extension. Output: one plain sentence, or None.
-def join_dts_mp4_reason(tracks, container='.mkv'):
+# JOIN_DTS_MP4_KEPT: the sound formats that can stay as they are beside a DTS made in an MP4 or MOV join (the DTS is made exactly as long
+# as a kept Dolby or DTS track, and AAC is lined up its own way). Measured; PCM, MP2 and MP3 beside a new DTS still end a few ms apart.
+JOIN_DTS_MP4_KEPT = ('aac', 'ac3', 'eac3', 'dts')
+
+
+# join_dts_mp4_reason: why DTS cannot be made for a clip in an MP4, M4V or MOV join, or None. The DTS is made exactly as long as a kept
+# Dolby or DTS track, so it can sit beside tracks kept as they are (AAC, Dolby Digital, Dolby Digital Plus, DTS) and beside tracks
+# converted to DTS or AAC; any other sound track in the clip (converted to something else, or kept as another format) still ends a few
+# milliseconds apart from it at the end of the join (measured), so DTS is not offered. MKV is unaffected. Inputs: one (codec, converted)
+# pair for each OTHER sound track of the clip (its final codec name, and whether it is converted) and the output extension. Output:
+# one plain sentence, or None.
+def join_dts_mp4_reason(others, container='.mkv'):
     # Only the MP4 family is affected.
     if container not in ('.mp4', '.m4v', '.mov'):
         # Nothing to say.
         return None
-    # Count the clip's sound tracks.
-    if sum(1 for track in tracks if track.get('codec_type') == 'audio') > 1:
+    # Any other sound track that is converted to a format other than DTS or AAC, or kept as a format outside the list.
+    if any((codec not in ('dts', 'aac')) if converted else (codec not in JOIN_DTS_MP4_KEPT) for codec, converted in others):
         # Plain wording that names where and why.
-        return "DTS cannot be lined up with the clip's other sound tracks in an MP4 or MOV join."
-    # One sound track: it can be made.
+        return 'In an MP4 or MOV join, DTS can only sit beside Dolby Digital, Dolby Digital Plus, DTS or AAC tracks kept as they are.'
+    # It can be made.
     return None
+
+
+# join_dts_peers: what each OTHER sound track of a clip will be, for the DTS check. Inputs: the clip's tracks, the track being
+# converted to DTS, the numbers of tracks already matched, the conversions decided so far (track, target), the reference tracks still
+# waiting (expected, signature) and the per-track menu's reference track numbers (None for the whole join). Output: list of (codec,
+# converted). Tracks whose future is unknown (not yet judged, or outside the per-track menu) are left out; the combined check in
+# plan_join_tracks judges them with full knowledge.
+def join_dts_peers(tracks, track, used, conversions, pending, only):
+    # The result.
+    peers = []
+    # Final codec of tracks already converted, by number.
+    done = {t['index']: target.get('codec_name') for t, target in conversions}
+    # Each other sound track.
+    for other in tracks:
+        # Skip pictures, text and the track itself.
+        if other['codec_type'] != 'audio' or other['index'] == track['index']:
+            # Next.
+            continue
+        # Already converted.
+        if other['index'] in done:
+            # It becomes the target's format.
+            peers.append((done[other['index']], True))
+        # Already matched exactly, or claimed by nothing it converts to: kept as it is.
+        elif other['index'] in used:
+            # Kept.
+            peers.append((other.get('codec_name'), False))
+        # Not matched yet: look for the reference track it will be paired with.
+        else:
+            # Waiting reference tracks in the same slot with the same language and roles.
+            waiting = [e for e, sig in pending if e['codec_type'] == 'audio'
+                       and same_slot(other, e) and join_track_signature(other)['language'] == sig['language']
+                       and join_track_signature(other)['roles'] == sig['roles']]
+            # Exactly one, and judged by this menu: it is converted to that format.
+            if len(waiting) == 1 and (only is None or waiting[0]['index'] in only):
+                # Its future format.
+                peers.append((waiting[0].get('codec_name'), True))
+    # What the others will be.
+    return peers
 
 
 # The speaker names that mean the same speakers, written by side or by back (a Dolby 5.1 is called 5.1(side), an AAC one 5.1).
@@ -27980,9 +28025,10 @@ def compare_join_clip(source, movie, reference, speakers='keep', reference_sourc
         elif expected.get('codec_name') == 'dts' and (reason := join_dts_reason(expected, container)):
             # Block: the wanted format cannot be produced.
             blocking.append(f'{source.name} audio differs, and {reason}')
-        # DTS beside other sound tracks in an MP4 or MOV cannot be lined up with them at the end of the join (measured), so it is
-        # not offered and nothing is converted for nothing.
-        elif expected.get('codec_name') == 'dts' and (reason := join_dts_mp4_reason(tracks, container)):
+        # DTS in an MP4 or MOV beside sound tracks it cannot be lined up with at the end of the join (measured) is not offered, so
+        # nothing is converted for nothing.
+        elif expected.get('codec_name') == 'dts' and (reason := join_dts_mp4_reason(
+                join_dts_peers(tracks, track, used, conversions, pending, only), container)):
             # Block: the wanted format cannot be produced here.
             blocking.append(f'{source.name} audio differs, and {reason}')
         # Only plain AAC-LC, in a container that holds it, with setup data a join can continue (#661).
@@ -28531,6 +28577,24 @@ def plan_join_tracks(sources, movies, staged, tracks, speakers, container):
         for i, conversions in enumerate(found):
             # Each track and target.
             plans[i].extend((track, dict(target, reference_path=path)) for track, target in conversions)
+    # Each clip's combined plan is checked for DTS in MP4 and MOV with every track's final format known.
+    for source, movie, plan in zip(sources, movies, plans):
+        # The tracks the plan converts, by number, with the format each becomes.
+        becomes = {t['index']: target.get('codec_name') for t, target in plan}
+        # The final format of each sound track of the clip, by number: (format, converted).
+        final = {t['index']: (becomes.get(t['index'], t.get('codec_name')), t['index'] in becomes)
+                 for t in movie['streams'] if t['codec_type'] == 'audio'}
+        # Each track converted to DTS.
+        for converted, target in plan:
+            # Judged against all the other sound tracks.
+            if target.get('codec_name') == 'dts' and (reason := join_dts_mp4_reason(
+                    [value for index, value in final.items() if index != converted['index']], container)):
+                # The line to show, once.
+                line = f'{source.name} audio differs, and {reason}'
+                # Refuse before anything is converted.
+                if line not in blocked:
+                    # Add it.
+                    blocked.append(line)
     # The plans and any reasons.
     return plans, blocked
 
@@ -29065,12 +29129,42 @@ def join_dts_end_cut(samples):
     return cut if 0 < cut < samples else None
 
 
+# join_dts_whole_length: for a DTS made in an MP4 or MOV clip that also keeps a Dolby (AC-3, E-AC-3) or DTS sound track, the number
+# of samples the new DTS must hold so that it ends exactly where that kept track's stored sound ends: its packet count times its
+# frame length (the packets are counted, not their times added up, because the staged file rounds times to milliseconds). Inputs: the
+# source file, the clip's tracks, the converted tracks by number, the clip's packet tables and the output extension. Output: the
+# sample count, or None when nothing needs matching (MKV, or no kept Dolby or DTS track). Raises ValueError, in plain words, when
+# that length is not a whole number of DTS frames (512 samples).
+def join_dts_whole_length(source, tracks, targets, before, container):
+    # Only the MP4 family has the lining-up step that needs it.
+    if container not in QUICKTIME_EXTENSIONS:
+        # Nothing to match.
+        return None
+    # The first kept sound track that is Dolby or DTS (AAC and the rest are lined up another way).
+    kept = next((t for t in tracks if t['codec_type'] == 'audio' and t['index'] not in targets
+                 and t.get('codec_name') in ('ac3', 'eac3', 'dts')), None)
+    # None kept: leave the DTS as it is.
+    if kept is None:
+        # Nothing to match.
+        return None
+    # Samples in each packet of the kept track.
+    frame = ac3_frame_length(source, kept) if kept['codec_name'] in ('ac3', 'eac3') else sound_frame_length(source, kept)
+    # Its stored length in samples.
+    whole = len(before[kept['index']]) * frame
+    # DTS frames cannot be cut short.
+    if whole % JOIN_DTS_FRAME:
+        # Plain message, before FFmpeg runs.
+        raise ValueError(f'{source.name}: the DTS cannot be made to end with its {sound_name(kept)} sound in an MP4 or MOV file.')
+    # The length to make.
+    return whole
+
+
 # Re-encode only the approved audio tracks of one clip and prove everything else was copied.
 # convert_join_audio: converts the approved audio tracks of one clip and proves everything else was copied. Inputs:
 # source, probe dict, conversions (list of (track, target)), the file whose Dolby settings to copy, work folder
 # and speaker mode. Output: (output path, probe dict of the result). Raises ValueError on any mismatch. Side effects:
 # creates the folder and an MKV, runs ffmpeg several times.
-def convert_join_audio(source, movie, conversions, reference_path, folder, speakers='keep', clip=None):
+def convert_join_audio(source, movie, conversions, reference_path, folder, speakers='keep', clip=None, container='.mkv'):
     # The clip's tracks.
     tracks = movie['streams']
     # Create the folder.
@@ -29184,13 +29278,17 @@ def convert_join_audio(source, movie, conversions, reference_path, folder, speak
         sound = lengths[index] = join_decoded_sample_count(source, index) if codec in JOIN_ENCODER_DELAY else 0
         # Where to cut the sound for DTS (in samples of the clip's own sound), if it needs cutting.
         cut = join_dts_end_cut(sound) if codec == 'dts' else None
+        # In MP4 and MOV, DTS beside a kept Dolby or DTS track must end exactly where that track's stored sound ends (else the
+        # lining-up step at the end of the join refuses it, measured ~21 ms short); None when that does not apply.
+        whole = join_dts_whole_length(source, tracks, targets, before, container) if codec == 'dts' else None
         # The step that does it: drop `delay` samples, move the times back so the start stays where it was, cut the end (the cut
         # counts from the clip's own start, so it is `delay` less once the start is dropped), and add the same number of silent
         # samples at the end for an encoder that does not hand back its last delay's worth (DTS, measured: the sound would end
         # 512 samples early); a Dolby encoder does. The cut comes BEFORE the silence so the silence is not cut off again.
         trim = (f'atrim=start_sample={delay},asetpts=PTS-{delay}/{int(target["sample_rate"])}/TB'
-                + (f',atrim=end_sample={cut - delay}' if cut else '')
-                + (f',apad=pad_len={delay}' if codec in JOIN_ENCODER_TAIL else '') if delay else None)
+                + (f',apad=whole_len={whole},atrim=end_sample={whole}' if whole else '')
+                + (f',atrim=end_sample={cut - delay}' if cut and not whole else '')
+                + (f',apad=pad_len={delay}' if codec in JOIN_ENCODER_TAIL and not whole else '') if delay else None)
         # The filter chain: speaker filter first, then the trim (with the end cut) and the silence fill (only steps that exist).
         if chain := [step for step in (mixes[index], trim, fills[index][1] if index in fills else None) if step]:
             # Set it as one comma-joined filter.
@@ -35172,7 +35270,7 @@ def build_join(sources, movies, trims, methods, attempt_folder, plan, early):
                 if conversions:
                     # Re-encode only the approved tracks and keep the rest copied.
                     staged[i], movies[i] = convert_join_audio(
-                        staged[i], movies[i], conversions, reference_path, attempt_folder / f'audio-{i}', speakers, i + 1)
+                        staged[i], movies[i], conversions, reference_path, attempt_folder / f'audio-{i}', speakers, i + 1, extension)
         # Name the stage now running, for the progress display and any failure report.
         at('Checking join inputs')
         # Signatures of the first clip's tracks.
