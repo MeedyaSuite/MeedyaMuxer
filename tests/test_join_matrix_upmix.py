@@ -164,7 +164,7 @@ class CheckTests(unittest.TestCase):
     def test_the_lossless_choices_carry_the_loss_and_follow_the_owners_order_flac_then_pcm(self):
         result = check(AC3_5_1, AC3_STEREO, 'mix')
         lossless = [option for option in result['options'] if option['reference'] < 0]
-        self.assertEqual([option['reference'] for option in lossless], [worker.LOSSLESS_FLAC, worker.LOSSLESS_AUDIO])
+        self.assertEqual([option['reference'] for option in lossless], [worker.LOSSLESS_ALAC, worker.LOSSLESS_FLAC, worker.LOSSLESS_AUDIO])
         for option in lossless:
             self.assertIn(MARK_ID, [item['id'] for item in option['losses']])
             self.assertIn(LABEL, option['detail'])
@@ -207,7 +207,7 @@ class CheckTests(unittest.TestCase):
             result = worker.check_join_clips([Path('a.mkv'), Path('b.mkv')], [clip(AC3_5_1), clip(DTS_5_1)],
                                              [Fraction(5000), Fraction(35)], 'keep', '.mkv')
         self.assertEqual([option['reference'] for option in result['options'] if option['reference'] < 0],
-                         [worker.LOSSLESS_FLAC, worker.LOSSLESS_AUDIO])
+                         [worker.LOSSLESS_ALAC, worker.LOSSLESS_FLAC, worker.LOSSLESS_AUDIO])
 
 
 READY = bool(media.FFMPEG and shutil.which('mkvmerge') and media.has_encoder('libx264') and media.has_encoder('ac3'))

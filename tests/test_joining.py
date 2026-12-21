@@ -430,7 +430,7 @@ class AuroTrackJoinTests(unittest.TestCase):
         self.assertIn(1, offered([[], []]))
         # With track 1 protected, the lossy option (1) is never offered: only PCM, and the choices that make the Dolby sound
         # lossless FLAC and leave the protected FLAC track as it is (#661).
-        self.assertEqual(offered([[1], []]), [worker.LOSSLESS_AUDIO, 0, worker.LOSSLESS_FLAC])
+        self.assertEqual(offered([[1], []]), [worker.LOSSLESS_AUDIO, 0, worker.LOSSLESS_ALAC, worker.LOSSLESS_FLAC])
 
     # Scenario: the app asks the worker (run as a separate program) for a clip's track list.
     def test_the_app_can_ask_for_a_clips_tracks(self):
@@ -620,7 +620,7 @@ class MatchingTests(unittest.TestCase):
         # The first option points at clip 1 (the ac3 one) as the format to match.
         self.assertEqual([option['reference'] for option in result['options']][0], 1)
         # Only the first option is marked recommended; PCM and FLAC are offered beside it (#661).
-        self.assertEqual([option['recommended'] for option in result['options']], [True, False, False])
+        self.assertEqual([option['recommended'] for option in result['options']], [True, False, False, False])
         # The detail text mentions 640 kbit/s (the bit rate of the converted sound; see the worker for how it is chosen).
         self.assertIn('640 kbit/s', result['options'][0]['detail'])
 
@@ -635,7 +635,7 @@ class MatchingTests(unittest.TestCase):
         self.assertTrue(result['options'][0]['recommended'])
         # FLAC and PCM are offered, in that order (D-494), and not recommended.
         self.assertEqual([(option['reference'], option['recommended']) for option in result['options'][1:]],
-                         [(worker.LOSSLESS_FLAC, False), (worker.LOSSLESS_AUDIO, False)])
+                         [(worker.LOSSLESS_ALAC, False), (worker.LOSSLESS_FLAC, False), (worker.LOSSLESS_AUDIO, False)])
         # The lossy option carries the warning label.
         self.assertIn('Convert anyway: match b.mkv', [option['label'] for option in result['options']])
 
@@ -645,7 +645,7 @@ class MatchingTests(unittest.TestCase):
         result = self.check(audio('ac3'), audio('truehd'))
         # Options: PCM (recommended), match clip 0, then FLAC.
         self.assertEqual([option['reference'] for option in result['options']],
-                         [worker.LOSSLESS_AUDIO, 0, worker.LOSSLESS_FLAC])
+                         [worker.LOSSLESS_AUDIO, 0, worker.LOSSLESS_ALAC, worker.LOSSLESS_FLAC])
 
     # Scenario: three clips, two PCM and one ac3. The single longest clip decides (D-492), not the format covering most of the time:
     # the 100 s ac3 clip is longest, so it is the clip to match even though two PCM clips share 120 s between them.
