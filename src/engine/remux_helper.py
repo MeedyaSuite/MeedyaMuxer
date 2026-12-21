@@ -30747,9 +30747,10 @@ def check_join_sound(joined, facts, sources, limit=0, agreed=None):
                 # Remember it.
                 every[number] = found['errors']
                 # More than the person allows: refuse, in plain words.
-                if found['worst'] > Fraction(limit, 1000):
+                k = mp4_edits.cap_breach(found['errors'], limit)
+                # One join is (late beyond the limit, or early beyond the limit or 60 ms).
+                if k is not None:
                     # The join with the largest error.
-                    k = max(range(len(found['errors'])), key=lambda index: abs(found['errors'][index]))
                     # The complete refusal.
                     raise mp4_edits.DriftError(mp4_edits.drift_refusal(sections, number, k + 1, found['errors'][k], limit))
             # Ask each time (D-497): drift above the limit that was not agreed to stops the join before the export is made.
@@ -30925,6 +30926,17 @@ def judge_written_drift(output, plan, sections, limit, agreed):
     try:
         # The drift the written file really has (read from its tables).
         measured = mp4_edits.written_drift(output, sections)
+        # The caps are never passed, whatever the choice or any agreement: early sound 60 ms, late sound 100 ms (D-497).
+        for number, errors in measured.items():
+            # Each join.
+            for k, error in enumerate(errors):
+                # Past the cap of its direction.
+                if mp4_edits.beyond_cap(error):
+                    # Refuse.
+                    raise JoinNotSaved(f'The finished file\'s sound is {math.ceil(abs(error) * 1000)} ms {"early" if error < 0 else "late"} at clip {k + 2} '
+                                       f'({join_sound_words(sections[k + 1]["sound"][number])}), more than the '
+                                       f'{mp4_edits.EARLY_CAP_MS if error < 0 else mp4_edits.HARD_CAP_MS} ms {"early" if error < 0 else "late"} '
+                                       'that MeedyaMuxer ever allows. Nothing was saved.', 'the written sound drift passed the cap')
         # The drifts above the person's limit, as predicted.
         items = drift_items(predicted, sections, allowed) if mode != 'refuse' else []
         # Ask each time: they must have been agreed to.
@@ -34956,15 +34968,31 @@ def predict_join_drift(sources, movies, trims, plans, container, limit):
     if found is None:
         # Zero drift.
         return {'worst': Fraction(0), 'over': False}
-    # The track, the clip (from 0) and the error.
-    number, index, error = found
+    # What the person allows, and what happens above it (D-497): with Ask or Keep only the caps refuse (early 60 ms, late 100 ms).
+    allowed, mode = drift_allowed(limit), drift_mode(limit)
+    # The limit the layout works to: the caps for Ask and Keep, the person's limit (itself capped the same way) for Refuse.
+    ceiling = int(limit) if mode != 'refuse' else allowed
+    # The join that is over, if any: the one furthest over its own direction's allowance.
+    breach = None
+    # Each track.
+    for track, errors in every.items():
+        # The worst offending join of this track.
+        k = mp4_edits.cap_breach(errors, ceiling)
+        # Over: keep the furthest over of all the tracks.
+        if k is not None and (breach is None or abs(errors[k]) > abs(every[breach[0]][breach[1]])):
+            # Remember it.
+            breach = (track, k)
+    # Describe the join that is over, else the worst join.
+    if breach is not None:
+        # The track, the clip (from 0) and the error.
+        number, index, error = breach[0], breach[1] + 1, every[breach[0]][breach[1]]
+    else:
+        # The track, the clip (from 0) and the error.
+        number, index, error = found
     # The words that name the track.
     words = join_sound_words(sections[index]['sound'][number])
     # The forecast.
-    # What the person allows, and what happens above it (D-497): with Ask or Keep only the hard cap refuses.
-    allowed, mode = drift_allowed(limit), drift_mode(limit)
-    # The forecast.
-    forecast = {'worst': worst, 'over': worst > Fraction(int(limit) if mode != 'refuse' else allowed, 1000),
+    forecast = {'worst': worst, 'over': breach is not None,
                 'line': mp4_edits.drift_summary(worst, words, index + 1, allowed), 'advice': 'Choose MKV, or raise the limit.'}
     # The drifts above the person's limit, for the person to agree to or be warned of.
     if mode != 'refuse' and not forecast['over']:
@@ -34972,12 +35000,18 @@ def predict_join_drift(sources, movies, trims, plans, container, limit):
         forecast['items'] = drift_items(every, sections, allowed)
     # More than the limit: say why.
     if forecast['over']:
+        # A cap, which no setting or agreement can raise: always for Ask and Keep, and for Refuse when the limit is at or above it.
+        # The cap of this direction.
+        cap = mp4_edits.EARLY_CAP_MS if error < 0 else mp4_edits.HARD_CAP_MS
+        # With Refuse the person's own limit is what refuses, unless it is at or above the cap.
+        capped = mode != 'refuse' or allowed >= cap
         # The clause: which sound, of which clip, how far and which way, against what limit.
         forecast['reason'] = (f'the {sections[index]["sound"][number].get("label") or ""} sound of clip {index + 1} ({sources[index].name}) '
-                              f'would be {max(round(worst * 1000), 1)} ms {"early" if error < 0 else "late"} against its pictures, more than the '
-                              + (f'{int(limit)} ms MeedyaMuxer ever allows' if mode != 'refuse' else f'{allowed} ms allowed in Settings, Joining'))
-        # The hard cap cannot be raised.
-        if mode != 'refuse':
+                              f'would be {max(round(abs(error) * 1000), 1)} ms {"early" if error < 0 else "late"} against its pictures, more than the '
+                              + (f'{cap} ms {"early" if error < 0 else "late"} that MeedyaMuxer ever allows' if capped
+                                 else f'{allowed} ms allowed in Settings, Joining'))
+        # A cap cannot be raised.
+        if capped:
             # Say so.
             forecast['advice'] = 'Choose MKV.'
     # Hand back the forecast.

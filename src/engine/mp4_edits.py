@@ -1011,8 +1011,29 @@ def _sound_words(sound):
     return sound.get('label') or sound_label(sound['codec'])
 
 
-# HARD_CAP_MS: the most sound drift (milliseconds) an MP4 or MOV join may ever have; the same number as JOIN_DRIFT_HARD_CAP in remux_helper.py.
+# HARD_CAP_MS: the most the sound may be LATE (after its picture), in milliseconds, in an MP4 or MOV join, whatever the person sets or agrees to; the
+# same number as JOIN_DRIFT_HARD_CAP in remux_helper.py. EARLY_CAP_MS: the most it may be EARLY (before its picture); people notice early sound
+# sooner than late sound (D-497, owner, 21 December 2026). Plus means late, minus means early.
 HARD_CAP_MS = 100
+EARLY_CAP_MS = 60
+
+
+# cap_breach: the join whose drift is further out than the person's limit allows, with the caps that always apply (D-497). Inputs: the error in
+# seconds at each join (plus late, minus early) and the limit in milliseconds. Output: the index of the worst offending join, or None. Late sound
+# may be out by the limit (at most 100 ms); early sound by the limit but never more than 60 ms.
+def cap_breach(errors, limit):
+    # The offending joins, with how far over their own allowance each is.
+    over = [(abs(error) - Fraction(min(limit, EARLY_CAP_MS) if error < 0 else min(limit, HARD_CAP_MS), 1000), index)
+            for index, error in enumerate(errors)
+            if abs(error) > Fraction(min(limit, EARLY_CAP_MS) if error < 0 else min(limit, HARD_CAP_MS), 1000)]
+    # None over: fine; otherwise the one that is furthest over.
+    return max(over)[1] if over else None
+
+
+# beyond_cap: whether an error is past the cap for its direction, whatever the person's limit (D-497). Input: error in seconds. Output: bool.
+def beyond_cap(error):
+    # Early beyond 60 ms or late beyond 100 ms.
+    return abs(error) > Fraction(EARLY_CAP_MS if error < 0 else HARD_CAP_MS, 1000)
 
 
 # The complete refusal for a join whose predicted drift is over the limit (D-496). Inputs: the sections, the sound track's number,
@@ -1022,12 +1043,14 @@ def drift_refusal(sections, number, index, error, limit):
     # The track's facts in the clip that is out.
     sound = sections[index]['sound'][number]
     # Say how far and which way, against its pictures.
-    # The hard cap is not a Settings value: it can never be raised (D-497).
-    if limit >= HARD_CAP_MS:
+    # The caps are not Settings values: they can never be raised (D-497). Early sound is capped at 60 ms, late sound at 100 ms.
+    cap = EARLY_CAP_MS if error < 0 else HARD_CAP_MS
+    # The limit is itself at or above the cap of this direction, so the cap is what refuses.
+    if limit >= cap:
         # Say so.
         return (f'Joining into MP4 or MOV would put the {_sound_words(sound)} sound of {_clip_name(index + 1, sections[index])} '
-                f'{_whole_ms(abs(error))} ms {"early" if error < 0 else "late"} against its pictures, more than the {HARD_CAP_MS} ms '
-                'MeedyaMuxer ever allows. Choose MKV. Nothing was saved.')
+                f'{_whole_ms(abs(error))} ms {"early" if error < 0 else "late"} against its pictures, more than the {cap} ms '
+                f'{"early" if error < 0 else "late"} that MeedyaMuxer ever allows. Choose MKV. Nothing was saved.')
     return (f'Joining into MP4 or MOV would put the {_sound_words(sound)} sound of {_clip_name(index + 1, sections[index])} '
             f'{_whole_ms(abs(error))} ms {"early" if error < 0 else "late"} against its pictures, more than the {limit} ms '
             'allowed in Settings, Joining. Choose MKV, or raise the limit. Nothing was saved.')
@@ -1081,9 +1104,10 @@ def sound_layout(sections, number, starts, total, scale, limit=0):
         # Which packets to keep, and the error each join is left with.
         trimmed = sound_trims(sections, number, starts, scale)
         # More drift than the person allows: refuse, in plain words.
-        if trimmed['worst'] > Fraction(limit, 1000):
-            # Which join, and which way.
-            k = max(range(len(trimmed['errors'])), key=lambda index: abs(trimmed['errors'][index]))
+        k = cap_breach(trimmed['errors'], limit)
+        # One join is.
+        if k is not None:
+            # Which join, and which way: the worst one.
             # The sound of the later clip of that join.
             raise DriftError(drift_refusal(sections, number, k + 1, trimmed['errors'][k], limit))
         # What the track now holds in the one run.

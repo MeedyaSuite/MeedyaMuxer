@@ -1,7 +1,7 @@
 # Handoff (current state only; overwritten, not appended)
 
 ## Branch `b93-audio-match`, over the drift limit (D-497, plan section 20.1)
-- Built, not yet reviewed: Setting `join.mp4OverLimit` (Refuse / Ask each time, default / Keep with a warning), job fields `mp4OverLimit` and `agreedDrift`; engine `JoinDriftPolicy`, `judge_written_drift`, `check_join_sound`; Swift box `approveSoundDrift` (Return = Choose MKV); hard cap 100 ms always refuses; Run Log has predicted and measured drift per track. Tests `tests/test_join_mp4_over_limit.py`, `tests/join_sound_drift_check.swift`. No window launched; no player tried. Not done: DTS drift in VLC/FFmpeg players.
+- Built, not yet reviewed: Setting `join.mp4OverLimit` (Refuse / Ask each time, default / Keep with a warning), job fields `mp4OverLimit` and `agreedDrift`; engine `JoinDriftPolicy`, `judge_written_drift`, `check_join_sound`; Swift box `approveSoundDrift` (Return = Choose MKV); caps always refuse (early 60 ms, late 100 ms); Run Log has predicted and measured drift per track. Tests `tests/test_join_mp4_over_limit.py`, `tests/join_sound_drift_check.swift`. No window launched; no player tried. Not done: DTS drift in VLC/FFmpeg players.
 
 ## Branch `b93-audio-match`, MP4/MOV drift limit (D-496, plan section 20)
 - Built, not yet reviewed: MP4/MOV joins whose sound cannot line up exactly are allowed within a drift limit (Setting `join.mp4SoundDriftLimitMs`, typed 0 to 100 ms, default 20; 0 = old behaviour; hard cap 100). Whole packets at a clip's end are left out; forecast (`predict_join_drift`) at check, offer and run; layout and written-file checks refuse over the limit. Tests `tests/test_join_mp4_drift.py`. Not verified in any player; no GUI. D-497 built on top (below).

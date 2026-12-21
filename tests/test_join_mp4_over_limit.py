@@ -205,6 +205,70 @@ class RunTests(unittest.TestCase):
         self.assertIn('(your limit is 0 ms)', items[0]['text'])
 
 
+class CapTests(unittest.TestCase):
+    """Two caps that no limit, choice or agreement can pass (D-497): early sound 60 ms, late sound 100 ms. Plus means late."""
+
+    def check(self, error_ms, mode, agreed, limit=20):
+        """Run the pre-export check with a made-up drift of error_ms (+ late) on one track; returns the refusal text or None."""
+        made_up = drift.sections(lengths=(Fraction(3), Fraction(3)))
+        for section in made_up:
+            section['sound'][0].update(label='Dolby Digital', language='German')
+        found = {'errors': [Fraction(error_ms, 1000)], 'worst': Fraction(abs(error_ms), 1000), 'keep': [1, 1], 'exact': False}
+        policy = worker.join_drift_policy({'mp4SoundDriftLimitMs': limit, 'mp4OverLimit': mode}, '.mp4')
+        with patch.object(worker, 'join_layout_sections', return_value=made_up), patch.object(mp4_edits, 'sound_trims', return_value=found):
+            try:
+                worker.check_join_sound(Path('x.mp4'), [{}, {}], [Path('a.mp4'), Path('b.mp4')], policy, agreed)
+            except worker.JoinNotSaved as error:
+                return str(error)
+        return None
+
+    def test_early_59_and_61(self):
+        for mode in ('ask', 'keep'):
+            # 59 early: kept (Keep) or needs the agreement (Ask).
+            self.assertIsNone(self.check(-59, mode, {(1, 2): 59}), mode)
+            # 61 early: always refused, even agreed.
+            text = self.check(-61, mode, {(1, 2): 61})
+            self.assertIn('more than the 60 ms early that MeedyaMuxer ever allows', text, mode)
+            self.assertIn('Nothing was saved.', text)
+        self.assertIn('you have not agreed to it', self.check(-59, 'ask', {}))
+        self.assertIsNone(self.check(-59, 'keep', None))
+
+    def test_late_99_and_101(self):
+        for mode in ('ask', 'keep'):
+            self.assertIsNone(self.check(99, mode, {(1, 2): 99}), mode)
+            text = self.check(101, mode, {(1, 2): 101})
+            self.assertIn('more than the 100 ms late that MeedyaMuxer ever allows', text, mode)
+        self.assertIn('you have not agreed to it', self.check(99, 'ask', {}))
+        self.assertIsNone(self.check(99, 'keep', None))
+
+    def test_refuse_with_a_high_limit_still_stops_early_sound_at_60(self):
+        self.assertIsNone(self.check(-59, 'refuse', None, limit=100))
+        self.assertIn('more than the 60 ms early that MeedyaMuxer ever allows', self.check(-61, 'refuse', None, limit=100))
+        self.assertIsNone(self.check(99, 'refuse', None, limit=100))
+        self.assertIn('more than the 100 ms late that MeedyaMuxer ever allows', self.check(101, 'refuse', None, limit=100))
+
+    def test_the_typed_limit_applies_to_both_directions(self):
+        self.assertIn('more than the 20 ms allowed in Settings, Joining', self.check(-25, 'refuse', None))
+        self.assertIn('more than the 20 ms allowed in Settings, Joining', self.check(25, 'refuse', None))
+
+    def test_the_finished_file_is_refused_past_either_cap_even_when_agreed(self):
+        made_up = drift.sections(lengths=(Fraction(3), Fraction(3)))
+        for section in made_up:
+            section['sound'][0].update(label='Dolby Digital', language='German')
+        for measured, words in ((-61, 'early'), (101, 'late')):
+            with tempfile.TemporaryDirectory() as folder:
+                output = Path(folder) / 'out.mp4'
+                output.write_bytes(b'x')
+                plan = {'drift': {'tracks': {0: [Fraction(measured // abs(measured) * 50, 1000)]}}}
+                policy = worker.JoinDriftPolicy(100, 20, 'ask')
+                with patch.object(mp4_edits, 'written_drift', return_value={0: [Fraction(measured, 1000)]}):
+                    with self.assertRaises(worker.JoinNotSaved) as caught:
+                        worker.judge_written_drift(output, plan, made_up, policy, {(1, 2): 100})
+                self.assertIn(f'{words} at clip 2', str(caught.exception))
+                self.assertIn('ever allows', str(caught.exception))
+                self.assertFalse(output.exists())
+
+
 class SwiftWiringTests(unittest.TestCase):
     """The app carries the choice and the agreed figures into the job; Return cannot choose Join anyway. (The pure rules are run by
     test_join_mp4_drift.DriftSettingProgram with tests/join_sound_drift_check.swift.)"""

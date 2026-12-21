@@ -16,6 +16,8 @@ enum JoinSoundDrift {
     static let defaultLimit = 20
     /// The highest limit that can be set (milliseconds); a join that drifts more than this is always refused. Mirrors `JOIN_DRIFT_HARD_CAP` in the worker.
     static let hardCap = 100
+    /// The most early sound (before its picture) any join may have, in milliseconds, whatever the limit or any agreement; people notice early sound sooner than late sound (D-497). Mirrors `EARLY_CAP_MS` in the engine.
+    static let earlyCap = 60
     /// From this many milliseconds people usually notice the sound; limits above it are marked "likely to be noticeable".
     static let noticeable = 45
 
@@ -63,14 +65,14 @@ enum JoinSoundDrift {
     }
 
     /// The short plain note under the Setting.
-    static let note = "How far a sound track may be from its pictures after an MP4 or MOV join, in milliseconds (0 to 100; 20 is recommended). People usually notice sound arriving from about 45 ms early, so values above that are likely to be noticeable. MKV is always exact."
+    static let note = "How far a sound track may be from its pictures after an MP4 or MOV join, in milliseconds (0 to 100; 20 is recommended). People usually notice sound arriving from about 45 ms early, so values above that are likely to be noticeable. Early sound (before its picture) is also capped at 60 ms, whatever you set. MKV is always exact."
     /// The longer explanation, with every term defined.
     static let noteDetail = "An MP4 or MOV file keeps each sound track as one unbroken stream. When the sound tracks of the joined clips do not end at "
         + "exactly the same moment as their pictures (for example a DTS, MP3 or PCM track beside Dolby Digital, or a clip that starts part way in), "
         + "the sound can drift a little against the pictures at each join. The app forecasts the drift before making anything, leaves out whole sound "
         + "packets at the end of a clip (never writing gaps) so the error never adds up, and measures the finished file. "
         + "A join that would drift further than this limit is refused and nothing is saved. Type 0 to keep the earlier rule: a join whose sound cannot "
-        + "line up exactly is refused. The highest limit is 100 ms; a join that would drift more than that is always refused. Joining to MKV is not affected."
+        + "line up exactly is refused. The highest limit is 100 ms, and sound that is late (after its picture) by more than 100 ms is always refused; sound that is early (before its picture) by more than 60 ms is always refused too, because people notice early sound sooner. Joining to MKV is not affected."
 
     // MARK: What to do above the limit (D-497)
 
@@ -103,13 +105,13 @@ enum JoinSoundDrift {
     }
 
     /// The short plain note under the choice.
-    static let overNote = "What to do when an MP4 or MOV join would put the sound further from its pictures than the limit above. Whatever you choose, a join that would drift more than 100 ms is always refused."
+    static let overNote = "What to do when an MP4 or MOV join would put the sound further from its pictures than the limit above. Whatever you choose, a join with sound more than 60 ms early or more than 100 ms late is always refused."
     /// The longer explanation, with every term defined.
     static let overNoteDetail = "Refuse: the join is not made and nothing is saved. Ask each time: before anything is made, the app shows how far each sound "
         + "track may be early or late, and the join goes ahead only if you choose Join anyway (pressing Return does not choose it). Keep with a warning: "
         + "the join is made without asking, and the Run Log and the join box say how far the sound may be off. With Ask each time or Keep with a warning the "
         + "finished file is still measured: it is refused if the sound is further out than forecast. With the limit set to 0, any drift at all counts as "
-        + "above the limit, so Ask each time asks about every drift. A join that would drift more than 100 ms is always refused, whatever you choose."
+        + "above the limit, so Ask each time asks about every drift. Sound more than 60 ms early or more than 100 ms late is always refused, whatever you choose."
 
     /// One drift above the limit, as the worker offers it (D-497). `id` is what is sent back as agreed.
     struct Item: Decodable, Equatable {
