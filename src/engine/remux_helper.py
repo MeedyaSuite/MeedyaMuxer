@@ -26629,6 +26629,21 @@ def join_matrix_kind(movie, track):
     return {'kind': kind, 'name': sound_kinds.KINDS[kind]['name'], 'stated': source in ('sound', 'box')}
 
 
+# join_headphone_kind: the plain name of the headphone kind of a stereo track whose headphone effect is built into its two channels
+# (binaural, Dolby Headphone, DTS headphone mix, DTS-UHD binaural, other headphone-processed sound; D-495), when the sound, the MP4
+# box or a MeedyaDL tag says so. A title or file name alone is a hint and does not count. Inputs: the clip's probe dict (may be
+# None) and the track. Output: the kind's name, or None. Side effect: see stereo_findings.
+def join_headphone_kind(movie, track):
+    # Only a stereo track can hold the effect; made-up silence holds nothing.
+    if track.get('channels') != 2 or track.get('generated'):
+        # Not one.
+        return None
+    # The headphone findings that are facts or tags, not names.
+    found = [kind for kind, source in stereo_findings(movie, track) if kind in sound_kinds.MADE_FOR_HEADPHONES and source != 'name']
+    # The first such kind's name, if any.
+    return sound_kinds.KINDS[found[0]]['name'] if found else None
+
+
 # join_widened_matrix: join_matrix_kind, but only when the join gives the track more speakers than the two it has. Inputs: the clip's
 # probe dict, the track and the target track. Output: the same dict or None.
 def join_widened_matrix(movie, track, target):
@@ -26648,6 +26663,13 @@ def join_widened_matrix(movie, track, target):
 # settings, so a label the clip states and the matched file does not is refused (D-486), except the Dolby Surround mark, which
 # is listed as a loss to agree to (D-488); both are decided here from the clip's own settings against the matched file's.
 def join_gate(source, track, target, reference_source=None, reference_track=None, movie=None, speakers='keep'):
+    # Headphone sound is never widened or converted to a surround format: spreading it across speakers spoils it (D-495).
+    if track.get('channels') == 2 and (target.get('channels') or 0) > 2 and (kind := join_headphone_kind(movie, track)):
+        # A refusal, with nothing to agree to.
+        return {'allowed': False, 'losses': [], 'reasons': [
+            f'This {kind} stereo track has its headphone effect built into its two channels, and widening it to '
+            f'{target.get("channels")} speakers would spoil it. It is not widened or converted to a surround format. It can still be '
+            'joined as stereo, or the surround clips can be converted down to stereo instead (choose Upmix or downmix).']}
     # Not a format the table knows (or generated silence, which has no labels): nothing to judge.
     if target['codec_name'] not in reencode.JOIN_TARGET_CARRIES or track.get('generated') or auro_protection(track):
         # Allowed, nothing to list.
@@ -26663,7 +26685,7 @@ def join_gate(source, track, target, reference_source=None, reference_track=None
                                        shape=target['codec_name'] in ('dts', 'aac', 'alac'), widened=widened, speakers=speakers)
     # The sound or the MP4 box may state the mark where the frame settings do not (a DTS track): list it too, once.
     if widened and answer['allowed'] and (matrix := join_matrix_kind(movie, track)) and matrix['stated'] and not any(
-            item.get('widened') for item in answer['losses']) and target['codec_name'] not in JOIN_DOLBY_BIT_RATES:
+            item.get('widened') for item in answer['losses']):
         # The same loss item the gate gives.
         answer['losses'].append(reencode.matrix_mark_loss(track.get('codec_name'), speakers))
     # Only a Dolby target with a known matched file copies settings from somewhere else.
@@ -26679,8 +26701,9 @@ def join_gate(source, track, target, reference_source=None, reference_track=None
             has_mark = 'surround_mark' in reencode.unique_features(join_track_settings(source, track))
             # A stereo track given more speakers: worded for that, with its own marker (D-488).
             if widened and has_mark:
-                # One item.
-                answer['losses'].append(reencode.matrix_mark_loss(track.get('codec_name'), speakers))
+                # One item, and only one: the stated-mark check above may have listed it already.
+                if not any(item.get('widened') for item in answer['losses']):
+                    answer['losses'].append(reencode.matrix_mark_loss(track.get('codec_name'), speakers))
                 # Next feature.
                 continue
             answer['losses'].append({'heading': 'Dolby Surround mark', 'effect': (
@@ -28226,14 +28249,16 @@ def matrix_line(source, track, matrix):
 
 # matrix_upmix_note: the line a conversion option shows when a matrix-encoded stereo track gets more speakers (D-488). Input: the
 # speaker mode. Output: text. The numbers are what was measured with FFmpeg's own upmix: speech meant for the centre plays equally
-# from left, centre and right, sound meant for the surrounds comes out about 10 dB quieter overall and only a little louder behind
-# than in front, and the bass channel is made up.
+# from left, centre and right, sound meant for the surrounds comes out in the rear speakers about 3 dB louder than the front ones with side speaker
+# layouts (about 15 dB below the stereo) and about 15 dB louder with back layouts (about 3 dB below the stereo), and the bass
+# channel is made up. Re-measured 21 December 2026 on FFmpeg 9.1.
 def matrix_upmix_note(speakers):
     # Mixing: the label, and what is estimated.
     if speakers == 'mix':
         # Plain words.
         return (f'{reencode.MATRIX_UPMIX_LABEL}: the centre, surround and bass channels are estimated, not decoded. Speech meant '
-                'for the centre plays equally from left, centre and right, and sound meant for the surrounds is much quieter.')
+                'for the centre plays equally from left, centre and right; the rear speakers can come out noticeably louder than the front, '
+                'or quieter, depending on the speaker layout. It is an estimate.')
     # Not mixing: nothing is unfolded.
     return 'The folded-in surround of the stereo track is not unfolded: it plays from the front left and right speakers.'
 
@@ -28763,12 +28788,13 @@ def check_join_clips(sources, movies, durations, speakers='keep', container='.mk
         if best:
             # Mark it recommended.
             best['recommended'] = True
-            # Put it first (False sorts before True).
-            options.sort(key=lambda option: not option['recommended'])
+            # Put it first (False sorts before True), unless every choice is lossless: then they keep the order ALAC, FLAC, PCM (D-494).
+            if any(option['reference'] not in LOSSLESS_CHOICES for option in options):
+                options.sort(key=lambda option: not option['recommended'])
         # The reasons a choice was left out (a label or spatial sound it cannot keep, a speaker layout it cannot hold).
         left_out = [f'Not offered: {line}' for line in differences if not line.startswith('•')]
         # Show the first option's detail lines as the differences, then why other choices are not offered.
-        differences = options[0]['detail'].split('\n') + left_out
+        differences = (best or options[0])['detail'].split('\n') + left_out
     # The result: not ready, with lines, options and whether the person must choose a speaker mode.
     result = {'ready': False, 'differences': differences, 'options': options,
               'askSpeakers': speakers_differ(movies), 'matrixStereo': matrix_found}
@@ -29060,6 +29086,10 @@ def convert_join_audio(source, movie, conversions, reference_path, folder, speak
             raise ValueError(f'{source.name}: Joining does not change the audio sample rate.')
         # Labels a PCM or FLAC target cannot hold are a loss the person must have agreed to (D-489).
         if is_lossless_target(target['codec_name']):
+            # Headphone stereo is never widened to surround, even when the check was skipped (D-495).
+            if not (answer := join_gate(source, track, target, movie=movie, speakers=speakers))['allowed']:
+                # Nothing is written.
+                raise ValueError(f'{source.name}: ' + ' '.join(answer['reasons']))
             # Stop unless each one was agreed to; the unchanged original is never touched.
             agree_to_losses(join_label_phrases(source, track, target, clip, movie=movie, speakers=speakers), progress, JOIN_SOUND_ADVICE)
         # DTS: the gate refuses a label it cannot write (the ordinary dialogue level is the only one), and the night-mode values

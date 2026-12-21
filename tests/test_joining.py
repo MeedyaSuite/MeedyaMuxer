@@ -430,7 +430,8 @@ class AuroTrackJoinTests(unittest.TestCase):
         self.assertIn(1, offered([[], []]))
         # With track 1 protected, the lossy option (1) is never offered: only PCM, and the choices that make the Dolby sound
         # lossless FLAC and leave the protected FLAC track as it is (#661).
-        self.assertEqual(offered([[1], []]), [worker.LOSSLESS_AUDIO, 0, worker.LOSSLESS_ALAC, worker.LOSSLESS_FLAC])
+        self.assertEqual(offered([[1], []]), [worker.LOSSLESS_AUDIO, 0, worker.LOSSLESS_FLAC])
+        # ALAC is not offered: the protected Auro FLAC track cannot become ALAC, and an ALAC and FLAC mix would not match.
 
     # Scenario: the app asks the worker (run as a separate program) for a clip's track list.
     def test_the_app_can_ask_for_a_clips_tracks(self):
