@@ -1671,6 +1671,61 @@ private struct AuroTrack: Decodable, Identifiable {
     }
 }
 
+/// The "Web optimised" / "Not web optimised" badge the worker reports for an MP4, M4A, M4V or MOV file (read-only: no file is changed).
+///
+/// "Web optimised" (also called fast start or stream friendly) means the file's index is at the start, so it can begin playing
+/// while it is still downloading. The worker reads only the top-level box headers to decide. The Remuxing tab gets it inside the
+/// queue inspection (key `webOptimised`); the Joining tab asks for it with `--web-optimised`. Files where it does not apply
+/// (fragmented MP4, other containers, unreadable) get no badge here; the Properties tab row says why.
+private struct WebOptimisedBadge: Decodable, Equatable {
+    /// "yes" or "no".
+    let state: String
+    /// The words on the badge: "Web optimised" or "Not web optimised".
+    let text: String
+    /// One plain sentence for the tooltip and VoiceOver.
+    let explain: String
+
+    /// Asks the worker for one file's badge. Nil means no badge applies or the worker could not answer.
+    static func read(_ source: URL, script: URL) async -> WebOptimisedBadge? {
+        // Run off the main actor so waiting for the worker never freezes the window.
+        await Task.detached {
+            // The worker is a child process of the system Python 3.
+            let worker = Process()
+            // Its standard output comes back through this pipe.
+            let pipe = Pipe()
+            // The system Python 3, so no user install is needed.
+            worker.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
+            // -B: no .pyc files; -X faulthandler: traceback on a crash; then the script and its mode flag.
+            worker.arguments = ["-B", "-X", "faulthandler", script.path, "--web-optimised", source.path]
+            // The app's own environment for the worker.
+            worker.environment = FFmpegChoiceSetting.workerBase()
+            // Capture the answer.
+            worker.standardOutput = pipe
+            // Discard error output.
+            worker.standardError = FileHandle.nullDevice
+            do {
+                // Start the worker.
+                try worker.run()
+            } catch {
+                // Could not start: no badge.
+                return nil
+            }
+            // A stalled volume must not block the later clips: stop the worker after 10 seconds (no badge then).
+            DispatchQueue.global().asyncAfter(deadline: .now() + 10) { if worker.isRunning { worker.terminate() } }
+            // Close our copy of the write end so reading reaches end-of-file when the worker exits.
+            try? pipe.fileHandleForWriting.close()
+            // Everything the worker printed.
+            let data = pipe.fileHandleForReading.readDataToEndOfFile()
+            // Reap the process.
+            worker.waitUntilExit()
+            // A failed worker gives no badge.
+            guard worker.terminationStatus == 0 else { return nil }
+            // The worker prints null when no badge applies, which fails to decode as a badge and so gives nil.
+            return try? JSONDecoder().decode(WebOptimisedBadge.self, from: data)
+        }.value
+    }
+}
+
 /// What examining one track's sound for Auro-3D found: "detected", "not found" or "not checked".
 private struct AuroState: Decodable {
     // Track number.
@@ -2148,6 +2203,8 @@ private struct QueueInspection: Decodable {
     let leftOut: [String: [String]]?
     /// Formats that macOS writes as a complete copy, for files with Apple spatial audio.
     let appleCopy: [String]?
+    /// The "Web optimised" badge for an MP4, M4A, M4V or MOV file (read-only). Nil for other files and for an older worker.
+    let webOptimised: Lenient<WebOptimisedBadge>?
     /// What "Hide the black bars for the whole film" would do for this file (D-465): present only while the Setting is on and the
     /// file has video. Absent from an older worker.
     let hideBars: Lenient<HideBarsInfo>?
@@ -3575,6 +3632,8 @@ final class Workflow: ObservableObject {
     // The tracks of each clip's file that can be listed for Auro-3D, and the files that could not be read.
     @Published fileprivate var joinAuroTracks: [URL: [AuroTrack]] = [:]
     @Published fileprivate var joinAuroUnread: Set<URL> = []
+    // The "Web optimised" badge of each joined clip's file (read-only; only files where it applies have one).
+    @Published fileprivate var joinWebOptimised: [URL: WebOptimisedBadge] = [:]
     // What examining each file's sound for Auro-3D found, for both Joining and Remuxing: a state for each track
     // that could carry it. A file in auroUnchecked could not be examined at all.
     @Published fileprivate var auroDetection: [URL: [Int: String]] = [:]
@@ -7777,11 +7836,15 @@ final class Workflow: ObservableObject {
             joinAuroTracks[file] = nil
             // Clear the unread flag.
             joinAuroUnread.remove(file)
+            // Clear the badge.
+            joinWebOptimised[file] = nil
         }
         // Read in the background, one file after another.
         Task {
             // Each file in turn.
             for file in files {
+                // The web-optimised badge reads box headers only, so it is quick; no badge when it does not apply.
+                joinWebOptimised[file] = await WebOptimisedBadge.read(file, script: script)
                 // Ask the worker; nil means it could not read the file.
                 if let tracks = await AuroTrack.read(file, script: script) {
                     // Keep the tracks.
@@ -11920,6 +11983,11 @@ struct MacRemuxHelperApp: App {
                                 )
                                 // Keep the badge at its natural size.
                                 .fixedSize()
+                            // The "Web optimised" badge, when the file is an MP4/M4A/M4V/MOV (read-only; nothing is changed).
+                            if let badge = workflow.inspections[source]?.webOptimised?.value {
+                                // Same small badge as the Properties tab, with the tooltip and VoiceOver explanation.
+                                FormatBadge(text: badge.text, explain: badge.explain).fixedSize()
+                            }
                         }
                         // One-line summary of the options this file will use.
                         Text(workflow.queueSummary(for: source))
@@ -12730,6 +12798,11 @@ struct MacRemuxHelperApp: App {
                                 .font(.caption).foregroundStyle(.secondary).lineLimit(1)
                                 // ...middle cut.
                                 .truncationMode(.middle)
+                            // The "Web optimised" badge for this clip, when it applies (read-only; nothing is changed).
+                            if let badge = workflow.joinWebOptimised[clip] {
+                                // Same small badge as the Properties tab, with the tooltip and VoiceOver explanation.
+                                FormatBadge(text: badge.text, explain: badge.explain)
+                            }
                             // Auro-3D note for this clip (what is protected), or nil.
                             if let note = workflow.auroNote(entry) {
                                 // Lock-shield icon with the note.

@@ -969,22 +969,96 @@ def stereo_facts(path, movie, worker=None, sample=True):
     return {'streams': found}
 
 
-# Tells whether an MP4 is laid out for streaming.
-def web_optimised_facts(path):
-    """Report whether the `moov` box (the index) comes before `mdat` (the media), so playback can begin while
-    downloading ("fast start"). Returns {} when either box is missing in the first boxes read."""
-    # Read the box names.
-    names = top_level_boxes(path)
-    # Without both boxes there is nothing to compare.
-    if 'moov' not in names or 'mdat' not in names:
-        # Cannot judge fast start: return nothing.
-        return {}
-    # True when the index is stored before the media.
-    first = names.index('moov') < names.index('mdat')
-    # A plain-English answer with the reason.
-    return {'file': {'file.streamable': 'Yes (the index is before the media)' if first else
-                     'No (the index is after the media)'}}
+# The words for each web-optimised state: (badge text or None, Properties value, one-sentence explanation).
+# Plain words, with the two terms defined: the "index" (the box that says where every picture and sound is) and the
+# "media data" (the pictures and sound themselves).
+WEB_OPTIMISED_WORDS = {
+    # The index comes first: playback can start while the file is still arriving.
+    'yes': ('Web optimised', 'Yes (the index is before the media data)',
+            'The index (the part that says where every picture and sound is) is at the start of the file, so a player can '
+            'begin playing while the rest is still downloading. This is also called "fast start" or "stream friendly".'),
+    # The index is at the end: a player must get the whole file first.
+    'no': ('Not web optimised', 'No (the index is at the end, after the media data)',
+           'The index (the part that says where every picture and sound is) is at the end of the file, so a player over a '
+           'network can start only after the whole file has arrived. The file plays normally from a disk. '
+           'Nothing is changed by this check.'),
+    # A fragmented MP4 is built to play bit by bit, so the question does not apply.
+    'fragmented': (None, 'Not applicable (a fragmented MP4: it is made to play a piece at a time)',
+                   'A fragmented MP4 is stored as many small pieces, each with its own index, so it plays progressively '
+                   'by design and the index position does not matter.'),
+    # The file could not be judged.
+    'unreadable': (None, 'Could not be read (neither an index nor media data was found in the file)',
+                   'The file could not be read as an MP4 or MOV, or it is damaged or unfinished, so its layout is unknown.'),
+    # Only one of the two boxes is there (a segment that starts a fragmented MP4, a QuickTime reference movie, a cut-off file).
+    'partial': (None, 'Could not be judged (the file has only one of the index and the media data)',
+                'The file has an index or media data but not both, as in a reference movie, the first segment of a '
+                'fragmented MP4 or a file that was cut short, so the two cannot be put in order.'),
+    # Another container: the question does not apply.
+    'other': (None, 'Not applicable (this kind of file has its own index)',
+              'Matroska (MKV) files have their own seek index (the Cues) and are not laid out like an MP4.'),
+}
 
+
+# Works out the web-optimised state of one file from its top-level box names only (never reads the media).
+def web_optimised_state(path):
+    """One of 'yes', 'no', 'fragmented', 'partial', 'unreadable' or 'other' for the file at `path`.
+
+    MP4, M4A, M4V, MOV and QT files are judged by the order of the top-level `moov` (index) and `mdat` (media data)
+    boxes; a `moof` box means a fragmented MP4. Other suffixes give 'other'. Only box headers are read."""
+    # Suffix of the file, lower case.
+    suffix = Path(path).suffix.lower()
+    # Not the QuickTime family: the question does not apply.
+    if suffix not in QUICKTIME_SUFFIXES:
+        # Other containers.
+        return 'other'
+    # The box names, or nothing when the file cannot be opened.
+    try:
+        # Header-only read.
+        names = top_level_boxes(path)
+    # A file that cannot be opened or read.
+    except OSError:
+        # Unknown.
+        return 'unreadable'
+    # Pieces with their own indexes: fragmented by design.
+    if 'moof' in names and 'moov' in names:
+        # Not applicable.
+        return 'fragmented'
+    # Neither box: not an MP4 or MOV layout we can read.
+    if 'moov' not in names and 'mdat' not in names:
+        # Cannot judge.
+        return 'unreadable'
+    # Only one of the two boxes: their order cannot be compared.
+    if 'moov' not in names or 'mdat' not in names:
+        # Cannot judge, and the wording says why.
+        return 'partial'
+    # Index first means fast start.
+    return 'yes' if names.index('moov') < names.index('mdat') else 'no'
+
+
+# The badge for the Remuxing and Joining tabs, or None when no badge applies (only yes and no get one).
+def web_optimised_badge(path):
+    """{'state', 'text', 'explain'} for a file that is web optimised or not; None for every other state."""
+    # Judge the file.
+    state = web_optimised_state(path)
+    # Only the two clear answers are shown as badges.
+    if state not in ('yes', 'no'):
+        # No badge.
+        return None
+    # Words for the state.
+    text, _, explain = WEB_OPTIMISED_WORDS[state]
+    # What the app reads.
+    return {'state': state, 'text': text, 'explain': explain}
+
+
+# Tells whether an MP4 is laid out for streaming (the Properties row).
+def web_optimised_facts(path):
+    """The Properties row "Web-optimised": whether the `moov` box (the index) comes before `mdat` (the media), so
+    playback can begin while downloading ("fast start"). Gives a value for every state, including fragmented, not
+    applicable and could not be read. Reads box headers only."""
+    # Judge the file.
+    state = web_optimised_state(path)
+    # The Properties value and nothing else.
+    return {'file': {'file.streamable': WEB_OPTIMISED_WORDS[state][1]}}
 
 
 # Turns the chapter reader's document into rows for display.
@@ -1164,8 +1238,8 @@ def make_checks(worker, run_tool, path, movie, mediainfo=None):
         if mkvmerge:
             # 15 is the number of seconds this check may take.
             checks.append(('Matroska details', lambda: matroska_facts(run_tool, mkvmerge, path, movie), 15))
-    # MP4/MOV files get the fast-start check.
-    if suffix in QUICKTIME_SUFFIXES:
+    # MP4/MOV files get the fast-start check; Matroska files get the "not applicable" answer (no file is read).
+    if suffix in QUICKTIME_SUFFIXES | MKV_SUFFIXES:
         # 5 is the number of seconds this check may take.
         checks.append(('web-optimised', lambda: web_optimised_facts(path), 5))
     # Both families can have chapters; 30 seconds because the chapter reader may scan.

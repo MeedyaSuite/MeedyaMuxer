@@ -22056,6 +22056,8 @@ def queue_inspection(movie, path=None):
     capabilities.update(extra_capabilities)
     return {'capabilities': sorted(capabilities), 'iamfPlan': iamf, 'formatErrors': errors, 'alacSourceGroups': groups,
             'companionPlans': plans, 'ceaPlans': cea_plans, 'aacPlan': aac_plan,
+            # The "Web optimised" badge (read-only; box headers only), or None when no badge applies.
+            'webOptimised': properties_ours.web_optimised_badge(path) if path is not None else None,
             'leftOut': left_out, 'hideBars': hide_bars_inspection(path, movie), 'afd': afd_inspection(path, movie), 'dvLevel5': dv_level5_inspection(path, movie),
             # Replacing the original is offered only for the video containers it can really replace.
             # Note shown with the file.
@@ -38656,6 +38658,10 @@ def dispatch():
     elif len(sys.argv) == 3 and sys.argv[1] == '--join-check':
         # Run the check.
         run_join_check(json.loads(sys.argv[2]))
+    # --web-optimised: the "Web optimised" badge for one file (the Joining tab), by reading box headers only. Prints null for no badge.
+    elif len(sys.argv) == 3 and sys.argv[1] == '--web-optimised':
+        # Print the badge as JSON.
+        print(json.dumps(properties_ours.web_optimised_badge(sys.argv[2])))
     # --auro-tracks: list the tracks the user may mark as Auro-3D.
     elif len(sys.argv) == 3 and sys.argv[1] == '--auro-tracks':
         # Print the list as JSON; listed_in_time reads the file with a time limit.
@@ -38711,7 +38717,7 @@ if __name__ == '__main__':
     # Any other failure that dispatch() did not handle.
     except Exception as error:
         # True for commands that only read a file.
-        reading = sys.argv[1:2] in (['--inspect'], ['--queue-inspect'], ['--auro-tracks'], ['--auro-detect'])
+        reading = sys.argv[1:2] in (['--inspect'], ['--queue-inspect'], ['--web-optimised'], ['--auro-tracks'], ['--auro-detect'])
         # The step name for the failure report.
         operation = 'Inspecting the input file' if reading else 'Starting the worker'
         try:

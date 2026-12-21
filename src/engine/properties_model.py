@@ -88,6 +88,8 @@ PREFERENCE = {
               'differently are listed.'),
     # Free text such as a title or encoder name: MediaInfo first, FFprobe where MediaInfo is silent.
     'tool': (('mediainfo', 'ffprobe'), 'MediaInfo first; FFprobe where MediaInfo does not say.'),
+    # Whether the file is laid out for streaming: our own header reading first (it knows fragmented and not applicable), MediaInfo after.
+    'streamable': (('ours', 'mediainfo', 'ffprobe'), 'Our own reading of the file\'s top-level boxes first; MediaInfo where that cannot say.'),
     # Facts only one source can state (for example our own camera or lens read): that source is the only choice.
     'only': (('ours', 'mediainfo', 'ffprobe', 'scan'), 'Only one source states this.'),
 }
@@ -533,6 +535,15 @@ def text_key(raw):
     return ' '.join(str(raw).split()).casefold()
 
 
+# The yes/no a Web-optimised answer starts with, or None for any other answer (so it is never compared).
+def streamable_key(raw):
+    """'yes' or 'no' from the first word of a Web-optimised value; None for "Not applicable ...", "Could not ..." or empty."""
+    # First word, lower case, without punctuation.
+    words = re.findall(r'[a-z]+', str(raw).lower())
+    # Only the two clear answers count.
+    return words[0] if words and words[0] in ('yes', 'no') else None
+
+
 # One 'kind of value' (a size, a language, a codec ...). It bundles the three things the merge needs. norm(raw) makes a
 # value comparable and returns None when it is unusable; fmt(raw) returns (friendly text, exact text or None); close(a,
 # b) says whether two normalised values count as the same (default: equal). No side effects.
@@ -562,6 +573,9 @@ def _int_or_none(raw):
 KINDS = {
     # Plain text: compare ignoring case and spacing; show cleaned text. An empty text counts as missing (or None).
     'text': Kind(lambda r: text_key(r) or None, lambda r: (clean(r), None)),
+    # Web-optimised: only the leading yes or no counts ("Yes (the index is before ...)" and MediaInfo's plain "Yes" agree). Any
+    # other answer (not applicable, could not be read) has no key, and a key of None agrees with everything.
+    'streamable': Kind(lambda r: streamable_key(r), lambda r: (clean(r), None), lambda a, b: a is None or b is None or a == b),
     # Container name: compare by container family; show cleaned text.
     'container': Kind(lambda r: container_key(r) or None, lambda r: (clean(r), None)),
     # Byte size: show '1.50 GB' with the exact count in bytes as the second text.
@@ -992,7 +1006,7 @@ FILE_FACTS = [
     # Container unique ID; MediaInfo only, shown at the 'everything' level.
     ('file.unique_id', 'Unique ID', 'Container details', E, 'text', 'tool', None, 'UniqueID'),
     # Whether the file is laid out for streaming ('fast start'); MediaInfo only.
-    ('file.streamable', 'Web-optimised', 'Container details', S, 'text', 'tool', None, 'IsStreamable'),
+    ('file.streamable', 'Web-optimised', 'Container details', S, 'streamable', 'streamable', None, 'IsStreamable'),
     # Camera, lens, place, recorded: facts only our own reader supplies (family 'only'), so neither tool has an accessor.
     ('file.camera', 'Camera', 'Recording details', S, 'text', 'only', None, None),
     ('file.lens', 'Lens', 'Recording details', S, 'text', 'only', None, None),
