@@ -82,6 +82,12 @@ class LayoutError(ValueError):
     """A join whose sound cannot be placed in step. The message says why, in plain words."""
 
 
+# DriftError is raised when a join's sound tracks cannot line up exactly, and the drift predicted for one of them is more than
+# the limit the person set in Settings (D-496). Its message is complete, in plain words, and is shown as it is.
+class DriftError(LayoutError):
+    """A join whose sound would be further out of step than the person's limit allows. The message is complete."""
+
+
 # Return the child boxes of a box payload as a dict {box name: payload}.
 # Inputs: payload bytes of a container box. Output: dict (a repeated name keeps only the last one).
 # Raises ValueError (from library.atoms) when a child box size is invalid.
@@ -781,14 +787,28 @@ def _sound_steps(sections, positions, k):
             for number, track in enumerate(positions)]
 
 
+# For a join with a drift limit (D-496): how long a section's pictures are shown, from how far each sound track reaches the next
+# section's sound. Never longer than the section plus HOLD_LIMIT, and never shorter than the section less its last picture's
+# own shown time (less one IN_STEP), so that the last picture is still shown; sound that stops before that is left early and the
+# drift check measures it. Inputs: the section, the list of steps (seconds, one per track). Output: seconds (Fraction).
+def _limited_length(section, steps):
+    """Shown length of a section under a drift limit: the shortest sound step, kept between the section less its last
+    picture's time and the section plus HOLD_LIMIT."""
+    # The most the last picture can give up and still be shown (never below 0).
+    spare = max(section.get('last', Fraction(0)) - IN_STEP, Fraction(0))
+    # No sound tracks: the plain length; otherwise the shortest step, capped above and floored below.
+    return section['length'] if not steps else max(min(min(steps), section['length'] + HOLD_LIMIT), section['length'] - spare)
+
+
 # From the section facts alone, work out how long each section's pictures must be shown. Rule (D-064, exact-starts
 # 4.12): until the shortest sound track reaches the next section's sound, but at most HOLD_LIMIT longer than the
 # section; the last section keeps its own length. Output: a list of lengths in seconds (Fractions), one per section.
-# Raises ValueError when a section's last picture would not be shown at all.
-def shown_for(sections):
+# Raises ValueError when a section's last picture would not be shown at all. With limit above 0 (D-496) no ValueError: the
+# length is limited instead (see _limited_length).
+def shown_for(sections, limit=0):
     """How long each section's pictures must be shown, from the section facts alone: until the shortest sound track
     reaches the next section's sound, at most HOLD_LIMIT longer than the section; the last section its own length.
-    Raises ValueError when that would leave a section's last picture unshown.
+    Raises ValueError when that would leave a section's last picture unshown (limit 0 only).
     """
     # Positions for each of the sound tracks (every section holds the same number of tracks).
     positions = [sound_positions(sections, number) for number in range(len(sections[0]['sound']))]
@@ -798,6 +818,12 @@ def shown_for(sections):
     for k, section in enumerate(sections[:-1]):
         # How far on the sound of each track reaches the next section's.
         steps = _sound_steps(sections, positions, k)
+        # With a drift limit the length is limited, never refused.
+        if limit > 0:
+            # Remember it.
+            lengths.append(_limited_length(section, steps))
+            # Next section.
+            continue
         # The shortest track decides, capped at the section length plus HOLD_LIMIT; with no sound tracks use the length.
         length = min(min(steps), section['length'] + HOLD_LIMIT) if steps else section['length']
         # Shorter than the section's length by more than its allowed last-picture time (or one IN_STEP) loses a picture.
@@ -813,8 +839,9 @@ def shown_for(sections):
 # Work out where each section's pictures start so that they sit where their own sound plays (exact-starts 4.12).
 # Output: (starts, total): each section start and the length of the whole video, in ticks of 1/scale seconds.
 # Raises LayoutError when a sound track would have a gap longer than allowed between two sections, ValueError when
-# sections have different numbers of sound tracks.
-def section_starts(sections, scale):
+# sections have different numbers of sound tracks. With limit above 0 (D-496) a sound track that stops early never raises
+# here: the pictures are limited instead (see _limited_length) and the drift check measures what is left.
+def section_starts(sections, scale, limit=0):
     """Where each section's pictures start, placed where their own sound plays (4.12).
 
     sections holds, in order, {name, length, last, sound}: the seconds each lasts from its first shown picture,
@@ -823,6 +850,20 @@ def section_starts(sections, scale):
     section whose sound runs out less than one picture before its pictures do ends its last picture that much
     early (D-064). Raises LayoutError when a sound track would have a longer gap between two sections.
     """
+    # The exact starts, then each rounded once to whole ticks.
+    exact = exact_section_starts(sections, scale, limit)
+    # Each start is rounded once, from the exact total, so that rounding cannot add up.
+    # Round each exact start to whole ticks.
+    starts = [round(time * scale) for time in exact]
+    # Total length = last start plus the last section's length, in ticks.
+    return starts, starts[-1] + round(sections[-1]['length'] * scale)
+
+
+# Work out each section's exact start in seconds (the part of section_starts before the rounding). Inputs: the sections, the
+# clock (only its tick, which sets how much shortfall is ignored) and the drift limit in milliseconds (0 = off, D-496).
+# Output: a list of Fractions, the first 0. Raises as section_starts does.
+def exact_section_starts(sections, scale, limit=0):
+    """Each section's exact start in seconds, placed where its own sound plays (4.12)."""
     # Number of sound tracks, from the first section.
     tracks = len(sections[0]['sound'])
     # Every section must hold the same number of tracks.
@@ -841,6 +882,12 @@ def section_starts(sections, scale):
         length = section['length']
         # How far each sound track reaches towards the next section.
         steps = _sound_steps(sections, positions, k)
+        # With a drift limit the pictures are limited, never refused (D-496).
+        if limit > 0:
+            # Next start = this start + the limited length.
+            exact.append(exact[-1] + _limited_length(section, steps))
+            # Next join.
+            continue
         # How much shorter the shortest sound is than the pictures (0 when there is no sound track).
         short = length - min(steps) if steps else 0
         # More than one tick short means the pictures would outlast the sound.
@@ -882,23 +929,122 @@ def section_starts(sections, scale):
                 raise LayoutError(reason)
         # Next start = this start + shown length, capped at length plus HOLD_LIMIT; with no sound tracks the plain length.
         exact.append(exact[-1] + (min(min(steps), length + HOLD_LIMIT) if steps else length))
-    # Each start is rounded once, from the exact total, so that rounding cannot add up.
-    # Round each exact start to whole ticks.
-    starts = [round(time * scale) for time in exact]
-    # Total length = last start plus the last section's length, in ticks.
-    return starts, starts[-1] + round(sections[-1]['length'] * scale)
+    # The exact starts.
+    return exact
+
+
+# D-496: how many whole sound packets of each section a track keeps so that, played as one unbroken run, each section's
+# sound lands as close as it can to where its pictures start. Packets are only ever taken from the END of a section's sound
+# (its overrun plus at most half a packet) and the part left over is carried into the next join, so the error never adds up:
+# at every join it is at most half a packet, whatever happened before. A tie keeps the packet (the sound is then late rather
+# than early). The last section keeps everything. Inputs: the sections (see section_starts), the sound track's number, each
+# section's start (ticks of 1/scale second; a Fraction of seconds with scale 1 is allowed, so a forecast can be exact) and
+# scale. Output: {keep [packets kept in each section], errors [seconds, one per join: + the sound is late, - early],
+# worst (seconds, largest size of an error), exact (True when the track is already in step within IN_STEP and nothing is
+# taken out)}. Raises ValueError for sound of mixed rates or frame lengths.
+def sound_trims(sections, number, starts, scale):
+    """Whole packets each section keeps so that the track, played as one run, stays within half a packet of its pictures."""
+    # This track's facts, one per section.
+    parts = [section['sound'][number] for section in sections]
+    # Sets of the distinct sample rates and distinct frame (packet) lengths found.
+    rates, frames = {part['rate'] for part in parts}, {part['frame'] for part in parts}
+    # Mixed rates or frame lengths cannot be played as one run.
+    if len(rates) != 1 or len(frames) != 1:
+        # Message shown to the user.
+        raise ValueError('The sections hold sound of different rates or frame lengths')
+    # Pull the single value out of each set.
+    rate, frame = rates.pop(), frames.pop()
+    # Positions in the run of everything the track holds.
+    positions = sound_positions(sections, number)
+    # Packets each section holds.
+    counts = [part['packets'] for part in parts]
+    # Where the first section's sound belongs (samples of the run).
+    first = positions[0][1]
+    # For every section, how many seconds its sound lies after its pictures (+ late).
+    off = [(place - first) / rate - Fraction(start, scale) for (_, place, _), start in zip(positions, starts)]
+    # Already in step everywhere: nothing is taken out and today's rule applies.
+    if all(abs(value) <= IN_STEP for value in off):
+        # Keep everything; the errors are those within a millisecond.
+        return {'keep': counts, 'errors': off[1:], 'worst': max((abs(value) for value in off), default=Fraction(0)),
+                'exact': True}
+    # Packets kept, errors found, and where the next section's first packet falls in the kept run (samples).
+    keep, errors, at = [], [], Fraction(0)
+    # One join at a time.
+    for k in range(len(sections) - 1):
+        # Where the next section's first packet must fall for its sound to play with its pictures (samples).
+        wanted = first + Fraction(starts[k + 1], scale) * rate + parts[k + 1]['lead'] * rate
+        # Whole packets nearest to that; a tie keeps the packet; at least one and at most what the section holds.
+        packets = max(1, min(counts[k], math.floor((wanted - at) / frame + Fraction(1, 2))))
+        # Move on by what was kept.
+        keep.append(packets)
+        at += packets * frame
+        # How far off that leaves the next section's sound, in seconds (+ late).
+        errors.append((at - wanted) / rate)
+    # The last section keeps all it has.
+    keep.append(counts[-1])
+    # Hand back the facts.
+    return {'keep': keep, 'errors': errors, 'worst': max((abs(value) for value in errors), default=Fraction(0)),
+            'exact': False}
+
+
+# The sample ranges a track gives up when it keeps the first keep[k] packets of section k: [(first, end)], counted over all the
+# packets of the track as the file stores them. Inputs: packets in each section and packets kept in each. Output: a list.
+def dropped_ranges(counts, keep):
+    """[(first, end)] ranges of the samples left out when each section keeps only its first keep[k] packets."""
+    # Output and the first sample of the section being looked at.
+    ranges, before = [], 0
+    # Each section with the number it holds and keeps.
+    for held, kept in zip(counts, keep):
+        # Something is left out at the end of this section.
+        if kept < held:
+            # The samples after the kept ones.
+            ranges.append((before + kept, before + held))
+        # The next section starts after this one's last stored packet.
+        before += held
+    # Hand back the list.
+    return ranges
+
+
+# The words for a track's sound in a message: its label when the caller gave one (e.g. 'Dolby Digital'), otherwise the codec's name.
+def _sound_words(sound):
+    # The caller's label, or the codec's name.
+    return sound.get('label') or sound_label(sound['codec'])
+
+
+# The complete refusal for a join whose predicted drift is over the limit (D-496). Inputs: the sections, the sound track's number,
+# the index of the later clip of the join, the error in seconds (+ late, - early) and the limit in milliseconds. Output: text.
+def drift_refusal(sections, number, index, error, limit):
+    """The plain-English refusal for sound that would be further out of step than the limit allows."""
+    # The track's facts in the clip that is out.
+    sound = sections[index]['sound'][number]
+    # Say how far and which way, against its pictures.
+    return (f'Joining into MP4 or MOV would put the {_sound_words(sound)} sound of {_clip_name(index + 1, sections[index])} '
+            f'{_whole_ms(abs(error))} ms {"early" if error < 0 else "late"} against its pictures, more than the {limit} ms '
+            'allowed in Settings, Joining. Choose MKV, or raise the limit. Nothing was saved.')
+
+
+# The sentence about drift shown at the check and in the Run Log (D-496). Inputs: the largest drift in seconds, the words naming the
+# track (e.g. 'French, Dolby Digital'), the clip it is from (counted from 1) and the limit in milliseconds. Output: text.
+def drift_summary(worst, words, clip, limit):
+    """The plain-English sentence about how far the sound can be from its pictures after the join."""
+    # The sentence.
+    return ('MP4 and MOV keep each sound track as one unbroken stream, so after a join the sound can be slightly off its pictures: '
+            f'here up to {_whole_ms(worst)} ms ({words}, from clip {clip}). People notice from about 45 ms; your limit in Settings is '
+            f'{limit} ms. Choose MKV to keep it exact.')
 
 
 # Work out the edits of one sound track against the sections' starts. Output: {edits [(ticks, media time or -1)],
 # runs (True when one edit plays the whole track), overrun (seconds the track runs past the pictures in all),
 # rounding (largest rounding in seconds)}. Raises LayoutError when the sound cannot be lined up (this app handles
 # PCM-like one-edit tracks and AAC; any other codec with a gap is refused) and ValueError for mixed rates.
-def sound_layout(sections, number, starts, total, scale):
+def sound_layout(sections, number, starts, total, scale, limit=0):
     """The edits of one sound track against the sections' starts, as {edits, runs, overrun, rounding}.
 
     A track whose own run puts every section's sound where its pictures start gets one edit. Any other track runs
     past the pictures somewhere: AAC gets one edit per section, and overrun says by how much it runs past in all,
-    in seconds. Any other codec is refused.
+    in seconds. Any other codec is refused, unless limit (milliseconds, D-496) is above 0: then whole packets at the
+    end of a section's sound are left out so that the track plays as one unbroken run, as close to its pictures as
+    it can, and the result also holds trims (see sound_trims); more drift than the limit raises DriftError.
     """
     # This track's facts, one per section.
     parts = [section['sound'][number] for section in sections]
@@ -918,8 +1064,22 @@ def sound_layout(sections, number, starts, total, scale):
     first, usable = positions[0][1], positions[0][2]
     # For every section, how many seconds its sound lies ahead of its pictures; tuple unpacking picks the middle value.
     off = [(p - first) / rate - Fraction(start, scale) for (_, p, _), start in zip(positions, starts)]
-    # If every section is within IN_STEP, one edit suffices.
-    if all(abs(value) <= IN_STEP for value in off):
+    # With a drift limit, a track other than AAC that is out of step plays as one run with packets left out (D-496).
+    trimmed = None
+    # Only a track that is out of step, only above 0, never AAC (which keeps its edit lists).
+    if limit > 0 and parts[0]['codec'] != 'aac' and any(abs(value) > IN_STEP for value in off):
+        # Which packets to keep, and the error each join is left with.
+        trimmed = sound_trims(sections, number, starts, scale)
+        # More drift than the person allows: refuse, in plain words.
+        if trimmed['worst'] > Fraction(limit, 1000):
+            # Which join, and which way.
+            k = max(range(len(trimmed['errors'])), key=lambda index: abs(trimmed['errors'][index]))
+            # The sound of the later clip of that join.
+            raise DriftError(drift_refusal(sections, number, k + 1, trimmed['errors'][k], limit))
+        # What the track now holds in the one run.
+        held = sum(trimmed['keep']) * frame
+    # If every section is within IN_STEP (or the packets were taken out), one edit suffices.
+    if trimmed or all(abs(value) <= IN_STEP for value in off):
         # The media start and a leading empty edit of 0 ticks.
         media, opening = round(first), 0
         # The sound cannot start before its first usable sample.
@@ -940,8 +1100,14 @@ def sound_layout(sections, number, starts, total, scale):
             raise LayoutError(f'the sound of {_clip_name(1, sections[0])} is too short to be lined up with its '
                               'pictures')
         # One edit (plus the empty one when there is one), played as a single run.
-        return {'edits': ([(opening, -1)] if opening else []) + [(duration, media)], 'runs': True,
+        laid = {'edits': ([(opening, -1)] if opening else []) + [(duration, media)], 'runs': True,
                 'overrun': Fraction(0), 'rounding': Fraction(0)}
+        # Packets were taken out: say which, and what that leaves.
+        if trimmed:
+            # The packets kept, the errors and the largest one.
+            laid.update(keep=trimmed['keep'], errors=trimmed['errors'], worst=trimmed['worst'])
+        # Hand back the edits.
+        return laid
     # The codec name of the first section's sound (all sections of one track share it).
     codec = parts[0]['codec']
     # Packet-based edits per section are only possible for AAC.
@@ -982,7 +1148,7 @@ def sound_layout(sections, number, starts, total, scale):
 # in moov (from library.mp4_movie_index), and sections. Output: a plan dict (keys listed below) used by apply_edits,
 # verify_join_edits and the caller's reports. Raises ValueError and LayoutError with plain-English messages when the
 # file's tracks cannot be re-timed or the sections cannot be lined up.
-def plan_join_edits(movie, sections):
+def plan_join_edits(movie, sections, limit=0):
     """Plan the sound-led layout of a joined file (4.12). movie is the list of boxes in moov.
 
     sections holds, in order, {name, pictures, lead_in, length, last, sound}: the number of video pictures, how many
@@ -997,6 +1163,11 @@ def plan_join_edits(movie, sections):
     samples, aligned [(sound track, seconds it runs past)], rounding, text, sections (old start, new start, length
     and hidden time of each), pictures (the times of each section's shown pictures from its first), chapters (the new
     chapter list, or None)}.
+
+    With limit (milliseconds, D-496) above 0 a sound track that cannot be lined up exactly plays as one unbroken run with
+    whole packets at the end of a section's sound left out: samples then holds the packets kept, dropped the sample
+    ranges [(first, end)] left out of each such track, and drift {limit, worst (seconds), tracks {number: [error of each
+    join]}, cuts [(track, section, seconds left out)]}.
     """
     # Every track with its position, handler and boxes.
     tracks = _tracks(movie)
@@ -1034,7 +1205,7 @@ def plan_join_edits(movie, sections):
         # Message shown to the user.
         raise ValueError('The file does not hold the expected number of video pictures')
     # Place each section's pictures where their sound plays.
-    starts, total = section_starts(sections, scale)
+    starts, total = section_starts(sections, scale, limit)
     # A section's hold is negative where its last picture ends early.
     # The duration of each section's edit: from its start to the next one's (or to the total).
     durations = [later - earlier for earlier, later in zip(starts, starts[1:] + [total])]
@@ -1094,7 +1265,8 @@ def plan_join_edits(movie, sections):
             'holds': [Fraction(duration, scale) - section['length']
                       for section, duration in zip(sections[:-1], durations)],
             'edits': {position: edits}, 'visible': {position: shown}, 'video': {position: tables},
-            'timing': {}, 'samples': {}, 'aligned': [], 'rounding': Fraction(0)}
+            'timing': {}, 'samples': {}, 'aligned': [], 'rounding': Fraction(0), 'limit': limit, 'dropped': {},
+            'drift': {'limit': limit, 'worst': Fraction(0), 'tracks': {}, 'cuts': []}}
     # For each section: (old start in seconds, new start, length, hidden seconds), used by visible_map.
     plan['sections'] = [(Fraction(begin, scale) - video_offset, Fraction(start, scale), Fraction(duration, scale),
                          hidden) for begin, start, duration, hidden in zip(firsts, starts, durations, unseen)]
@@ -1129,15 +1301,27 @@ def plan_join_edits(movie, sections):
             # Message shown to the user.
             raise ValueError('The file does not hold the expected number of sound packets')
         # Work out this track's edits.
-        laid = sound_layout(sections, number, starts, total, scale)
+        laid = sound_layout(sections, number, starts, total, scale, limit)
         # Samples per packet.
         frame = parts[0]['frame']
+        # Packets kept in each section: all of them unless the layout took packets out (D-496).
+        counts = laid.get('keep', counts)
         # Remember the sound track's edits.
         plan['edits'][other] = laid['edits']
         # The track's rebuilt time table: one run of equal packets, and the track's total length.
         plan['timing'][other] = [(sum(counts), frame)], sum(counts) * frame
         # Packet counts for each section.
         plan['samples'][other] = counts
+        # Packets were taken out of this track: which samples, and what that leaves.
+        if 'keep' in laid:
+            # The samples left out, over all the packets the file stores for this track.
+            plan['dropped'][other] = dropped_ranges([part['packets'] for part in parts], laid['keep'])
+            # The error at each join, and the worst of all tracks.
+            plan['drift']['tracks'][number] = laid['errors']
+            plan['drift']['worst'] = max(plan['drift']['worst'], laid['worst'])
+            # What was left out at the end of each section, in seconds.
+            plan['drift']['cuts'].extend((number, k, Fraction((part['packets'] - kept) * frame, parts[0]['rate']))
+                                         for k, (part, kept) in enumerate(zip(parts, laid['keep'])) if kept < part['packets'])
         # Keep the worst rounding of any track.
         plan['rounding'] = max(plan['rounding'], laid['rounding'])
         # A track whose edits are per section runs past the pictures.
@@ -1151,8 +1335,8 @@ def plan_join_edits(movie, sections):
 # Rewrite a sound track's 'mdia' box with the new media duration and the new one-run 'stts' time table.
 # Inputs: the media box payload, the new stts runs, the new media duration in the media's ticks. Output: bytes.
 # Raises ValueError when the duration will not fit a version-0 (32-bit) header.
-def _retimed(payload, runs, duration):
-    """A sound track's media box with its true sample durations."""
+def _retimed(payload, runs, duration, dropped=()):
+    """A sound track's media box with its true sample durations; dropped lists sample ranges [(first, end)] left out (D-496)."""
     # Boxes rebuilt one by one.
     result = []
     # Visit each child box of the media box.
@@ -1172,14 +1356,125 @@ def _retimed(payload, runs, duration):
         # 'minf' holds the sample table with the time table.
         elif name == b'minf':
             # Rebuild minf: for each child of minf, a 'stbl' is rebuilt and anything else (such as the media handler or data info) is copied.
-            value = b''.join(library.box(kind, b''.join(
-                library.box(inner, _time_table(runs) if inner == b'stts' else held)
-                for inner, held in library.atoms(child)) if kind == b'stbl' else child)
-                for kind, child in library.atoms(value))
+            value = b''.join(library.box(kind, _retimed_stbl(child, runs, dropped) if kind == b'stbl' else child)
+                             for kind, child in library.atoms(value))
         # Write the (possibly changed) box.
         result.append(library.box(name, value))
     # Join them.
     return b''.join(result)
+
+
+# A sound track's sample table (the payload of its 'stbl' box) with the new time table and, when samples are left out, the sizes,
+# chunk layout and chunk offsets without them. Inputs: the payload, the time table runs and the sample ranges left out.
+# Output: bytes.
+def _retimed_stbl(payload, runs, dropped):
+    """A sample table with the new time table, and without the samples in dropped."""
+    # Tables that change when samples are left out, and the chunk offset box that replaces the old one.
+    changed, offsets = (_without_samples(dict(library.atoms(payload)), dropped) if dropped else ({}, None))
+    # Rebuild child by child.
+    result = []
+    # Visit each child of the sample table.
+    for inner, held in library.atoms(payload):
+        # The chunk offset box is replaced by the new one.
+        if offsets and inner in (b'stco', b'co64'):
+            # The new offsets, under the name that fits them.
+            result.append(library.box(*offsets))
+        # The time table is always rebuilt; the other changed tables only when samples are left out.
+        else:
+            # Replace what changed; copy the rest.
+            result.append(library.box(inner, _time_table(runs) if inner == b'stts' else changed.get(inner, held)))
+    # Join them.
+    return b''.join(result)
+
+
+# Rebuild a sound track's sample size, chunk layout and chunk offset tables without the samples in ranges. A sample is the
+# same bytes in the same place in the file; only the tables change. Inputs: the sample table's boxes as {name: payload} and the
+# sample ranges [(first, end)] to leave out, in order and apart. Output: ({b'stsz': payload, b'stsc': payload}, (offset box
+# name, payload)). Raises ValueError for a track whose table holds anything that would also have to be cut (stz2, sbgp, sdtp,
+# stss, ctts) or whose tables are damaged. Pure; reads nothing from the file.
+def _without_samples(table, ranges):
+    """The sizes, chunk layout and chunk offsets of a sound track without the samples in ranges."""
+    # Tables this does not know how to cut: refuse rather than leave them out of step with the samples.
+    if any(kind in table for kind in (b'stz2', b'sbgp', b'sdtp', b'stss', b'ctts')):
+        # Message shown to the user.
+        raise ValueError('A sound track holds sample tables that cannot be shortened')
+    # The sizes: a common size (non-zero) or one for each sample.
+    uniform, count = struct.unpack_from('>II', table[b'stsz'], 4)
+    # One size for each sample when there is no common size.
+    sizes = list(struct.unpack_from(f'>{count}I', table[b'stsz'], 12)) if not uniform else None
+    # Chunk layout rows: (first chunk, samples in each, description number).
+    rows = [struct.unpack_from('>III', table[b'stsc'], 8 + 12 * number)
+            for number in range(struct.unpack_from('>I', table[b'stsc'], 4)[0])]
+    # Chunk offsets, from whichever table the track has.
+    kind = b'co64' if b'co64' in table else b'stco'
+    # Number of chunks.
+    chunks = struct.unpack_from('>I', table[kind], 4)[0]
+    # The offsets themselves.
+    places = struct.unpack_from(f'>{chunks}{"Q" if kind == b"co64" else "I"}', table[kind], 8)
+    # The new chunks as (offset, samples, description), and the sizes kept.
+    made, kept_sizes = [], []
+    # First sample of the chunk being looked at, and the row in use.
+    sample, row = 0, 0
+    # Each chunk in the file's order.
+    for chunk in range(chunks):
+        # The next row takes over from its first chunk.
+        while row + 1 < len(rows) and rows[row + 1][0] <= chunk + 1:
+            # Move on.
+            row += 1
+        # Samples in this chunk and their description.
+        held, description = rows[row][1], rows[row][2]
+        # The chunk's samples are numbered sample .. sample + held - 1; the kept stretches are what the ranges leave.
+        at, stretch = sample, sample
+        # Go through the ranges that touch this chunk, then the rest of the chunk.
+        pieces = []
+        # Ranges in order; one that ends before the chunk or starts after it does nothing.
+        for first, end in ranges:
+            # A range wholly before the chunk or wholly after it.
+            if end <= sample or first >= sample + held:
+                # Not this chunk's.
+                continue
+            # The stretch before the range is kept.
+            if first > stretch:
+                # Remember it.
+                pieces.append((stretch, first))
+            # The next kept stretch starts after the range.
+            stretch = max(stretch, end)
+        # What remains after the last range.
+        if stretch < sample + held:
+            # Keep it.
+            pieces.append((stretch, sample + held))
+        # Each kept stretch becomes a chunk of its own.
+        for begin, stop in pieces:
+            # Bytes before the stretch within the chunk.
+            before = (begin - at) * uniform if uniform else sum(sizes[at:begin])
+            # The new chunk.
+            made.append((places[chunk] + before, stop - begin, description))
+            # Its sizes.
+            if not uniform:
+                # Keep each size.
+                kept_sizes.extend(sizes[begin:stop])
+        # The next chunk's first sample.
+        sample += held
+    # A damaged table that does not add up.
+    if sample != count:
+        # Message shown to the user.
+        raise ValueError('The sound track\u2019s sample tables disagree')
+    # The new sample count.
+    total = sum(number for _, number, _ in made)
+    # New chunk layout: a row whenever the samples in a chunk or their description change.
+    layout = [(index + 1, number, description) for index, (_, number, description) in enumerate(made)
+              if index == 0 or (made[index - 1][1], made[index - 1][2]) != (number, description)]
+    # The sizes box.
+    stsz = bytes(4) + struct.pack('>II', uniform, total) + (b'' if uniform else struct.pack(f'>{total}I', *kept_sizes))
+    # The layout box.
+    stsc = bytes(4) + struct.pack('>I', len(layout)) + b''.join(struct.pack('>III', *row) for row in layout)
+    # 64-bit offsets when any would not fit 32 bits.
+    wide = any(place > LARGEST_32 for place, _, _ in made)
+    # The offset box.
+    offsets = (b'co64' if wide else b'stco',
+               bytes(4) + struct.pack(f'>I{len(made)}{"Q" if wide else "I"}', len(made), *(place for place, _, _ in made)))
+    # Hand back the new tables.
+    return {b'stsz': stsz, b'stsc': stsc}, offsets
 
 
 # Build the payload of an 'stts' box from [(count, duration)] runs: version/flags (4 zero bytes), entry count, then
@@ -1385,7 +1680,7 @@ def apply_edits(movie, plan):
                 # The media box of a sound track gets new tables.
                 elif name == b'mdia' and position in plan.get('timing', {}):
                     # Rebuild the sound track's media.
-                    value = _retimed(value, *plan['timing'][position])
+                    value = _retimed(value, *plan['timing'][position], plan.get('dropped', {}).get(position, ()))
                 # The media box of the video gets new tables.
                 elif name == b'mdia' and position in plan.get('video', {}):
                     # Rebuild the video's media.
@@ -1498,8 +1793,9 @@ def new_index(movie, end_of_old, old_length):
 # Write destination as source with the planned edits, keeping the order of the top-level boxes. The media data is copied
 # byte for byte. Inputs: paths and sections. Output: the plan. Side effects: creates destination (mode 'xb', so an
 # existing file is never overwritten). Raises ValueError for any problem found while planning or reading.
-def write_join_edits(source, destination, sections):
-    """Write destination as source with the planned edits, keeping the order of the top-level boxes."""
+def write_join_edits(source, destination, sections, limit=0):
+    """Write destination as source with the planned edits, keeping the order of the top-level boxes. limit is the drift
+    limit in milliseconds (D-496; 0 = off)."""
     # Open the source for reading (closes the file even on error).
     with open(source, 'rb') as file:
         # Find the file size by seeking to the end.
@@ -1509,7 +1805,7 @@ def write_join_edits(source, destination, sections):
         # Find where the 'moov' box sits and how long it is.
         _, start, length, _ = next(entry for entry in library.find_boxes(file, 0, size) if entry[0] == b'moov')
         # Plan the edits.
-        plan = plan_join_edits(movie, sections)
+        plan = plan_join_edits(movie, sections, limit)
         # Write the new index, with chunk offsets accounting for the change in size.
         index = new_index(apply_edits(movie, plan), start + length, length)
         # Create the destination file; 'xb' fails if it exists.
@@ -1558,26 +1854,28 @@ def _packets(ffprobe, path, ignore_edits):
 # chunk offsets, the durations in the movie, track and media headers, the timing tables of re-timed tracks and the
 # Nero chapter list. Inputs: the movie boxes and the positions of the re-timed sound, text and video tracks.
 # Output: a list of (path of box names, payload) pairs.
-def _unchanged_parts(movie, retimed=(), texts=(), pictures=()):
+def _unchanged_parts(movie, retimed=(), texts=(), pictures=(), cut=()):
     """Every part of the movie box that the edits must not touch. retimed names the sound tracks, texts the
-    subtitle and chapter tracks, and pictures the video track."""
+    subtitle and chapter tracks, and pictures the video track. cut names the sound tracks that have samples left out
+    (D-496), whose size and chunk-layout tables change too."""
     # Collected (path, payload) pairs.
     parts = []
 
     # Inner function: walk down one track, collecting every box that must stay the same. 'sound', 'text' and 'video' say
     # which kind of re-timed track this is, because each kind has different tables that are allowed to change.
-    def walk(path, payload, sound, text, video):
+    def walk(path, payload, sound, text, video, cut):
         # Visit each child box of this payload.
         for key, value in library.atoms(payload):
             # Container boxes are searched recursively, extending the path of names.
             if key in CONTAINERS:
                 # Recurse into the container.
-                walk(path + (key,), value, sound, text, video)
+                walk(path + (key,), value, sound, text, video, cut)
             # Skip edit lists and chunk offsets always; skip the time table of sound tracks, the time, composition-offset and
             # 'cslg' tables of video, and the time, size and chunk-layout tables of text tracks.
             elif (key not in {b'edts', b'stco', b'co64'} and not (sound and key == b'stts')
                     and not (video and key in {b'stts', b'ctts', b'cslg'})
-                    and not (text and key in {b'stts', b'stsz', b'stsc'})):
+                    and not (text and key in {b'stts', b'stsz', b'stsc'})
+                    and not (cut and key in {b'stsz', b'stsc'})):
                 # The track header holds the track duration, which the edits change: cut it out before comparing.
                 if key == b'tkhd':
                     # Where the duration sits and how wide it is.
@@ -1608,7 +1906,7 @@ def _unchanged_parts(movie, retimed=(), texts=(), pictures=()):
         # A track box.
         elif key == b'trak':
             # Walk it, telling the walker which kind of track it is (position in the sets).
-            walk((key,), value, position in retimed, position in texts, position in pictures)
+            walk((key,), value, position in retimed, position in texts, position in pictures, position in cut)
         # The user-data box may hold the chapter list, which changes.
         elif key == b'udta':
             # Keep every entry except 'chpl'.
@@ -1777,11 +2075,14 @@ def _check_shown(movie, sections, stored, presented, stream):
 # Check 4 of the written file: from the written tables alone, every section's sound plays where its pictures
 # start. Raises ValueError, in plain words, when a section is shown for the wrong time, a sound track is built in a
 # way this app would not write, or the sound is out of step by more than IN_STEP.
-def _check_sound(movie, sections):
+def _check_sound(movie, sections, limit=0):
     """Check 4: from the written tables alone, every section's sound plays where its pictures start.
 
     The pictures' starts are read from the written video tables, which must show each section for at least its own
     length and at most HOLD_LIMIT longer, or, where its sound runs out first, for exactly the time shown_for gives.
+
+    With limit (milliseconds) above 0 (D-496) a track other than AAC may have whole packets left out: its stored samples
+    must then be the ones sound_trims says to keep, and every section's sound must be within the limit of its pictures.
     """
     # Movie timescale.
     scale = _timed(dict(movie)[b'mvhd'])[0]
@@ -1801,7 +2102,7 @@ def _check_sound(movie, sections):
     # Check each section's shown time against the rule, numbering from 1; zip lines up each section with the length
     # shown_for says, its written start, and its end (the next start, or the total).
     for number, (section, wanted, start, end) in enumerate(
-            zip(sections, shown_for(sections), starts, starts[1:] + [clock]), 1):
+            zip(sections, shown_for(sections, limit), starts, starts[1:] + [clock]), 1):
         # A section that ends early does so by exactly its sound's shortfall; any other is shown at least for its
         # own length and, before a join, held at most HOLD_LIMIT longer.
         # How much longer than its length the section is shown.
@@ -1829,8 +2130,19 @@ def _check_sound(movie, sections):
         frame = parts[0]['frame']
         # The time table rows as (count, duration).
         runs = list(_runs(_table(boxes)[b'stts']))
+        # With a drift limit, a track other than AAC that was out of step holds only the packets sound_trims keeps (D-496).
+        trimmed = sound_trims(sections, number, starts, 1) if limit > 0 and parts[0]['codec'] != 'aac' else None
+        # A track that was in step has nothing taken out.
+        if trimmed and trimmed['exact']:
+            # Checked as before.
+            trimmed = None
+        # The sections as this track's own run holds them.
+        placed = sections if not trimmed else [
+            dict(section, sound=[dict(held_sound, packets=kept) if which == number else held_sound
+                                 for which, held_sound in enumerate(section['sound'])])
+            for section, kept in zip(sections, trimmed['keep'])]
         # Total samples the sound should hold.
-        held = sum(part['packets'] * part['frame'] for part in parts)
+        held = sum(section['sound'][number]['packets'] * section['sound'][number]['frame'] for section in placed)
         # Every written sample must last one frame, and the sum must match.
         if any(each != frame for _, each in runs) or sum(count for count, _ in runs) * frame != held:
             # Message shown to the user.
@@ -1858,11 +2170,13 @@ def _check_sound(movie, sections):
         # True when the whole track is one edit.
         one = len(played) == 1
         # Otherwise AAC must have one edit per section.
-        if not one and (len(played) != len(sections) or parts[0]['codec'] != 'aac'):
+        if not one and (len(played) != len(sections) or parts[0]['codec'] != 'aac' or trimmed):
             # Message shown to the user.
             raise ValueError('A sound track has neither one edit nor, for AAC, one edit for each section')
         # Positions in the track's sound played as one run.
-        positions = sound_positions(sections, number)
+        positions = sound_positions(placed, number)
+        # How far out of step a section's sound may be: a millisecond, or the person's limit when packets were left out.
+        allowed = IN_STEP if not trimmed else Fraction(limit, 1000) + near
         # For each section and its written start.
         for index, ((before, belongs, usable), start) in enumerate(zip(positions, starts)):
             # The edit that should cover this section.
@@ -1887,7 +2201,7 @@ def _check_sound(movie, sections):
             # Compare with the section's picture start.
             found = begin + (belongs - media) / rate - start
             # More than IN_STEP out of step.
-            if abs(found) > IN_STEP:
+            if abs(found) > allowed:
                 # Message shown to the user (milliseconds to one decimal place).
                 raise ValueError(f'The sound of section {index + 1} would be {float(found * 1000):.1f} ms out of '
                                  'step')
@@ -2199,6 +2513,8 @@ def _edits_match(written, plan):
 # ValueError, with a plain message, on any difference. Side effects: runs ffprobe several times.
 def verify_join_edits(before, after, plan, sections, ffprobe):
     """Raise unless after is before with exactly the planned edits and every section's sound in step."""
+    # Sound tracks that had samples left out (D-496), by position, with the ranges.
+    cut = {position: ranges for position, ranges in plan.get('dropped', {}).items() if ranges}
     # Packets of the original, ignoring its edit lists.
     original = _packets(ffprobe, before, True)
     # Packets of the written file, ignoring its edit lists.
@@ -2214,6 +2530,25 @@ def verify_join_edits(before, after, plan, sections, ffprobe):
     # FFmpeg numbers tracks in the order the movie holds them.
     # Stream number of each track by position.
     numbers = {position: number for number, (position, _, _) in enumerate(_tracks(old))}
+    # The original's packets without the ones left out: each stream's packets come in the order of its samples.
+    if cut:
+        # Stream number of each cut track, by position.
+        left_out = {numbers[position]: ranges for position, ranges in cut.items()}
+        # How many packets of each stream have been seen.
+        seen = Counter()
+        # The packets that stay.
+        remaining = []
+        # Walk them in the order given.
+        for packet in original:
+            # Which sample of its stream this is.
+            index = seen[packet['stream_index']]
+            seen[packet['stream_index']] += 1
+            # Left out when inside one of the stream's ranges.
+            if not any(first <= index < end for first, end in left_out.get(packet['stream_index'], ())):
+                # Kept.
+                remaining.append(packet)
+        # From here on the original is what is left.
+        original = remaining
     # Positions of the sound tracks that were re-timed.
     retimed = set(plan['timing'])
     # Positions of the text tracks that were re-timed.
@@ -2261,7 +2596,7 @@ def verify_join_edits(before, after, plan, sections, ffprobe):
     # Positions of the video tracks.
     pictures = set(plan['video'])
     # The remaining parts of the movie index must be the same before and after.
-    if _unchanged_parts(old, retimed, texts, pictures) != _unchanged_parts(new, retimed, texts, pictures):
+    if _unchanged_parts(old, retimed, texts, pictures, set(cut)) != _unchanged_parts(new, retimed, texts, pictures, set(cut)):
         # Message shown to the user.
         raise ValueError('Writing the edits changed more of the movie index than intended')
     # Check 1: the AAC roll groups.
@@ -2269,7 +2604,7 @@ def verify_join_edits(before, after, plan, sections, ffprobe):
     # Check 2: decode delays.
     _check_decode_delay(new)
     # Check 4: sound placement.
-    _check_sound(new, sections)
+    _check_sound(new, sections, plan.get('limit', 0))
     # Check 5: chapters and subtitles.
     _check_text(before, after, plan, sections, old, new, ffprobe)
     # FFmpeg also lists packets it reads ahead and throws away, so only the ones it keeps are compared.
