@@ -50,6 +50,7 @@
 - Build 91 = this branch (0.38.0, `app_build=91`, D-474). Build 90 is skipped and never published (89 is skipped too; numbers only count up, A18). Build 91 carries all of
   `b90-sing` (Live Activity, DVB-Sub, sing-along, the build 89 work; `b91-dvb` is inside it) plus the crop-hints work, tested as one. `b91-fix` is inside this branch.
   Nothing from `b90-sing` or this branch is in `alpha` yet. Publishing waits for the owner to try the notarised test pair and approve (D-444, D-453, D-458).
+- Branch `b91-pairing-fit` (from `b91-crop`, issue #660): the "Check how the tracks are paired" window (`choosePairing` in `src/apple/MacRemuxHelperApp.swift`) is now limited to the visible screen; clip columns shrink to 120 points then the table scrolls both ways; heading and buttons stay outside the scroll area; cut text has hover text. The "Output track" column is not pinned (it scrolls with the table). Not yet seen on screen; not yet reviewed.
 
 ## Next
 1. Owner re-adds the notary profile: `xcrun notarytool store-credentials MWBMPartners-Notary --apple-id <their Apple ID> --team-id Y5XK559SV9` (never typed for them).
