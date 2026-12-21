@@ -8804,7 +8804,7 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
             if stream['codec_type'] in (auto_titles & {'audio', 'subtitle'}) and not (
                     stream['codec_type'] == 'audio' and replace and audio_language_and_role(stream)[1]):
                 # Work out the automatic name for this track from its language, role and codec.
-                renamed = auto_track_title(stream, predicted, codec, title_languages.get(stream['index']))
+                renamed = auto_track_title(stream, predicted, codec, title_languages.get(stream['index']), extension)
                 # The donor of an ALAC replacement.
                 donor = source_streams.get(alac_replacements.get(stream['index']))
                 # Keep an Auro-3D label.
@@ -13006,7 +13006,8 @@ def edit_mp4_titles(source, before, revision, auto_titles=True):
         # Audio and subtitle titles come from auto_track_title when those kinds are selected.
         if stream['codec_type'] in (auto_titles & {'audio', 'subtitle'}):
             # Build the label from the language, codec and role.
-            title = auto_track_title(stream, stream, None, languages.get(stream['index']))
+            title = auto_track_title(stream, stream, None, languages.get(stream['index']),
+                                     Path(source).suffix.lower())
         # No title means nothing to change for this track.
         if not title:
             # Skip this stream: it has no title to write.
@@ -13545,12 +13546,33 @@ def audio_title_layout(stream):
     return layout or f'{stream.get("channels", "?")} channels'
 
 
+# The audio format each container normally holds (D-493). A track in that format is titled without the format's name,
+# because the container already implies it. Matroska (.mkv, .mka) has no entry: it holds anything, so the format is always named.
+# Keys are output file extensions in lower case; values are ffprobe codec names. 'aac' covers every AAC profile
+# (LC, HE and so on), as the title already names them all 'AAC'.
+NATIVE_AUDIO_FORMATS = {
+    '.mp4': {'aac'}, '.m4v': {'aac'}, '.m4a': {'aac'}, '.mov': {'aac'},
+    '.webm': {'opus'},
+    '.ogg': {'vorbis', 'opus'}, '.oga': {'vorbis', 'opus'},
+}
+
+
+# Say whether a codec is the one a container normally holds, so its name can be left out of a track title.
+# Input: the output file's extension (such as '.mp4', or None when unknown) and an ffprobe codec name.
+# Output: True only for a pair in NATIVE_AUDIO_FORMATS. An unknown container is never native (the old wording stays). No side effects.
+def is_native_audio_format(extension, codec):
+    # Look the container up in the table; unknown containers have no native format.
+    return codec in NATIVE_AUDIO_FORMATS.get((extension or '').lower(), ())
+
+
 # Generate a track label while preserving the language, format and playback role.
 # Generate the display title of a track: language, format, layout, role. Example: 'English · Dolby Digital 5.1 Surround'.
 # Inputs: source (the ffprobe stream of the original), stream (the stream being described, the same or a re-encoded copy),
-# encoded_codec (None for a copy of the original, else the new codec) and extended_language (a full language tag or None).
+# encoded_codec (None for a copy of the original, else the new codec), extended_language (a full language tag or None) and
+# output_extension (the output file's extension, or None when not known). When the audio is in the container's native format
+# (NATIVE_AUDIO_FORMATS, D-493) the format name is left out: 'English · 5.1 Surround', or just 'English' for stereo.
 # Output: the title text, or None for a role track that is only being copied (it keeps its name). No side effects.
-def auto_track_title(source, stream, encoded_codec, extended_language=None):
+def auto_track_title(source, stream, encoded_codec, extended_language=None, output_extension=None):
     # The track's language and role (commentary and so on).
     language, roles = audio_language_and_role(source)
     # The tags of the original track.
@@ -13599,8 +13621,15 @@ def auto_track_title(source, stream, encoded_codec, extended_language=None):
                     label += f' with Dolby Pro Logic {variant}'
         # Spatial originals that are copied have no layout words; others get theirs.
         layout = '' if not encoded_codec and is_spatial_audio(source) else audio_title_layout(stream)
-        # Add the format, with the layout when there is one.
-        parts.append(f'{label} {layout}' if layout else label)
+        # The native format of the container is not named (D-493); the layout and any extra words stay.
+        if is_native_audio_format(output_extension, codec):
+            # What follows the plain codec name, for example ' with Dolby Pro Logic II' (empty for a plain track).
+            extra = label[len(codec.upper()):].strip() if label.upper().startswith(codec.upper()) else ''
+            # Keep the layout words and the extra words, without the leading 'with'.
+            parts.extend(word for word in (layout, re.sub(r'^with\s+', '', extra)) if word)
+        # Otherwise add the format, with the layout when there is one.
+        else:
+            parts.append(f'{label} {layout}' if layout else label)
         # A re-encoded track with fewer channels than the source is a downmix.
         if encoded_codec and stream['channels'] < source['channels']:
             # Say so.
