@@ -28687,8 +28687,45 @@ def join_track_menus(sources, movies, durations, speakers, container, whole, lim
         whole['matrixStereo'].extend(line for line in one.get('matrixStereo', []) if line not in whole['matrixStereo'])
     # Each menu was judged alone, so the recommended answers together may be a combination the run refuses: that is not recommended.
     join_settle_recommendations(sources, movies, speakers, container, menus, limit, trims)
+    # With Ask each time or Keep with a warning, each answer carries the drift of the whole combination it belongs to (D-497).
+    join_attach_combined_drift(sources, movies, speakers, container, menus, limit, trims)
     # All the menus.
     return menus
+
+
+# join_attach_combined_drift: gives every answer of every per-track menu the drift figures of the COMBINATION it is part of: that answer
+# for its own track and the recommended answer of every other differing track, worked by the same forecast the run uses (plan_join_tracks
+# and predict_join_drift). Each menu is judged alone, and a lone track cannot be forecast while another track still differs between the
+# clips, so without this no answer carried a figure and the app never asked. Only when the person asked to be asked or warned (D-497) and
+# more than one track differs. An answer whose combination is refused keeps what it had. Inputs: as join_track_menus, and the menus,
+# changed in place. Output: none. Side effect: runs ffprobe (read only) through the forecast.
+def join_attach_combined_drift(sources, movies, speakers, container, menus, limit=0, trims=None):
+    # Nothing to do without a limit, with Refuse, or with one track to answer.
+    if not limit or limit <= 0 or drift_mode(limit) == 'refuse' or len(menus) < 2:
+        # Leave the menus as they are.
+        return
+    # The recommended answer of each menu.
+    recommended = {m['output']: next((o['reference'] for o in m['options'] if o['recommended']), None) for m in menus}
+    # Each menu and each of its answers.
+    for menu in menus:
+        # Each answer.
+        for option in menu['options']:
+            # This answer for this track, the recommended answers for the others (an unrecommended track cannot be judged).
+            answers = {**recommended, menu['output']: option['reference']}
+            # A track with no recommendation leaves the combination unknown.
+            if any(answer is None for answer in answers.values()):
+                # Keep what the answer had.
+                continue
+            # The conversions the combination makes, and whether it is refused.
+            plans, blocked = plan_join_tracks(sources, movies, sources, answers, speakers, container, limit, trims)
+            # A refused combination is left as it was.
+            if blocked:
+                # Next answer.
+                continue
+            # The same forecast the run makes.
+            forecast = predict_join_drift(sources, movies, trims, plans, container, limit)
+            # The drifts above the person's limit for this combination.
+            option['drift'] = (forecast or {}).get('items', [])
 
 
 # join_settle_recommendations: makes sure the answers the menus recommend (what Return approves) are a combination that
@@ -34809,6 +34846,68 @@ def window_packets(source, index, interval=None):
 JOIN_PREDICT_FRAMES = {'dts': 512, 'ac3': 1536, 'eac3': 1536, 'aac': 1024, 'mp3': 1152, 'mp2': 1152}
 
 
+# predict_decoded_samples: how many samples one sound track of a file decodes to (the length the join's encoder is given), counted once
+# for each file as it stands, because a forecast asks for it again for every answer it weighs. Inputs: the file and the track's stream number.
+# Output: samples (join_decoded_sample_count); None when the file cannot be decoded. Side effect: runs ffmpeg (read only), the first time.
+def predict_decoded_samples(path, index):
+    # The file as it stands now: a changed file is counted again.
+    status = Path(path).stat()
+    # The counted answer for that file and track.
+    return predict_decoded_cached(str(path), index, status.st_mtime_ns, status.st_size)
+
+
+# predict_decoded_cached: the cache behind predict_decoded_samples. Inputs: the path, the stream number and the file's change time and size
+# (which make a changed file a new key). Output: samples, or None when ffmpeg could not decode the track.
+@lru_cache(maxsize=256)
+def predict_decoded_cached(path, index, changed, size):
+    try:
+        # Decoded and counted.
+        return join_decoded_sample_count(path, index)
+    # A track that cannot be decoded is left to the join to refuse.
+    except ValueError:
+        # Not counted.
+        return None
+
+
+# JOIN_PREDICT_LEAD: where the first packet of a sound track the join MAKES falls against its first picture, in seconds, as it is in the staged
+# Matroska copy (measured with FFmpeg's encoders, times held to whole milliseconds): Dolby Digital and Dolby Digital Plus start 256 samples
+# early (-5 ms), AAC 1024 samples early (-21 ms); DTS, PCM, FLAC and ALAC start on the picture.
+JOIN_PREDICT_LEAD = {'ac3': Fraction(-5, 1000), 'eac3': Fraction(-5, 1000), 'aac': Fraction(-21, 1000)}
+
+
+# predict_sound_ends: the first and the last sound packet a staged section of one clip keeps for a track that an MP4 or MOV join lines up (D-496),
+# chosen by the same function the staging uses (section_sound, with the priming packets and the "every packet that starts before the end" rule),
+# so the forecast and the staged file cannot disagree on which packets are kept. Only the first and last seconds are read. Inputs: the source, the
+# track's probe dict, its codec, the time of the first shown picture and where the shown pictures end (both on the clip's own timeline), the trim's
+# start and end as the job gave them, and the pictures' own length. Output: (near, last) lists of packets: near[0] is the first packet kept, last[-1]
+# the last. Either may be empty. Side effect: runs ffprobe (read only).
+def predict_sound_ends(source, track, codec, first, shown_end, begin, end, total):
+    # The track number, used as the key the staging rules look the track up by.
+    index = track['index']
+    # With no start the staging keeps every packet from the track's first (even one at a time before 0); else from the first shown picture.
+    starts = first if begin else None
+    # The staging stops at the end of the pictures only when the clip is cut short.
+    ends = shown_end if end is not None and end < total else None
+    # The packets the start-up needs before the cut: the larger of what the track declares and what the join needs.
+    covered = math.ceil(Fraction(int(track.get('initial_padding') or 0), JOIN_PREDICT_FRAMES.get(codec) or 1))
+    # How many packets are kept before the first one (priming), as the staging works it out.
+    primed = {index: max(covered, join_priming(codec))}
+    # Without a start, read from the very start of the file so a packet before time 0 is not skipped; otherwise from a second before.
+    window = f'%{float(first) + 3}' if starts is None else f'{max(float(first) - 1, 0)}%+4'
+    # The packets of that window.
+    seen = window_packets(source, index, window)
+    # The numbers the staging keeps at the start.
+    kept = section_sound(seen, index, starts, None, primed, {index}, True, False)
+    # The first packets kept (the first of them is what the layout lines up).
+    near = [seen[number] for number in kept]
+    # The tail: from three seconds before the pictures end, to the end of the track unless the clip is cut short.
+    tail = window_packets(source, index, f'{max(float(shown_end) - 3, 0)}%' + (f'{float(shown_end) + 1}' if ends is not None else ''))
+    # The staging keeps every packet that starts before the end (when cut short), otherwise all of them.
+    last = [packet for packet in tail if ends is None or packet['pts'] < ends]
+    # Both ends.
+    return near, last
+
+
 # predict_clip_section: forecast the facts the layout will hold for one clip of an MP4 or MOV join, from its source file alone (D-496):
 # how many pictures are shown, how long they last, and for each sound track the format it will have, its packets and where its first
 # packet falls against the first shown picture. Only the first and last seconds of each track are read. Inputs: the source, its probe
@@ -34859,17 +34958,21 @@ def predict_clip_section(source, movie, trim, conversions):
             raise ValueError('A sound format cannot be lined up.')
         # PCM and everything else made from it: the samples that cover the pictures.
         if frame == 1:
+            # The samples kept: to the end of the pictures when the clip is cut short, otherwise all of the track from the first picture
+            # on (PCM may run past its pictures; the layout then leaves the extra samples out).
+            kept_samples = round(length * hertz)
+            # The track's own end, from its stated length in its own time units.
+            if not (end is not None and end < total) and track.get('duration_ts') not in (None, 'N/A') and track.get('time_base'):
+                # Its start and length in seconds.
+                begins = Fraction(track.get('start_time') or 0) if track.get('start_time') not in (None, 'N/A') else Fraction(0)
+                # The track's end, then the samples from the first picture to it (never fewer than the pictures need).
+                kept_samples = max(kept_samples, round((begins + Fraction(int(track['duration_ts'])) * Fraction(track['time_base']) - first) * hertz))
             # Packets are samples; the sound starts with the first picture.
-            held.append((codec, hertz, 1, round(length * hertz), Fraction(0), round(length * hertz)))
+            held.append((codec, hertz, 1, kept_samples, Fraction(0), kept_samples))
             # Next track.
             continue
-        # The first packets that touch the shown pictures, and the last ones.
-        near = window_packets(source, track['index'], f'{max(float(first) - 1, 0)}%+3')
-        # Packets that end after the first picture starts.
-        near = [packet for packet in near if packet['pts'] + packet['duration'] > first or not packet['duration']]
-        # The last packets before the pictures end.
-        late = [packet for packet in window_packets(source, track['index'], f'{max(float(first + length) - 3, 0)}%{float(first + length) + 1}')
-                if packet['pts'] < first + length]
+        # The packets the staged section keeps at its start and at its end, chosen by the staging's own rule (section_sound).
+        near, late = predict_sound_ends(source, track, codec, first, first + length, begin, end, total)
         # Both must exist.
         if not near or not late:
             # Not forecast.
@@ -34898,12 +35001,16 @@ def predict_clip_section(source, movie, trim, conversions):
             if frame is None:
                 # Not forecast.
                 raise ValueError('A sound format cannot be lined up.')
+            # What the clip's own sound decodes to, which is what the encoder is given (an untrimmed clip only; a cut section is not
+            # decoded here, so its stored length stands in).
+            decoded = predict_decoded_samples(source, track['index']) if codec in JOIN_ENCODER_DELAY and not any(trim) else None
             # DTS ends with a kept Dolby or DTS track; otherwise the sound is rounded up to whole frames.
-            whole = (kept[3] * kept[2] if kept else samples) if codec == 'dts' else samples
-            # Whole packets of the made format.
-            packets = whole if frame == 1 else -(-whole // frame)
-            # It starts with the first picture.
-            lead = Fraction(0)
+            whole = (kept[3] * kept[2] if kept else (decoded or samples)) if codec == 'dts' else samples
+            # Whole packets of the made format: Dolby and AAC encoders give back the delay's worth too, so the frames cover sound plus delay.
+            packets = (whole if frame == 1 else -(-whole // frame) if codec == 'dts' or not decoded
+                       else -(-(decoded + JOIN_ENCODER_DELAY[codec]) // frame))
+            # It starts where its encoder puts its first packet (before the picture, for Dolby Digital and AAC).
+            lead = JOIN_PREDICT_LEAD.get(codec, Fraction(0))
         # The facts, with the words that name the track.
         sound.append(dict({'codec': codec, 'rate': hertz, 'packets': packets, 'lead': lead, 'cut': False, 'frame': frame},
                           **join_sound_names(dict(track, codec_name=codec))))
@@ -35006,7 +35113,10 @@ def predict_join_drift(sources, movies, trims, plans, container, limit):
         # With Refuse the person's own limit is what refuses, unless it is at or above the cap.
         capped = mode != 'refuse' or allowed >= cap
         # The clause: which sound, of which clip, how far and which way, against what limit.
-        forecast['reason'] = (f'the {sections[index]["sound"][number].get("label") or ""} sound of clip {index + 1} ({sources[index].name}) '
+        # The name of the sound, with no stray space when the track has no format label.
+        label = sections[index]['sound'][number].get('label')
+        # The clause (it reads as its own sentence once capitalised, and after 'because').
+        forecast['reason'] = (f'the {label + " " if label else ""}sound of clip {index + 1} ({sources[index].name}) '
                               f'would be {max(round(abs(error) * 1000), 1)} ms {"early" if error < 0 else "late"} against its pictures, more than the '
                               + (f'{cap} ms {"early" if error < 0 else "late"} that MeedyaMuxer ever allows' if capped
                                  else f'{allowed} ms allowed in Settings, Joining'))
@@ -35450,7 +35560,7 @@ def run_join_check(job):
                 # Over the limit: refuse, in the words the join itself would use.
                 if forecast['over']:
                     # Nothing was made.
-                    raise ValueError(f'Joining into MP4 or MOV would put {forecast["reason"]}. {forecast["advice"]} Nothing was saved.')
+                    raise ValueError(f'{forecast["reason"][:1].upper()}{forecast["reason"][1:]}. {forecast["advice"]} Nothing was saved.')
                 # Under it: tell the person how far the sound can be from its pictures.
                 if forecast.get('line'):
                     # With the other notices.

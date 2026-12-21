@@ -36,6 +36,8 @@ from collections import Counter
 # Fraction is exact rational arithmetic, so times such as 1001/30000 s never pick up floating-point rounding errors.
 # https://docs.python.org/3/library/fractions.html
 from fractions import Fraction
+# hashlib hashes the sound bytes of a PCM track that had samples left out, to prove the rest is unchanged.
+import hashlib
 # json parses the ffprobe output, which is requested in JSON form.
 import json
 # math supplies ceil and floor for working out whole sound packets.
@@ -2250,8 +2252,8 @@ def _check_sound(movie, sections, limit=0):
             raise ValueError('The sound edits end before the video although sound is left')
 
 
-# Check 1 of the written file, for AAC: the roll group ('sbgp' box, type 'roll'), which players need to place the
-# sound after seeking and at the start (pre-roll), covers every sound packet. Raises ValueError when it does not.
+# written_drift: how far each sound track other than AAC is from its pictures at each join of the file as written (D-497); read from the
+# written tables alone. Input: the file path and the sections. Output: {track position: [error in seconds at each join; plus means late]}.
 def written_drift(path, sections):
     """How far each sound track other than AAC is from its pictures at each join in the file as written (D-497).
 
@@ -2270,6 +2272,8 @@ def written_drift(path, sections):
             for number, sound in enumerate(sections[0]['sound']) if sound['codec'] != 'aac'}
 
 
+# Check 1 of the written file, for AAC: the roll group ('sbgp' box, type 'roll'), which players need to place the
+# sound after seeking and at the start (pre-roll), covers every sound packet. Raises ValueError when it does not.
 def _check_sound_groups(movie, sections):
     """Check 1, for AAC: the roll group, which players need to place the sound, covers every packet."""
     # The sound tracks.
@@ -2560,6 +2564,64 @@ def _edits_match(written, plan):
                for position, entries in plan['edits'].items())
 
 
+# _same_pcm: whether the sound of a PCM stream is the same bytes in both files once the samples that were left out are taken from the
+# original (D-496). FFmpeg shows PCM in packets of many samples, so a cut inside one makes a different packet and the hashes cannot be
+# compared; the bytes can. Inputs: the two file paths, the two packet lists (with 'pos' and 'size'), the stream number, the bytes of one
+# sample and the left-out sample ranges [(first, end)]. Output: True when equal. Side effect: reads both files (once, in pieces).
+def _same_pcm(before, after, original, stored, stream, block, ranges):
+    """True when the stream's bytes in before, less the sample ranges, equal its bytes in after."""
+    # Hash of the written file's bytes of the stream.
+    written = hashlib.sha256()
+    # Hash of the original's bytes without the samples left out.
+    wanted = hashlib.sha256()
+    # The written file: every packet of the stream, in order.
+    with open(after, 'rb') as file:
+        # Each packet.
+        for packet in stored:
+            # Only this stream's.
+            if packet['stream_index'] == stream:
+                # Read its bytes where it sits.
+                file.seek(int(packet['pos']))
+                # Add them.
+                written.update(file.read(int(packet['size'])))
+    # The byte ranges to leave out.
+    skipped = [(first * block, end * block) for first, end in ranges]
+    # Where the stream is now, in bytes of the original.
+    at = 0
+    # The original: every packet of the stream, in order.
+    with open(before, 'rb') as file:
+        # Each packet.
+        for packet in original:
+            # Only this stream's.
+            if packet['stream_index'] != stream:
+                # Next.
+                continue
+            # Read its bytes where it sits.
+            file.seek(int(packet['pos']))
+            # They are cut at the ends of any range that crosses them.
+            data = file.read(int(packet['size']))
+            # The bytes of this packet that stay: those outside every range.
+            keep, place = bytearray(), 0
+            # Each range that touches this packet, in order.
+            for first, end in skipped:
+                # Not touching.
+                if end <= at or first >= at + len(data):
+                    # Next range.
+                    continue
+                # The part before this range.
+                keep += data[place:max(first - at, place)]
+                # Move past the range.
+                place = max(place, min(end - at, len(data)))
+            # The part after the last range.
+            keep += data[place:]
+            # Add what stays.
+            wanted.update(bytes(keep))
+            # Move on.
+            at += len(data)
+    # Equal bytes.
+    return written.digest() == wanted.digest()
+
+
 # Verify the file written by write_join_edits against the plan. Compares packet data (SHA-256 hashes from ffprobe),
 # the read-back edit lists, time tables, the rest of the movie index and what FFmpeg would show and play. Raises
 # ValueError, with a plain message, on any difference. Side effects: runs ffprobe several times.
@@ -2582,16 +2644,35 @@ def verify_join_edits(before, after, plan, sections, ffprobe):
     # FFmpeg numbers tracks in the order the movie holds them.
     # Stream number of each track by position.
     numbers = {position: number for number, (position, _, _) in enumerate(_tracks(old))}
+    # Streams of fixed-size samples (PCM): FFmpeg groups many samples in one packet, so their packets are not the file's samples and
+    # a cut inside a packet cannot be compared packet by packet. Stream number to the bytes of one sample.
+    blocks = {}
     # The original's packets without the ones left out: each stream's packets come in the order of its samples.
     if cut:
-        # Stream number of each cut track, by position.
-        left_out = {numbers[position]: ranges for position, ranges in cut.items()}
+        # The old tracks by position.
+        old_tracks = {position: boxes for position, _, boxes in _tracks(old)}
+        # Each cut track's constant sample size, or 0 when its samples differ in size.
+        for position in cut:
+            # The 'stsz' payload: version and flags, the constant size, the count.
+            constant = struct.unpack_from('>I', _table(old_tracks[position])[b'stsz'], 4)[0]
+            # A constant size means one sample is one block of that many bytes (PCM).
+            if constant:
+                # Remember it for the stream.
+                blocks[numbers[position]] = constant
+        # Stream number of each cut track, by position (packet by packet: not the PCM ones).
+        left_out = {numbers[position]: ranges for position, ranges in cut.items() if numbers[position] not in blocks}
         # How many packets of each stream have been seen.
         seen = Counter()
         # The packets that stay.
         remaining = []
         # Walk them in the order given.
         for packet in original:
+            # PCM streams are compared by their bytes below.
+            if packet['stream_index'] in blocks:
+                # Left aside here.
+                remaining.append(packet)
+                # Next packet.
+                continue
             # Which sample of its stream this is.
             index = seen[packet['stream_index']]
             seen[packet['stream_index']] += 1
@@ -2601,6 +2682,14 @@ def verify_join_edits(before, after, plan, sections, ffprobe):
                 remaining.append(packet)
         # From here on the original is what is left.
         original = remaining
+        # The PCM streams: the original's bytes with the left-out samples removed must equal the written file's bytes.
+        for position, ranges in cut.items():
+            # Only the PCM ones.
+            if numbers[position] in blocks:
+                # Refuse when they differ.
+                if not _same_pcm(before, after, original, stored, numbers[position], blocks[numbers[position]], ranges):
+                    # Message shown to the user.
+                    raise ValueError('Writing the edits changed a packet')
     # Positions of the sound tracks that were re-timed.
     retimed = set(plan['timing'])
     # Positions of the text tracks that were re-timed.
@@ -2608,11 +2697,12 @@ def verify_join_edits(before, after, plan, sections, ffprobe):
     # Their stream numbers.
     text_streams = {numbers[position] for position in texts}
 
-    # Inner function: the sorted (stream, size, hash) triples of packets, leaving out text tracks.
+    # Inner function: the sorted (stream, size, hash) triples of packets, leaving out text tracks and the PCM tracks compared by bytes.
     def plain(packets):
         # Picture and sound times follow the new tables. Their packets must still be the same, in the same order.
         return sorted(((p['stream_index'], p['size'], p['data_hash'])
-                       for p in packets if p['stream_index'] not in text_streams), key=lambda packet: packet[0])
+                       for p in packets if p['stream_index'] not in text_streams and p['stream_index'] not in blocks),
+                      key=lambda packet: packet[0])
 
     # The packets of both files must be the same apart from times.
     if plain(original) != plain(stored):

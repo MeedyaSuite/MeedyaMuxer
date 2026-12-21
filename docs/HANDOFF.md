@@ -1,5 +1,8 @@
 # Handoff (current state only; overwritten, not appended)
 
+## Branch `b93-audio-match`, drift review fixes (plan section 20.2)
+- Built, not yet re-reviewed: the check forecast reads the packets the staging keeps (`predict_sound_ends`, `section_sound`), made tracks use `JOIN_PREDICT_LEAD` and the decoded length; per-track answers carry the combined drift (`join_attach_combined_drift`); PCM that loses samples is verified by bytes (`mp4_edits._same_pcm`); wording, comment and typed-limit fixes. Tests `tests/test_join_drift_forecast.py`, `tests/join_sound_drift_check.swift`. Not checked: no window launched; a trimmed clip's made-track length is a stored-length estimate; per-track answers assume the other tracks' recommended answers.
+
 ## Branch `b93-audio-match`, over the drift limit (D-497, plan section 20.1)
 - Built, not yet reviewed: Setting `join.mp4OverLimit` (Refuse / Ask each time, default / Keep with a warning), job fields `mp4OverLimit` and `agreedDrift`; engine `JoinDriftPolicy`, `judge_written_drift`, `check_join_sound`; Swift box `approveSoundDrift` (Return = Choose MKV); caps always refuse (early 60 ms, late 100 ms); Run Log has predicted and measured drift per track. Tests `tests/test_join_mp4_over_limit.py`, `tests/join_sound_drift_check.swift`. No window launched; no player tried. Not done: DTS drift in VLC/FFmpeg players.
 

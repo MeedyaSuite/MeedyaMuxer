@@ -165,7 +165,10 @@ class SettingTests(unittest.TestCase):
         app = (ROOT / 'src' / 'apple' / 'MacRemuxHelperApp.swift').read_text()
         self.assertIn('"mp4SoundDriftLimitMs": JoinSoundDrift.limit', app)
         self.assertIn('JoinSoundDrift.key', app)
-        self.assertIn('JoinSoundDrift.parse(', app)
+        # What is typed stays as typed and is made usable on Return or when the field is left (not on every keystroke).
+        self.assertIn('JoinSoundDrift.typing(', app)
+        self.assertIn('JoinSoundDrift.commit(', app)
+        self.assertNotIn('soundDriftLimit = JoinSoundDrift.parse(', app)
         self.assertIn('JoinSoundDrift.swift', (ROOT / 'BuildApp.command').read_text())
 
     def test_the_reason_function_refuses_only_tracks_that_cannot_be_lined_up_above_zero(self):

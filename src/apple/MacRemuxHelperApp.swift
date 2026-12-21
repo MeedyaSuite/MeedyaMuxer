@@ -635,6 +635,20 @@ private struct JoiningSettings: View {
     @AppStorage(JoinSoundDrift.key) private var soundDriftLimit = JoinSoundDrift.defaultLimit
     // What to do when a join would drift more than that (D-497): "refuse", "ask" (default) or "keep".
     @AppStorage(JoinSoundDrift.overKey) private var overLimit = JoinSoundDrift.defaultOverLimit
+    // What is being typed in the drift limit field, or nil when it is not being edited (the saved value is shown then).
+    @State private var driftDraft: String?
+    // Whether the drift limit field has the keyboard.
+    @FocusState private var driftFocused: Bool
+
+    /// Saves what was typed in the drift limit field (made usable by `JoinSoundDrift.commit`) and goes back to showing the saved value.
+    private func commitDriftDraft() {
+        // Nothing was typed.
+        guard let draft = driftDraft else { return }
+        // Save the usable number.
+        soundDriftLimit = JoinSoundDrift.commit(draft).limit
+        // Show the saved value again.
+        driftDraft = nil
+    }
 
     var body: some View {
         // Shared settings-page wrapper with the Joining title.
@@ -668,17 +682,23 @@ private struct JoiningSettings: View {
             SettingNote(summary: JoinAudioChoice.note, detail: JoinAudioChoice.noteDetail)
             // How far the sound of an MP4 or MOV join may drift from its pictures (D-496): a whole number the person types, 0 to 100.
             HStack {
-                // The number field: what is typed is made usable on every change (empty or non-numeric reads as 20, above 100 as 100).
+                // The number field: what is typed stays as typed; it is made usable (empty reads as 20, above 100 as 100) when Return is
+                // pressed or the field is left, so typing 5 into an emptied field gives 5.
                 TextField("Largest sound drift allowed in an MP4 or MOV join (ms)", text: Binding(
-                    get: { String(JoinSoundDrift.limit(stored: soundDriftLimit)) },
-                    set: { soundDriftLimit = JoinSoundDrift.parse($0) }))
+                    get: { driftDraft ?? String(JoinSoundDrift.limit(stored: soundDriftLimit)) },
+                    set: { driftDraft = JoinSoundDrift.typing($0) }))
                     .frame(maxWidth: 380)
+                    // Return saves it.
+                    .onSubmit { commitDriftDraft() }
+                    // Leaving the field saves it too.
+                    .focused($driftFocused)
+                    .onChange(of: driftFocused) { focused in if !focused { commitDriftDraft() } }
                 // Up and down by one millisecond within the allowed range.
-                Stepper("", value: Binding(get: { JoinSoundDrift.limit(stored: soundDriftLimit) }, set: { soundDriftLimit = $0 }),
+                Stepper("", value: Binding(get: { JoinSoundDrift.limit(stored: soundDriftLimit) }, set: { soundDriftLimit = $0; driftDraft = nil }),
                         in: 0...JoinSoundDrift.hardCap).labelsHidden()
             }
             // Says what it does.
-            .help("A join whose sound would drift further than this from its pictures is refused. 0 keeps the earlier rule. Highest allowed: 100 ms.")
+            .help("A join whose sound would drift further than this from its pictures is refused. 0 keeps the earlier rule. Highest allowed: 100 ms late, and sound that is early (before its picture) by more than 60 ms is always refused.")
             // The value in force, with a warning above 45 ms and the highest allowed value.
             Text(JoinSoundDrift.status(JoinSoundDrift.limit(stored: soundDriftLimit))).font(.caption).foregroundStyle(.secondary)
             SettingNote(summary: JoinSoundDrift.note, detail: JoinSoundDrift.noteDetail)
@@ -690,7 +710,7 @@ private struct JoiningSettings: View {
                 ForEach(JoinSoundDrift.overChoices, id: \.self) { Text(JoinSoundDrift.overTitle($0)).tag($0) }
             }
             // Says what each does and that the hard cap always applies.
-            .help("Refuse stops the join. Ask each time shows the figure and needs Join anyway. Keep with a warning makes the join and says so. A join over 100 ms is always refused.")
+            .help("Refuse stops the join. Ask each time shows the figure and needs Join anyway. Keep with a warning makes the join and says so. A join with sound more than 100 ms late or more than 60 ms early is always refused.")
             SettingNote(summary: JoinSoundDrift.overNote, detail: JoinSoundDrift.overNoteDetail)
             // Start method for MP4/MOV; each tag is the string the worker expects.
             Picker("Exact starts in MP4 and MOV", selection: $mp4) {
@@ -8887,9 +8907,6 @@ final class Workflow: ObservableObject {
         return alert.runModal() == .alertFirstButtonReturn
     }
 
-    /// Asks before a long join when some starts will be placed on the nearest keyframe instead of exactly.
-    /// Input: one message per clip. Returns true to continue.
-    /// A start the person expected to be exact cannot be: ask before a long join, not after it.
     /// The three ways out of the sound drift box (D-497).
     private enum DriftAnswer { case joinAnyway, chooseMKV, cancel }
 
@@ -8916,6 +8933,9 @@ final class Workflow: ObservableObject {
         }
     }
 
+    /// Asks before a long join when some starts will be placed on the nearest keyframe instead of exactly.
+    /// Input: one message per clip. Returns true to continue.
+    /// A start the person expected to be exact cannot be: ask before a long join, not after it.
     private func approveKeyframeStarts(_ lines: [String]) -> Bool {
         // Standard alert.
         let alert = NSAlert()

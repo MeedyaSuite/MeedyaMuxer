@@ -48,6 +48,22 @@ enum JoinSoundDrift {
         return min(Int(found) ?? hardCap, hardCap)
     }
 
+    /// The text a person is typing, kept as typed while they type (nothing is replaced on a keystroke, so an emptied field stays empty
+    /// and typing 5 gives 5, not 205). Input: the text. Output: the same text with anything but digits removed, at most 4 characters.
+    static func typing(_ text: String) -> String {
+        // Digits only, so what is shown is always something `parse` can read.
+        String(text.utf8.filter { $0 >= 48 && $0 <= 57 }.prefix(4).map { Character(UnicodeScalar($0)) })
+    }
+
+    /// What is saved and shown when the person finishes typing (presses Return or leaves the field). Input: the text as typed.
+    /// Output: the limit (`parse`, so empty reads as the default and a number above the cap is lowered) and the text to show for it.
+    static func commit(_ text: String) -> (limit: Int, shown: String) {
+        // The usable number.
+        let value = parse(text)
+        // The field then shows that number.
+        return (value, String(value))
+    }
+
     /// True when what was typed is above the cap and so was lowered to it. Input: the text.
     static func wasClamped(_ text: String) -> Bool {
         // A whole number whose value is above the cap (too large for Int counts as above).

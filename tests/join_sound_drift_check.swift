@@ -29,6 +29,14 @@ struct JoinSoundDriftCheck {
         check(JoinSoundDrift.parse("abc") == 20, "non-numeric reads as 20")
         check(JoinSoundDrift.parse("-5") == 20, "negative reads as 20")
         check(JoinSoundDrift.parse("12.5") == 20, "a fraction reads as 20")
+        // Typing (D-497 review): what is typed stays as typed, and is made usable only on commit.
+        check(JoinSoundDrift.typing("") == "", "an emptied field stays empty while typing")
+        check(JoinSoundDrift.typing("5") == "5", "typing 5 into an emptied field gives 5, not 205")
+        check(JoinSoundDrift.typing("5a-") == "5", "non-digits are dropped while typing")
+        check(JoinSoundDrift.typing("123456") == "1234", "at most four characters")
+        check(JoinSoundDrift.commit("5").limit == 5 && JoinSoundDrift.commit("5").shown == "5", "commit 5")
+        check(JoinSoundDrift.commit("").limit == 20 && JoinSoundDrift.commit("").shown == "20", "an empty field reads as 20 only on commit")
+        check(JoinSoundDrift.commit("250").limit == 100 && JoinSoundDrift.commit("250").shown == "100", "commit lowers above the cap")
         check(JoinSoundDrift.wasClamped("101") && !JoinSoundDrift.wasClamped("100") && !JoinSoundDrift.wasClamped("x"), "clamped only above 100")
         // Stored values.
         check(JoinSoundDrift.limit(stored: nil) == 20, "nothing stored is 20")
