@@ -250,15 +250,17 @@ def start_offset_ms(joined, clip, rate=48000):
     heard = array.array('h')
     heard.frombytes(done.stdout[:len(done.stdout) // 2 * 2])
     wanted = decoded(clip)
-    piece = heard[4800:6300]
-    best = max((sum(a * b for a, b in zip(piece, wanted[4800 + lag:4800 + lag + 1500])), lag) for lag in range(-1500, 1500))[1]
+    # 0.1 s into the sound (4800 samples at 48 kHz), 1500 samples long, searched 1500 samples each way.
+    begin = round(rate / 10)
+    piece = heard[begin:begin + 1500]
+    best = max((sum(a * b for a, b in zip(piece, wanted[begin + lag:begin + lag + 1500])), lag) for lag in range(-1500, 1500))[1]
     return -best * 1000 / rate
 
 
-def clip_offset_ms(joined, clips, number, frames_before):
+def clip_offset_ms(joined, clips, number, frames_before, rate=48000):
     """The offset of clip `number` against its own pictures in the joined file, by the method that suits its place."""
-    return (start_offset_ms(joined, clips[number]) if number == 0
-            else picture_offset_ms(joined, clips[number], frames_before))
+    return (start_offset_ms(joined, clips[number], rate) if number == 0
+            else picture_offset_ms(joined, clips[number], frames_before, rate))
 
 
 def six_tone_clip(path, sound, seconds=3):
@@ -390,15 +392,17 @@ class AacAlacJoinEndToEndTests(unittest.TestCase):
             join_clips(self.folder, 'alac-mp4-out', [first, second], 0, '.mp4')
         self.assertIn('ALAC sound cannot be lined up', str(raised.exception))
 
-    def test_a_clip_made_by_another_aac_encoder_with_plain_setup_data_can_be_matched(self):
-        # Apple's encoder writes the two plain setup bytes without FFmpeg's "no SBR" note; the converted clip must still join it.
+    def test_aac_from_apples_encoder_is_not_matched_by_this_ffmpeg_and_the_lossless_route_remains(self):
+        # Apple's encoder starts its sound 2112 samples early and FFmpeg's 1024, so the two cannot be joined in step (measured 21 December
+        # 2026, round 1 review): AAC is not offered to match an Apple-made clip, and the lossless choices are.
         if not media.has_encoder('aac_at'):
             self.skipTest('the Apple AAC encoder is not in this FFmpeg')
         first = self.clip('apple-a', ['-c:a', 'aac_at', '-b:a', '384k'], 3, 1, '.mkv')
         second = self.clip('apple-b', AC3_OPTIONS, 2, 2, '.mkv')
-        output = join_clips(self.folder, 'apple-out', [first, second], 0, '.mkv')
-        self.assertEqual(stream_facts(output)[0], 'aac')
-        self.assertLessEqual(abs(picture_offset_ms(output, second, 75)), 2.0)
+        movies = [worker.join_probe(first), worker.join_probe(second)]
+        offered = references(worker.check_join_clips([first, second], movies, [Fraction(3), Fraction(2)], 'keep', '.mkv'))
+        self.assertNotIn(0, offered)
+        self.assertIn(worker.LOSSLESS_FLAC, offered)
 
     def layout_clip(self, name, layout, rate, options, seconds, seed, extension='.mkv'):
         """A tiny H.264 clip whose sound is noise in `layout` at `rate` Hz, written with the sound `options`."""
@@ -469,6 +473,66 @@ class AacAlacJoinEndToEndTests(unittest.TestCase):
         self.assertIn('from Dolby Digital 5.1(side) 448 kbit/s to AAC 5.1 448 kbit/s', text)
         self.assertIn('second round of lossy compression', text)
         self.assertIn('ms out (limit 2 ms)', text)
+
+KINDS = {'flac': ['-c:a', 'flac'], 'ffmpeg': ['-c:a', 'aac'], 'apple': ['-c:a', 'aac_at'], 'dolby': ['-c:a', 'ac3', '-center_mixlev', '0.707106', '-surround_mixlev', '0.707106']}
+
+
+@unittest.skipUnless(media.has_encoder('aac_at'), 'the Apple AAC encoder is not in this FFmpeg')
+class AacMakersAndRatesTests(unittest.TestCase):
+    """Round 1 review of D-492: AAC made by FFmpeg and by Apple start differently (1024 and 2112 samples of start-up), and AAC at 16 kHz
+    and below is longer than 50 ms in one frame. Every option a check offers must join in sync, in every order and container."""
+
+    @classmethod
+    def setUpClass(cls):
+        folder = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(folder.cleanup)
+        cls.folder = Path(folder.name)
+
+    def made(self, name, kind, layout, rate, seed, extension, seconds=2):
+        """A short clip whose sound is `kind` ('ffmpeg', 'apple', 'dolby' or 'flac') AAC, AC-3 or FLAC in `layout` at `rate` Hz."""
+        rate_options = [] if kind == 'flac' else ['-b:a', '384k' if layout == '5.1' else '128k']
+        return AacAlacJoinEndToEndTests.layout_clip(self, f'{name}{extension[1:]}', layout, rate, [*KINDS[kind], *rate_options],
+                                                    seconds, seed, extension)
+
+    def every_offer_joins_in_sync(self, name, kinds, layout, extension, rate=48000):
+        """Join the clips in the given order once for each option the check offers; return the references offered."""
+        clips = [self.made(f'{name}{number}', kind, layout, rate, number + 1, extension) for number, kind in enumerate(kinds)]
+        movies = [worker.join_probe(path) for path in clips]
+        lengths = [Fraction(movie['format']['duration']) for movie in movies]
+        offered = references(worker.check_join_clips(clips, movies, lengths, 'keep', extension))
+        # Lossless PCM in MP4 and MOV is refused for Apple-made AAC (a gap in its start), before and after this change: not judged here.
+        for reference in (r for r in offered if r != worker.LOSSLESS_AUDIO):
+            with self.subTest(name=name, offered=reference):
+                output = join_clips(self.folder, f'{name}-{reference}', clips, reference, extension)
+                for number in range(len(clips)):
+                    self.assertLessEqual(abs(clip_offset_ms(output, clips, number, 50 * number, rate)), 2.0, f'clip {number + 1}')
+        return offered
+
+    def test_ffmpeg_and_apple_aac_are_different_kinds_and_every_offer_joins_in_sync_in_every_order_and_container(self):
+        orders = (('ffmpeg', 'apple'), ('apple', 'ffmpeg'), ('dolby', 'apple'), ('apple', 'dolby'), ('dolby', 'ffmpeg'))
+        for extension in ('.mkv', '.mp4', '.mov'):
+            for layout in ('stereo', '5.1'):
+                for number, kinds in enumerate(orders):
+                    name = f'mk-{layout[0]}-{number}-'
+                    offered = self.every_offer_joins_in_sync(name, kinds, layout, extension)
+                    with self.subTest(extension=extension, layout=layout, kinds=kinds):
+                        # A route always remains.
+                        self.assertTrue(offered)
+
+    def test_the_two_makers_have_different_setup_signatures_and_ffmpeg_with_ffmpeg_still_matches(self):
+        for layout in ('stereo', '5.1'):
+            signs = {kind: worker.join_probe(self.made(f'sg-{layout[0]}', kind, layout, 48000, 1, '.mkv'))['streams'][1]
+                     ['join_setup_hash'] for kind in ('ffmpeg', 'apple')}
+            self.assertNotEqual(signs['ffmpeg'], signs['apple'])
+        self.assertNotEqual(worker.aac_setup_hash(bytes.fromhex('1190'), 1024), worker.aac_setup_hash(bytes.fromhex('1190'), 2112))
+        self.assertEqual(worker.aac_setup_hash(bytes.fromhex('119056e500'), 1024), worker.aac_setup_hash(bytes.fromhex('1190'), 1024))
+
+    def test_aac_at_low_sample_rates_is_offered_only_when_it_joins_in_sync(self):
+        for rate in (8000, 11025, 16000, 22050):
+            for extension in ('.mkv', '.mp4'):
+                with self.subTest(rate=rate, extension=extension):
+                    self.every_offer_joins_in_sync(f'lr{rate}-', ('ffmpeg', 'flac'), 'stereo', extension, rate)
+                    self.every_offer_joins_in_sync(f'ld{rate}-', ('flac', 'ffmpeg'), 'stereo', extension, rate)
 
 
 if __name__ == '__main__':

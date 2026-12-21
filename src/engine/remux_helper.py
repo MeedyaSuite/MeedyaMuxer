@@ -24702,8 +24702,10 @@ def flac_setup_hash(setup, track):
 # three-byte note that says "no SBR here" (56 e5 00); Apple's and others' leave it off. Both describe the same sound and every
 # player reads them the same, so the note is left out of the comparison when the arrangement is one of the standard ones (a track
 # whose arrangement is written out in full, or that signals SBR, keeps every byte). Input: the setup bytes. Output: text like
-# 'aac:<sha-256>', or None when there are no bytes. Pure.
-def aac_setup_hash(setup):
+# 'aac:<sha-256>', or None when there are no bytes. The second input is the track's start-up length in samples (its
+# 'initial_padding': FFmpeg's encoder 1024, Apple's 2112). Two tracks with a different start-up length are never the same kind:
+# a join would put the second one's start-up sound at the cut and shift it (measured, 21 December 2026: -0.044 s). Pure.
+def aac_setup_hash(setup, padding=None):
     # Nothing to hash.
     if not setup:
         # Unknown.
@@ -24716,8 +24718,8 @@ def aac_setup_hash(setup):
     if standard and setup[2:] in (b'', b'\x56\xe5\x00'):
         # Only the two plain bytes count.
         setup = setup[:2]
-    # The hash, with a prefix so it never equals another codec's.
-    return 'aac:' + hashlib.sha256(setup).hexdigest()
+    # The hash, with a prefix so it never equals another codec's, and the start-up length when it is known.
+    return 'aac:' + hashlib.sha256(setup).hexdigest() + (f':pad{int(padding)}' if padding is not None else '')
 
 
 # alac_setup_hash: the part of an ALAC track's setup data (its 24-byte 'magic cookie', with or without the 12 bytes in front of it)
@@ -24751,7 +24753,8 @@ def join_audio_setup_hash(path, track):
     setup = ffprobe_bytes(run(tool('ffprobe'), '-v', 'error', '-select_streams', str(track['index']), '-show_data',
                               '-show_entries', 'stream=extradata', '-of', 'default=nw=1', str(path)))
     # The hash for the codec.
-    return aac_setup_hash(setup) if track.get('codec_name') == 'aac' else alac_setup_hash(setup)
+    return (aac_setup_hash(setup, track.get('initial_padding')) if track.get('codec_name') == 'aac'
+            else alac_setup_hash(setup))
 
 
 # Probe a clip for joining. MPEG-2 clips that repeat their sequence header inside the video
@@ -28786,10 +28789,13 @@ def convert_join_audio(source, movie, conversions, reference_path, folder, speak
         # Filled PCM is checked sample by sample below, and for an unbroken timeline.
         # Unfilled tracks compare start and end times; filled ones are checked below instead.
         edges = () if index in fills else (lambda p: p[0]['pts'], lambda p: p[-1]['pts'] + p[-1]['duration'])
+        # What the ends may differ by: 50 ms, or for AAC three frames of 1024 samples (one frame, the start-up and a rounding frame),
+        # which is longer than 50 ms at 16 kHz and below. The sound itself is lined up to 2 ms below, so the wider margin loosens nothing.
+        margin = max(Fraction(50, 1000), Fraction(3072, int(target['sample_rate']))) if target['codec_name'] == 'aac' else Fraction(50, 1000)
         # Compare each edge.
         for edge in edges:
-            # Allow 50 ms for encoder lead-in and padding.
-            if abs(edge(new) - edge(old)) > Fraction(50, 1000):
+            # Allow the margin for encoder lead-in and padding.
+            if abs(edge(new) - edge(old)) > margin:
                 # Refuse.
                 raise ValueError(f'{source.name}: the converted audio changed length or sync.')
         # Decode the whole converted track to nowhere to make sure it is readable (-xerror stops on any error).
