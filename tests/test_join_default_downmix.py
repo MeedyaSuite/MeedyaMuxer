@@ -76,7 +76,11 @@ class CheckTests(unittest.TestCase):
     def test_deliberate_levels_in_the_matched_ac3_file_still_refuse_the_match(self):
         result = check_by_file(AC3, DTS, {'a.mkv': UNUSUAL, 'b.mkv': {'dialnorm': -31}}, lengths=(5000, 35))
         self.assertNotIn(0, [option['reference'] for option in result['options']])
-        self.assertTrue(any('downmix levels would be lost' in line for line in result['differences']), result['differences'])
+        # The match is refused with a plain reason naming the file's own downmix levels (D-491); the
+        # 'listed to agree to' line belongs to the separate PCM fallback, not to this match.
+        self.assertTrue(any(line.startswith('Not offered: a.mkv') or 'states its own downmix levels' in line
+                            for line in result['differences']), result['differences'])
+        self.assertTrue(any('states its own downmix levels' in line for line in result['differences']), result['differences'])
 
     def test_deliberate_levels_in_a_clip_still_refuse_dts(self):
         result = check_by_file(DTS, AC3, {'a.mkv': {'dialnorm': -31}, 'b.mkv': UNUSUAL}, lengths=(5000, 35))
