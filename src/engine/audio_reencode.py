@@ -737,14 +737,35 @@ def downmix_difference_is_default(source_settings, reference_settings, codec):
                for side in (unique_features(source_settings), unique_features(kept)) for feature in ('downmix',))
 
 
-def join_target_gate(track, settings, target, shape=True):
+# The words a join uses for a stereo track whose matrix mark cannot be kept because the track is widened to more speakers (D-488).
+# MATRIX_UPMIX_LABEL is the label in the "Upmix or downmix" mode (exact wording fixed by the owner). The two effect texts are for
+# the loss list: the first when the surround channels are estimated, the second when the stereo just plays from the front speakers.
+MATRIX_UPMIX_LABEL = 'Approximate surround upmix (not Dolby Pro Logic)'
+MATRIX_LOSS_MIX = ('This stereo track says it holds surround sound folded into two channels. A track with more speakers cannot '
+                   'say that. Its centre, surround and bass channels are estimated by an approximate surround upmix '
+                   '(not Dolby Pro Logic).')
+MATRIX_LOSS_KEEP = ('This stereo track says it holds surround sound folded into two channels. A track with more speakers cannot '
+                    'say that, and nothing unfolds it: it plays from the front left and right speakers.')
+
+
+def matrix_mark_loss(source_codec, speakers):
+    """The loss item for the matrix mark (Dolby Surround, or DTS Lt/Rt) of a stereo track that is widened to more speakers:
+    {'heading', 'effect', 'widened': True}. `source_codec` names the track's own format ('dts' gives the DTS heading); `speakers`
+    is the join's speaker mode ('mix' says the surround channels are estimated; anything else says nothing unfolds the sound)."""
+    return {'heading': 'DTS Lt/Rt matrix mark' if source_codec == 'dts' else 'Dolby Surround mark',
+            'effect': MATRIX_LOSS_MIX if speakers == 'mix' else MATRIX_LOSS_KEEP, 'widened': True}
+
+
+def join_target_gate(track, settings, target, shape=True, widened=False, speakers='keep'):
     """May this probed audio `track` (with the frame `settings` read from it, {} when unknown) be turned into `target`
     (a key of JOIN_TARGET_CARRIES) so joined clips match? Returns {'allowed': bool, 'reasons': [plain sentences, empty
     when allowed], 'losses': [{heading, effect}] the person must agree to when allowed}. Spatial sound, a layout or rate
     the encoder cannot hold, and any unique feature a lossy target cannot carry refuse it (D-485, D-486). Labels an
     uncompressed target (PCM, FLAC) cannot carry, night-mode values and the second round of compression are listed
     losses, never refusals (D-489). Sample rate is never changed here. With `shape=False` the speaker arrangement and
-    sample rate are not judged (a caller that has its own checks for them passes it)."""
+    sample rate are not judged (a caller that has its own checks for them passes it). With `widened=True` (a stereo track that
+    is to get more speakers) the Dolby Surround or DTS Lt/Rt mark is never a refusal, for any target that cannot carry it: it is
+    a listed loss, worded for the speaker mode `speakers` (D-488)."""
     entry = JOIN_TARGET_CARRIES.get(target)
     if entry is None:
         return {'allowed': False, 'reasons': [f'{target} is not a format a join can convert audio to.'], 'losses': []}
@@ -771,6 +792,10 @@ def join_target_gate(track, settings, target, shape=True):
     for feature, description in unique_features(settings).items():
         carries = entry['carries'][feature]
         if carries is True:
+            continue
+        if widened and feature == 'surround_mark':
+            # A widened stereo track cannot keep the matrix mark in any target, lossy or not: an agreed loss, never a refusal (D-488).
+            label_losses.append(matrix_mark_loss(track.get('codec_name'), speakers))
             continue
         if carries == 'default' and feature == 'dialnorm' and settings.get('dialnorm', -31) == -31:
             continue

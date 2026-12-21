@@ -24702,9 +24702,11 @@ def flac_setup_hash(setup, track):
 # three-byte note that says "no SBR here" (56 e5 00); Apple's and others' leave it off. Both describe the same sound and every
 # player reads them the same, so the note is left out of the comparison when the arrangement is one of the standard ones (a track
 # whose arrangement is written out in full, or that signals SBR, keeps every byte). Input: the setup bytes. Output: text like
-# 'aac:<sha-256>', or None when there are no bytes. The second input is the track's start-up length in samples (its
-# 'initial_padding': FFmpeg's encoder 1024, Apple's 2112). Two tracks with a different start-up length are never the same kind:
-# a join would put the second one's start-up sound at the cut and shift it (measured, 21 December 2026: -0.044 s). Pure.
+# 'aac:<sha-256>', or None when there are no bytes. The second input, when given, is the track's start-up length in samples (its
+# 'initial_padding': FFmpeg's encoder 1024, Apple's 2112) and is added to the text. The plain-join check uses the text WITHOUT it
+# (a clip with an edit list and one without, from one encoder, join in sync). Whether AAC may be MADE to continue a track uses the
+# text WITH it: an encoder with a different start-up length would shift the sound at the cut (measured, 21 December 2026:
+# -0.044 s). Pure.
 def aac_setup_hash(setup, padding=None):
     # Nothing to hash.
     if not setup:
@@ -24747,13 +24749,14 @@ def alac_setup_hash(setup):
 
 
 # join_audio_setup_hash: the join setup hash of one AAC or ALAC track in a file. Inputs: the file and the probed track. Output:
-# text (see aac_setup_hash, alac_setup_hash) or None when it cannot be read. Side effect: runs ffprobe once.
-def join_audio_setup_hash(path, track):
+# text (see aac_setup_hash, alac_setup_hash) or None when it cannot be read. With `padded` an AAC hash also carries the track's
+# start-up length (the 'offer hash', see aac_setup_hash). Side effect: runs ffprobe once.
+def join_audio_setup_hash(path, track, padded=False):
     # The raw setup bytes of the track.
     setup = ffprobe_bytes(run(tool('ffprobe'), '-v', 'error', '-select_streams', str(track['index']), '-show_data',
                               '-show_entries', 'stream=extradata', '-of', 'default=nw=1', str(path)))
     # The hash for the codec.
-    return (aac_setup_hash(setup, track.get('initial_padding')) if track.get('codec_name') == 'aac'
+    return (aac_setup_hash(setup, track.get('initial_padding') if padded else None) if track.get('codec_name') == 'aac'
             else alac_setup_hash(setup))
 
 
@@ -24802,8 +24805,11 @@ def join_probe(path):
         if track.get('codec_name') in ('aac', 'alac'):
             # The hash, or None when the setup data cannot be read (then the raw hash stays in force).
             if found := join_audio_setup_hash(path, track):
-                # Store it in place of the raw setup hash.
+                # Store it in place of the raw setup hash (this is what the plain-join check compares).
                 track['join_setup_hash'] = found
+                # AAC also gets the hash with its start-up length, used only to decide whether AAC is offered to match the track.
+                track['join_offer_hash'] = found if track.get('codec_name') != 'aac' else (
+                    f"{found}:pad{int(track['initial_padding'])}" if track.get('initial_padding') is not None else found)
             # Done with this track.
             continue
         # Only HEVC and MPEG-2 need a setup hash; skip other codecs.
@@ -26466,7 +26472,7 @@ def join_made_setup_hash(codec, layout, rate, depth, channels):
             # Its sound track.
             written = next(track for track in probe(made)['streams'] if track['codec_type'] == 'audio')
             # The hash.
-            return join_audio_setup_hash(made, written)
+            return join_audio_setup_hash(made, written, padded=True)
         # The encoder cannot make it (or the clip could not be read).
         except (RuntimeError, ValueError, StopIteration, OSError):
             # Nothing to compare.
@@ -26498,7 +26504,7 @@ def join_setup_layout(track):
         made = join_made_setup_hash(track['codec_name'], name, int(track.get('sample_rate') or 0), join_flac_depth(track),
                                     int(track.get('channels') or 0))
         # The same setup data: it can be continued.
-        if made == track['join_setup_hash']:
+        if made == track.get('join_offer_hash', track['join_setup_hash']):
             # Use this name.
             return name
     # No name gives the same setup data.
@@ -26591,6 +26597,42 @@ JOIN_FEATURE_WORDS = {'dialnorm': 'dialogue level', 'surround_mark': 'Dolby Surr
                       'details': 'service type, mixing level, room type or copyright mark'}
 
 
+# The kinds of two-channel sound that fold surround sound into two channels with a matrix (D-316, D-488).
+JOIN_MATRIX_KINDS = ('dolby_surround', 'dts_ltrt', 'other_matrix')
+
+
+# join_matrix_kind: whether a stereo track is matrix-encoded (Dolby Surround / Pro Logic, DTS Lt/Rt or another matrix system) and
+# how that is known (D-316, D-488). Inputs: the clip's probe dict (may be None) and the track. Output: None for any other track, or
+# {'kind': the kind's key, 'name': its plain name, 'stated': True when the sound or the MP4 settings box says so, False when only
+# a title or file name does}. A name is a hint, never a fact about the sound. Side effect: see stereo_findings.
+def join_matrix_kind(movie, track):
+    # Only a stereo track can be matrix-encoded stereo; made-up silence is nothing.
+    if track.get('channels') != 2 or track.get('generated'):
+        # Not one.
+        return None
+    # The matrix findings, the strongest source first (SOURCES is ordered strongest first).
+    found = [(kind, source) for kind, source in stereo_findings(movie, track) if kind in JOIN_MATRIX_KINDS]
+    # None found.
+    if not found:
+        # Not a matrix track.
+        return None
+    # The strongest finding.
+    kind, source = min(found, key=lambda item: sound_kinds.SOURCES.index(item[1]))
+    # What is known.
+    return {'kind': kind, 'name': sound_kinds.KINDS[kind]['name'], 'stated': source in ('sound', 'box')}
+
+
+# join_widened_matrix: join_matrix_kind, but only when the join gives the track more speakers than the two it has. Inputs: the clip's
+# probe dict, the track and the target track. Output: the same dict or None.
+def join_widened_matrix(movie, track, target):
+    # Stereo to more than two channels.
+    if track.get('channels') == 2 and (target.get('channels') or 0) > 2:
+        # Is it a matrix track?
+        return join_matrix_kind(movie, track)
+    # Not widened.
+    return None
+
+
 # join_gate: asks the central gate (audio_reencode.join_target_gate) whether a track may be converted to the format of the
 # track it must match. Inputs: the file, the clip's track and the target track; for a Dolby target also the matched file and
 # track, and the clip's probe dict (for IAMF). Output: the gate's answer. The speaker arrangement and sample rate are judged
@@ -26598,7 +26640,7 @@ JOIN_FEATURE_WORDS = {'dialnorm': 'dialogue level', 'surround_mark': 'Dolby Surr
 # auro_blocker (they survive in same-rate 24-bit PCM), so they are not judged here. A Dolby target writes the matched file's
 # settings, so a label the clip states and the matched file does not is refused (D-486), except the Dolby Surround mark, which
 # is listed as a loss to agree to (D-488); both are decided here from the clip's own settings against the matched file's.
-def join_gate(source, track, target, reference_source=None, reference_track=None, movie=None):
+def join_gate(source, track, target, reference_source=None, reference_track=None, movie=None, speakers='keep'):
     # Not a format the table knows (or generated silence, which has no labels): nothing to judge.
     if target['codec_name'] not in reencode.JOIN_TARGET_CARRIES or track.get('generated') or auro_protection(track):
         # Allowed, nothing to list.
@@ -26608,8 +26650,15 @@ def join_gate(source, track, target, reference_source=None, reference_track=None
                 channel_layout=join_track_signature(target)['channel_layout'])
     # Ask the gate with the track's own frame settings.
     # DTS holds fewer speaker arrangements than the other targets, so the gate judges its speakers and rate as well.
+    # A stereo track given more speakers cannot keep a matrix mark anywhere, so the mark is a loss to agree to, not a refusal (D-488).
+    widened = track.get('channels') == 2 and (target.get('channels') or 0) > 2
     answer = reencode.join_target_gate(view, join_track_settings(source, track), target['codec_name'],
-                                       shape=target['codec_name'] in ('dts', 'aac', 'alac'))
+                                       shape=target['codec_name'] in ('dts', 'aac', 'alac'), widened=widened, speakers=speakers)
+    # The sound or the MP4 box may state the mark where the frame settings do not (a DTS track): list it too, once.
+    if widened and answer['allowed'] and (matrix := join_matrix_kind(movie, track)) and matrix['stated'] and not any(
+            item.get('widened') for item in answer['losses']) and target['codec_name'] not in JOIN_DOLBY_BIT_RATES:
+        # The same loss item the gate gives.
+        answer['losses'].append(reencode.matrix_mark_loss(track.get('codec_name'), speakers))
     # Only a Dolby target with a known matched file copies settings from somewhere else.
     if target['codec_name'] not in JOIN_DOLBY_BIT_RATES or reference_source is None or reference_track is None:
         # Nothing more to compare.
@@ -26621,6 +26670,12 @@ def join_gate(source, track, target, reference_source=None, reference_track=None
             # A loss, not a refusal.
             # Either the clip has the mark and the matched file does not, or the matched file has it and the clip does not.
             has_mark = 'surround_mark' in reencode.unique_features(join_track_settings(source, track))
+            # A stereo track given more speakers: worded for that, with its own marker (D-488).
+            if widened and has_mark:
+                # One item.
+                answer['losses'].append(reencode.matrix_mark_loss(track.get('codec_name'), speakers))
+                # Next feature.
+                continue
             answer['losses'].append({'heading': 'Dolby Surround mark', 'effect': (
                 'The matched file does not carry the mark, so the converted track no longer says its stereo holds '
                 'folded-in surround.' if has_mark else 'The matched file carries the mark and this track does not, so the '
@@ -26662,13 +26717,14 @@ def join_loss_phrase(track, detail, why, clip=None):
 # track, the target track, the clip number, and for a Dolby target the matched file and track and the clip's probe dict.
 # Output: list of phrases. Night-mode values are listed for every converted Dolby or DTS track (no encoder writes them);
 # labels PCM or FLAC cannot hold, and the Dolby Surround mark a Dolby target does not copy, are listed too.
-def join_label_phrases(source, track, target, clip=None, reference_source=None, reference_track=None, movie=None):
+def join_label_phrases(source, track, target, clip=None, reference_source=None, reference_track=None, movie=None, speakers='keep'):
     # What the gate says would be lost.
-    answer = join_gate(source, track, target, reference_source, reference_track, movie)
+    answer = join_gate(source, track, target, reference_source, reference_track, movie, speakers)
     # The target's name.
     name = JOIN_AUDIO_TARGETS[target['codec_name']]
     # One phrase for each lost label (not the second compression, which the box states in words).
-    phrases = [join_loss_phrase(track, item['heading'].lower().replace(' db', ' dB'), f'{name} cannot hold it' if is_lossless_target(
+    phrases = [join_loss_phrase(track, item['heading'].lower().replace(' db', ' dB'),
+               'a track with more speakers cannot say it' if item.get('widened') else f'{name} cannot hold it' if is_lossless_target(
                    target['codec_name']) else 'the converted track gets the downmix levels of the matched file'
                if item['heading'].startswith('Downmix levels (') and target['codec_name'] in JOIN_DOLBY_BIT_RATES
                else 'the matched file does not carry it', clip)
@@ -27900,7 +27956,7 @@ def compare_join_clip(source, movie, reference, speakers='keep', reference_sourc
             # Block, naming the clip.
             blocking.append(f'{source.name}: {reason}')
         # The central gate refuses spatial sound and any label the target cannot carry (D-485, D-486), with its plain reason.
-        elif not (gate := join_gate(source, track, expected, reference_source, expected, movie))['allowed']:
+        elif not (gate := join_gate(source, track, expected, reference_source, expected, movie, speakers))['allowed']:
             # Block with each reason, naming the clip.
             blocking.extend(f'{source.name}: {reason}' for reason in gate['reasons'])
         # Everything checks out.
@@ -28029,7 +28085,7 @@ def plan_lossless_audio(sources, movies, reference, speakers='keep', flac=False,
             continue
         # The central gate also refuses spatial sound such as IAMF or DTS-UHD, which the checks above do not name (D-486).
         if lines := [f'{sources[i].name}: {reason}' for i, track in changing
-                     for reason in join_gate(sources[i], track, target, movie=movies[i])['reasons']]:
+                     for reason in join_gate(sources[i], track, target, movie=movies[i], speakers=speakers)['reasons']]:
             # Report them all.
             blocking.extend(lines)
             # Skip this track.
@@ -28057,20 +28113,48 @@ def clips_by_longest(movies, durations):
     return sorted(range(len(movies)), key=lambda i: (-durations[i], i))
 
 
-# speaker_note: the short phrase added to a conversion line to say what happens to the speakers.
-def speaker_note(track, target, mode):
+# speaker_note: the short phrase added to a conversion line to say what happens to the speakers. `matrix` is the answer of
+# join_widened_matrix for this track (None for any other track): a matrix-encoded stereo track that gets more speakers is named
+# as an approximate upmix when mixing, and its folded-in surround is said not to be unfolded when not (D-488).
+def speaker_note(track, target, mode, matrix=None):
     # Channel counts before and after.
     old, new = track.get('channels'), target.get('channels')
     # Same count.
     if old == new:
         # Nothing to add.
         return ''
+    # A matrix-encoded stereo track given more speakers.
+    if matrix and old < new:
+        # Mixing: the exact label. Not mixing: placed as before, and the matrix is not unfolded.
+        return (f', {reencode.MATRIX_UPMIX_LABEL[0].lower()}{reencode.MATRIX_UPMIX_LABEL[1:]}' if mode == 'mix' else
+                ', placed in the matching speakers with the others silent; its folded-in surround is not unfolded')
     # Without mixing...
     if mode != 'mix':
         # ...speakers are placed and the extra ones are silent.
         return ', placed in the matching speakers with the others silent'
     # Mixing: more channels is an upmix, fewer is a downmix.
     return ', upmixed' if old < new else ', downmixed'
+
+
+# matrix_line: names one matrix-encoded stereo track that a join would give more speakers, for the speaker question. Inputs: the
+# clip's file, the track and join_matrix_kind's answer. Output: text like 'b.mkv, audio track 1: Dolby Surround / Pro Logic'.
+def matrix_line(source, track, matrix):
+    # Clip, track number (from 1) and kind.
+    return f'{source.name}, audio track {track["index"] + 1}: {matrix["name"]}'
+
+
+# matrix_upmix_note: the line a conversion option shows when a matrix-encoded stereo track gets more speakers (D-488). Input: the
+# speaker mode. Output: text. The numbers are what was measured with FFmpeg's own upmix: speech meant for the centre plays equally
+# from left, centre and right, sound meant for the surrounds comes out about 10 dB quieter overall and only a little louder behind
+# than in front, and the bass channel is made up.
+def matrix_upmix_note(speakers):
+    # Mixing: the label, and what is estimated.
+    if speakers == 'mix':
+        # Plain words.
+        return (f'{reencode.MATRIX_UPMIX_LABEL}: the centre, surround and bass channels are estimated, not decoded. Speech meant '
+                'for the centre plays equally from left, centre and right, and sound meant for the surrounds is much quieter.')
+    # Not mixing: nothing is unfolded.
+    return 'The folded-in surround of the stereo track is not unfolded: it plays from the front left and right speakers.'
 
 
 # Say whether the speaker choice could change the result: one output track has differing speaker counts.
@@ -28136,6 +28220,8 @@ def check_join_clips(sources, movies, durations, speakers='keep', container='.mk
                     for line in compare_join_clip(source, without_audio(movie), without_audio(movies[majority]))[1]]
     # Lines to show, conversion options, and keys already offered.
     differences, matches, seen = [], [], set()
+    # The matrix-encoded stereo tracks that any choice would give more speakers, for the speaker question (D-488).
+    matrix_found = []
     # The option matching the longest clip's format.
     majority_option = None
     # Try each clip as the one to match.
@@ -28164,7 +28250,7 @@ def check_join_clips(sources, movies, durations, speakers='keep', container='.mk
             if target['codec_name'] not in JOIN_DOLBY_BIT_RATES:
                 # One loss item for each label this clip's track would lose.
                 phrases.extend((phrase, sources[i].name)
-                               for phrase in join_label_phrases(sources[i], track, target, i + 1, movie=movies[i]))
+                               for phrase in join_label_phrases(sources[i], track, target, i + 1, movie=movies[i], speakers=speakers))
                 # Next change.
                 continue
             # Plan it as the join will.
@@ -28172,7 +28258,7 @@ def check_join_clips(sources, movies, durations, speakers='keep', container='.mk
                 # The settings are not needed here, only what the person must agree to.
                 lost = join_dolby_plan(sources[reference], target, track, target['codec_name'],
                                        join_track_signature(target)['channel_layout'], target['sample_rate'],
-                                       sources[i], i + 1, movies[i])[1]
+                                       sources[i], i + 1, movies[i], speakers)[1]
             # A refusal is shown as a difference and this choice is not offered.
             except ValueError as error:
                 # Name the clip.
@@ -28210,8 +28296,8 @@ def check_join_clips(sources, movies, durations, speakers='keep', container='.mk
             continue
         # Remember the key.
         seen.add(key)
-        # Lines describing this option.
-        summary = []
+        # Lines describing this option, and the matrix-encoded stereo tracks it widens.
+        summary, option_matrix = [], []
         # For each change...
         for i, track, target in changes:
             # The bit rate of a Dolby or DTS target.
@@ -28219,8 +28305,13 @@ def check_join_clips(sources, movies, durations, speakers='keep', container='.mk
             # The produced format including that rate.
             produced = dict(target, bit_rate=rate) if rate else target
             # Add a bullet line: clip, old format, new format and speaker note.
+            matrix = join_widened_matrix(movies[i], track, target)
             summary.append(f'• {sources[i].name}: {join_audio_label(track)} → {join_audio_label(produced)}'
-                           f'{speaker_note(track, target, speakers)}')
+                           f'{speaker_note(track, target, speakers, matrix)}')
+            # Remember it for this option's note and for the speaker question (D-488).
+            if matrix:
+                # Named by clip and track.
+                option_matrix.append(matrix_line(sources[i], track, matrix))
         # True when any conversion compresses already lossy sound again.
         warning = any(adds_second_loss(track, target) for _, track, target in changes)
         # If so...
@@ -28247,6 +28338,12 @@ def check_join_clips(sources, movies, durations, speakers='keep', container='.mk
             # Plain words.
             summary.append('ALAC (Apple Lossless) keeps the sound exactly. It carries no dialogue level, marks or volume range '
                            'instructions (night mode), and can only be used in an MKV.')
+        # A matrix-encoded stereo track given more speakers: say plainly what the app does and does not do (D-488).
+        if option_matrix:
+            # One line for the option.
+            summary.append(matrix_upmix_note(speakers))
+            # Remembered for the speaker question.
+            matrix_found.extend(line for line in option_matrix if line not in matrix_found)
         # Reassure that other audio is untouched.
         summary.append('All other audio is copied unchanged.')
         # Format names of the targets without bit depth.
@@ -28276,8 +28373,9 @@ def check_join_clips(sources, movies, durations, speakers='keep', container='.mk
     lossless_options = []
     # Why a lossless choice could not be offered, kept so the box can say so.
     lossless_refusals = []
-    # One option for each lossless format; a failing one is left out and its reasons are listed.
-    for flac in (False, True):
+    # One option for each lossless format, in the owner's order: FLAC, then PCM (ALAC, first in that order, is offered as a match
+    # only; D-494). A failing one is left out and its reasons are listed.
+    for flac in (True, False):
         # Plan every differing track.
         plans, blocked = plan_lossless_audio(sources, movies, majority, speakers, flac, container)
         # Nothing to change, or something blocks it.
@@ -28287,19 +28385,26 @@ def check_join_clips(sources, movies, durations, speakers='keep', container='.mk
             # Next format.
             continue
         # Lines, the extra bytes needed and the labels each converted track would lose.
-        lines, added, label_phrases = [], 0, []
+        lines, added, label_phrases, lossless_matrix = [], 0, [], []
         # For each clip's conversions...
         for i, conversions in enumerate(plans):
             # ...each track and target.
             for track, target in conversions:
                 # Add a bullet line.
+                matrix = join_widened_matrix(movies[i], track, target)
                 lines.append(f'• {sources[i].name}: {join_audio_label(track)} → {join_audio_label(target)}'
-                             f'{speaker_note(track, target, speakers)}')
+                             f'{speaker_note(track, target, speakers, matrix)}')
+                # Remembered for this option's note and for the speaker question (D-488).
+                if matrix:
+                    # Named by clip and track.
+                    lossless_matrix.append(matrix_line(sources[i], track, matrix))
                 # Add the size of the PCM data (bytes) for that track; FLAC is smaller, so this is an upper bound.
                 added += pcm_bytes(dict(target, codec_name='pcm_s24le') if flac else target, durations[i])
                 # The labels this track would lose, to agree to (D-489).
                 label_phrases.extend((phrase, sources[i].name)
-                                     for phrase in join_label_phrases(sources[i], track, target, i + 1, movie=movies[i]))
+                                     for phrase in join_label_phrases(sources[i], track, target, i + 1, movie=movies[i], speakers=speakers))
+        # Remembered for the speaker question (D-488).
+        matrix_found.extend(line for line in lossless_matrix if line not in matrix_found)
         # The name people see.
         name = 'FLAC' if flac else 'PCM'
         # Say plainly which labels are not kept, so nothing is lost silently.
@@ -28314,7 +28419,7 @@ def check_join_clips(sources, movies, durations, speakers='keep', container='.mk
             'summary': reencoded_summary({i for i, found in enumerate(plans) if found}, durations)
             + (f' Needs up to about {added // 1_000_000} MB for the audio (FLAC is usually about half that).' if flac
                else f' Needs about {added // 1_000_000} MB for the audio.'),
-            'detail': '\n'.join(lines + [pcm_quality_note(plans),
+            'detail': '\n'.join(lines + ([matrix_upmix_note(speakers)] if lossless_matrix else []) + [pcm_quality_note(plans),
                                          f'{name} cannot carry Dolby settings such as dialogue level or volume range.']
                                 + ([lost_note] if lost_note else [])),
             'losses': [loss_items.make_item(phrase, movies[majority], 'MKV', file) for phrase, file in label_phrases]})
@@ -28350,7 +28455,7 @@ def check_join_clips(sources, movies, durations, speakers='keep', container='.mk
         differences = options[0]['detail'].split('\n') + left_out
     # The result: not ready, with lines, options and whether the person must choose a speaker mode.
     return {'ready': False, 'differences': differences, 'options': options,
-            'askSpeakers': speakers_differ(movies)}
+            'askSpeakers': speakers_differ(movies), 'matrixStereo': matrix_found}
 
 
 # 32-bit sound cannot be held by 24-bit PCM, so the note must not say that nothing is lost (R9).
@@ -28516,7 +28621,7 @@ def join_dolby_loss(track, detail):
 # speaker layout and sample rate. Output: (settings to pass to the encoder, loss phrases the person must agree to).
 # Raises ValueError when the encoder cannot hold the speaker layout (the sound would be folded down in silence, #516)
 # or cannot be run for these settings. Side effects: runs ffmpeg and ffprobe briefly.
-def join_dolby_plan(reference_path, reference, track, codec, layout, sample_rate, source=None, clip=None, movie=None):
+def join_dolby_plan(reference_path, reference, track, codec, layout, sample_rate, source=None, clip=None, movie=None, speakers='keep'):
     # The encoder's own list of speaker layouts: ffmpeg's ac3 and eac3 fold 7.1 down to 5.1 without saying so.
     if not layout or layout not in encoder_layouts(codec):
         # Refuse before anything is encoded.
@@ -28544,13 +28649,13 @@ def join_dolby_plan(reference_path, reference, track, codec, layout, sample_rate
     # that would be lost refuses the conversion (D-486); the Dolby Surround mark and night-mode values are losses to agree to.
     if source is not None:
         # The gate's answer for this clip, track and matched track.
-        answer = join_gate(source, track, reference, reference_path, reference, movie)
+        answer = join_gate(source, track, reference, reference_path, reference, movie, speakers)
         # Refuse with the reasons, naming nothing the caller does not already name.
         if not answer['allowed']:
             # A plain refusal.
             raise ValueError(' '.join(answer['reasons']))
         # Add the phrases for the mark and the night-mode values.
-        phrases += join_label_phrases(source, track, reference, clip, reference_path, reference, movie)
+        phrases += join_label_phrases(source, track, reference, clip, reference_path, reference, movie, speakers)
     # Return what to pass, and what to agree to.
     return {name: value for name, value in wanted.items() if name not in refused}, phrases
 
@@ -28634,18 +28739,18 @@ def convert_join_audio(source, movie, conversions, reference_path, folder, speak
         # Labels a PCM or FLAC target cannot hold are a loss the person must have agreed to (D-489).
         if is_lossless_target(target['codec_name']):
             # Stop unless each one was agreed to; the unchanged original is never touched.
-            agree_to_losses(join_label_phrases(source, track, target, clip, movie=movie), progress, JOIN_SOUND_ADVICE)
+            agree_to_losses(join_label_phrases(source, track, target, clip, movie=movie, speakers=speakers), progress, JOIN_SOUND_ADVICE)
         # DTS: the gate refuses a label it cannot write (the ordinary dialogue level is the only one), and the night-mode values
         # it never writes are a loss the person must have agreed to (D-485, D-486).
         elif target['codec_name'] in ('dts', 'aac'):
             # The gate's answer for this track and the DTS or AAC target.
-            answer = join_gate(source, track, target, movie=movie)
+            answer = join_gate(source, track, target, movie=movie, speakers=speakers)
             # Refuse with its plain reasons; nothing is written.
             if not answer['allowed']:
                 # Name the clip.
                 raise ValueError(f'{source.name}: ' + ' '.join(answer['reasons']))
             # Stop unless each loss was agreed to.
-            agree_to_losses(join_label_phrases(source, track, target, clip, movie=movie), progress, JOIN_SOUND_ADVICE)
+            agree_to_losses(join_label_phrases(source, track, target, clip, movie=movie, speakers=speakers), progress, JOIN_SOUND_ADVICE)
         # Only PCM and FLAC targets need the checks below.
         if not is_lossless_target(target['codec_name']):
             # Next conversion.
@@ -28733,7 +28838,7 @@ def convert_join_audio(source, movie, conversions, reference_path, folder, speak
             # ...work out the settings from the matched file with the full reader, refusing speakers the encoder cannot
             # hold (#515, #516)...
             settings, lost = join_dolby_plan(reference_path, target, track, codec, layout, target['sample_rate'],
-                                             source, clip, movie)
+                                             source, clip, movie, speakers)
             # ...and stop unless the person agreed to each setting the encoder cannot carry (D-044, D-113).
             agree_to_losses(lost, progress, JOIN_SOUND_ADVICE)
             # ...remember them for the final check...
@@ -28748,6 +28853,12 @@ def convert_join_audio(source, movie, conversions, reference_path, folder, speak
                 note = ', copying ' + ', '.join(f'{name.replace("_", " ")} {value}' for name, value in settings.items())
         # The produced format, with bit rate for Dolby.
         produced = dict(target, bit_rate=rate) if rate else target
+        # A matrix-encoded stereo track given more speakers: the Run Log says what was and was not done (D-488).
+        if join_widened_matrix(movie, track, target):
+            # Mixing: the filter only estimates the other channels. Not mixing: the stereo is only placed.
+            note += (f', {reencode.MATRIX_UPMIX_LABEL[0].lower()}{reencode.MATRIX_UPMIX_LABEL[1:]}. FFmpeg\'s surround filter '
+                     'estimates the centre, surround and bass channels; it is not a Dolby Pro Logic decoder' if speakers == 'mix'
+                     else ', placed in the front left and right speakers; the folded-in surround is not unfolded')
         # Tell the person which track is converted from what to what.
         progress(f'{source.name}: converting track {track["index"] + 1} from {join_audio_label(track)} '
                  f'to {join_audio_label(produced)}{note}.'
@@ -28789,13 +28900,36 @@ def convert_join_audio(source, movie, conversions, reference_path, folder, speak
         # Filled PCM is checked sample by sample below, and for an unbroken timeline.
         # Unfilled tracks compare start and end times; filled ones are checked below instead.
         edges = () if index in fills else (lambda p: p[0]['pts'], lambda p: p[-1]['pts'] + p[-1]['duration'])
-        # What the ends may differ by: 50 ms, or for AAC three frames of 1024 samples (one frame, the start-up and a rounding frame),
-        # which is longer than 50 ms at 16 kHz and below. The sound itself is lined up to 2 ms below, so the wider margin loosens nothing.
-        margin = max(Fraction(50, 1000), Fraction(3072, int(target['sample_rate']))) if target['codec_name'] == 'aac' else Fraction(50, 1000)
-        # Compare each edge.
-        for edge in edges:
+        # How far each edge may sit from the source's: 50 ms for encoder lead-in and padding. At the END only, a sample rate whose
+        # one AAC frame (1024 samples) is longer than 50 ms (16 kHz and below) is given three frames (one frame, the start-up and a
+        # rounding frame). The START never gets more: it is checked against its expected place below.
+        end_margin = (max(Fraction(50, 1000), Fraction(3072, int(target['sample_rate'])))
+                      if target['codec_name'] == 'aac' and Fraction(1024, int(target['sample_rate'])) > Fraction(50, 1000)
+                      else Fraction(50, 1000))
+        # Compare each edge (start, then end). AAC's start is not compared here (its first packet legitimately sits a whole start-up
+        # length early, more than 50 ms at 16 kHz and below); the exact check below judges it.
+        for number, edge in enumerate(edges):
+            # AAC: only the end is compared here.
+            if target['codec_name'] == 'aac' and not number:
+                # Judged exactly below.
+                continue
             # Allow the margin for encoder lead-in and padding.
-            if abs(edge(new) - edge(old)) > margin:
+            if abs(edge(new) - edge(old)) > (Fraction(50, 1000) if not number else end_margin):
+                # Refuse.
+                raise ValueError(f'{source.name}: the converted audio changed length or sync.')
+        # AAC's encoder records its start-up length by moving the first packet that many samples early. What it is given starts
+        # where the source's SOUND starts (the source's own recorded start-up, such as Dolby's 256 samples, is skipped when decoding), so
+        # the converted first packet sits at: the source's first time + its own start-up - 1024 samples (measured, 21 December 2026:
+        # -21 ms at 48 kHz, -128 ms at 8 kHz, every container and source). The start must be there to 2 ms, not merely within 50 ms:
+        # a conversion shifted by 30, 58 or 63 ms is refused at any rate.
+        if edges and target['codec_name'] == 'aac':
+            # The track as the join planned it, and the samples its own start-up takes at its rate.
+            planned = next(track for track in tracks if track['index'] == index)
+            # Where the first packet must be.
+            expected_start = (old[0]['pts'] + Fraction(declared_skip(planned, old), int(planned.get('sample_rate') or target['sample_rate']))
+                              - Fraction(JOIN_RECORDED_DELAY['aac'], int(target['sample_rate'])))
+            # 2 ms is the sync tolerance used for the sound itself.
+            if abs(new[0]['pts'] - expected_start) > JOIN_SYNC_TOLERANCE:
                 # Refuse.
                 raise ValueError(f'{source.name}: the converted audio changed length or sync.')
         # Decode the whole converted track to nowhere to make sure it is readable (-xerror stops on any error).

@@ -633,9 +633,9 @@ class MatchingTests(unittest.TestCase):
         self.assertEqual(result['options'][0]['reference'], 1)
         # And it is the recommended one.
         self.assertTrue(result['options'][0]['recommended'])
-        # PCM and FLAC are offered and not recommended.
+        # FLAC and PCM are offered, in that order (D-494), and not recommended.
         self.assertEqual([(option['reference'], option['recommended']) for option in result['options'][1:]],
-                         [(worker.LOSSLESS_AUDIO, False), (worker.LOSSLESS_FLAC, False)])
+                         [(worker.LOSSLESS_FLAC, False), (worker.LOSSLESS_AUDIO, False)])
         # The lossy option carries the warning label.
         self.assertIn('Convert anyway: match b.mkv', [option['label'] for option in result['options']])
 
