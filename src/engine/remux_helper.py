@@ -26419,6 +26419,23 @@ def join_dts_reason(track, container='.mkv'):
     return None
 
 
+# join_dts_mp4_reason: why DTS cannot be made for a clip in an MP4, M4V or MOV join, or None. When the clip has more than one sound
+# track, the lining-up step at the end of the join always refuses the converted DTS sound (it runs past the pictures), after the whole
+# conversion has run, so it is not offered. MKV and a clip with a single sound track are unaffected. Inputs: the clip's tracks (probe
+# dicts) and the output extension. Output: one plain sentence, or None.
+def join_dts_mp4_reason(tracks, container='.mkv'):
+    # Only the MP4 family is affected.
+    if container not in ('.mp4', '.m4v', '.mov'):
+        # Nothing to say.
+        return None
+    # Count the clip's sound tracks.
+    if sum(1 for track in tracks if track.get('codec_type') == 'audio') > 1:
+        # Plain wording that names where and why.
+        return "DTS cannot be lined up with the clip's other sound tracks in an MP4 or MOV join."
+    # One sound track: it can be made.
+    return None
+
+
 # The speaker names that mean the same speakers, written by side or by back (a Dolby 5.1 is called 5.1(side), an AAC one 5.1).
 # Moving a track between two of these names only relabels it; no sound moves.
 JOIN_SAME_SPEAKER_NAMES = (frozenset(('5.1', '5.1(side)')), frozenset(('5.0', '5.0(side)')),
@@ -27962,6 +27979,11 @@ def compare_join_clip(source, movie, reference, speakers='keep', reference_sourc
         # Only plain DTS can be made, never DTS-HD, DTS-ES or DTS:X (#661).
         elif expected.get('codec_name') == 'dts' and (reason := join_dts_reason(expected, container)):
             # Block: the wanted format cannot be produced.
+            blocking.append(f'{source.name} audio differs, and {reason}')
+        # DTS beside other sound tracks in an MP4 or MOV cannot be lined up with them at the end of the join (measured), so it is
+        # not offered and nothing is converted for nothing.
+        elif expected.get('codec_name') == 'dts' and (reason := join_dts_mp4_reason(tracks, container)):
+            # Block: the wanted format cannot be produced here.
             blocking.append(f'{source.name} audio differs, and {reason}')
         # Only plain AAC-LC, in a container that holds it, with setup data a join can continue (#661).
         elif expected.get('codec_name') == 'aac' and (reason := join_aac_reason(expected, container)):
