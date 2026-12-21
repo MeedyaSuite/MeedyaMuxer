@@ -631,6 +631,8 @@ private struct JoiningSettings: View {
     @AppStorage(JoinQuickCheck.key) private var quickCheck = false
     // Which answer is selected first when the audio must be converted to join (D-487); "majority" by default.
     @AppStorage(JoinAudioChoice.key) private var audioPreselect = "majority"
+    // The most the sound of an MP4 or MOV join may drift from its pictures, in milliseconds (D-496); 20 by default, 0 = off.
+    @AppStorage(JoinSoundDrift.key) private var soundDriftLimit = JoinSoundDrift.defaultLimit
 
     var body: some View {
         // Shared settings-page wrapper with the Joining title.
@@ -662,6 +664,22 @@ private struct JoiningSettings: View {
             .help("Chooses which answer is already selected in the \"Choose how to join the audio\" box. The box is always shown.")
             // Plain caption with every term defined.
             SettingNote(summary: JoinAudioChoice.note, detail: JoinAudioChoice.noteDetail)
+            // How far the sound of an MP4 or MOV join may drift from its pictures (D-496): a whole number the person types, 0 to 100.
+            HStack {
+                // The number field: what is typed is made usable on every change (empty or non-numeric reads as 20, above 100 as 100).
+                TextField("Largest sound drift allowed in an MP4 or MOV join (ms)", text: Binding(
+                    get: { String(JoinSoundDrift.limit(stored: soundDriftLimit)) },
+                    set: { soundDriftLimit = JoinSoundDrift.parse($0) }))
+                    .frame(maxWidth: 380)
+                // Up and down by one millisecond within the allowed range.
+                Stepper("", value: Binding(get: { JoinSoundDrift.limit(stored: soundDriftLimit) }, set: { soundDriftLimit = $0 }),
+                        in: 0...JoinSoundDrift.hardCap).labelsHidden()
+            }
+            // Says what it does.
+            .help("A join whose sound would drift further than this from its pictures is refused. 0 keeps the earlier rule. Highest allowed: 100 ms.")
+            // The value in force, with a warning above 45 ms and the highest allowed value.
+            Text(JoinSoundDrift.status(JoinSoundDrift.limit(stored: soundDriftLimit))).font(.caption).foregroundStyle(.secondary)
+            SettingNote(summary: JoinSoundDrift.note, detail: JoinSoundDrift.noteDetail)
             // Start method for MP4/MOV; each tag is the string the worker expects.
             Picker("Exact starts in MP4 and MOV", selection: $mp4) {
                 // Automatic: re-compress the few frames in between where lossless, otherwise hide a lead-in.
@@ -8280,7 +8298,9 @@ final class Workflow: ObservableObject {
                                       // Whether to look up catalogue details for the joined file; the saved Join setting.
                                       "lookup": JoinLookup.isOn(in: UserDefaults.standard),
                                       // Whether the joined file is only partly checked (D-330); off unless turned on.
-                                      "quickCheck": UserDefaults.standard.bool(forKey: JoinQuickCheck.key)]
+                                      "quickCheck": UserDefaults.standard.bool(forKey: JoinQuickCheck.key),
+                                      // How far the sound of an MP4 or MOV join may drift from its pictures, in ms (D-496); older saved jobs lack it and read as 0.
+                                      "mp4SoundDriftLimitMs": JoinSoundDrift.limit]
         joinCheckLines = []
         if beside {
             // Only the Joining tab is locked, until the check ends. The running job's flags, Stop request, progress, status
