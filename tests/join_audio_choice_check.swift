@@ -99,6 +99,19 @@ struct JoinAudioChoiceCheck {
         check(JoinAudioChoice.lossesToAgree(all: every, answers: flat, chosen: [9]).map(\.itemID) == [own.itemID], "an unknown position adds none")
         check(JoinAudioChoice.lossesToAgree(all: every, answers: flat, chosen: [0]).map(\.itemID) == JoinAudioChoice.lossesToAgree(all: every, answers: flat, chosen: 0).map(\.itemID),
               "one chosen position gives what the one-answer form gives")
+        // A detail listed by several answers is shown once, as the chosen answer lists it (its own heading), however many copies there are.
+        var viaDTS = item("audio track 2: night-mode values (dynamic range) in clip 1", "a.mkv"); viaDTS.trackLabel = "DTS 5.1(side)"
+        var viaAAC = viaDTS; viaAAC.trackLabel = "AAC 5.1"
+        var viaAC3 = viaDTS; viaAC3.trackLabel = "AC3 5.1(side)"
+        let copies = [own, viaDTS, viaAAC, viaAC3]
+        let listed = JoinAudioChoice.lossesToAgree(all: copies, answers: [[viaDTS], [viaAAC], [viaAC3]], chosen: [1])
+        check(listed.map(\.itemID) == [own.itemID, viaAAC.itemID], "repeated copies are listed once")
+        check(listed.last?.trackLabel == "AAC 5.1", "the copy from the chosen answer's own list is shown")
+        check(JoinAudioChoice.lossesToAgree(all: copies, answers: [[viaDTS], [viaAAC], [viaAC3]], chosen: [0, 1, 2]).count == 2,
+              "three chosen answers sharing one detail list it once")
+        check(JoinAudioChoice.lossesToAgree(all: copies, answers: [[viaDTS], [viaAAC], [viaAC3]], chosen: [2]).last?.trackLabel == "AC3 5.1(side)",
+              "the heading names the answer chosen")
+        check(JoinAudioChoice.lossesToAgree(all: [own, own], answers: [], chosen: 0).count == 1, "the join's own repeats are listed once")
         // The job field.
         check(JoinAudioChoice.jobAnswer(tracks: [(2, 2), (4, 2)], wholeReferences: [2, -1]) == .whole(2), "same offered answer: whole-join field")
         check(JoinAudioChoice.jobAnswer(tracks: [(2, -2), (4, -2)], wholeReferences: [2, -1]) == .perTrack(["2": -2, "4": -2]),

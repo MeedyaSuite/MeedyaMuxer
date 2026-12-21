@@ -91,12 +91,8 @@ enum JoinAudioChoice {
     /// in the worker's order. A loss that belongs to the join itself and also to another answer would be left out, and the worker
     /// then says plainly that it was not agreed; nothing is lost silently.
     static func lossesToAgree(all: [LossItem], answers: [[LossItem]], chosen: Int?) -> [LossItem] {
-        // What each answer would add, as keys that tell clips apart (file and id).
-        let belongingToAnAnswer = Set(answers.flatMap { $0.map(\.id) })
-        // What the chosen answer adds.
-        let chosenKeys = Set(chosen.flatMap { answers.indices.contains($0) ? answers[$0] : nil }?.map(\.id) ?? [])
-        // The join's own losses, and the chosen answer's.
-        return all.filter { !belongingToAnAnswer.contains($0.id) || chosenKeys.contains($0.id) }
+        // The chosen answer's position as a set (none when no conversion was asked).
+        return lossesToAgree(all: all, answers: answers, chosen: chosen.map { Set([$0]) } ?? [])
     }
 
     /// The losses to show and agree to when SEVERAL answers were chosen (one for each track, D-487 and D-494).
@@ -104,16 +100,36 @@ enum JoinAudioChoice {
     /// The same rule as the one-answer form: the join's own losses plus only the losses of the answers that were chosen. Input: the worker's
     /// whole list, the loss list of every offered answer (the whole-join answers and every track's answers, flattened into one list in any
     /// fixed order) and the positions of the chosen answers in that list. Output: the join's own losses plus the chosen answers' losses,
-    /// in the worker's order. A position that is not in the list adds nothing. Because each loss carries its clip and track in its id, one
-    /// track's unchosen answer never adds a loss to another track.
+    /// in the worker's order, each detail ONCE (a detail is told apart by its clip file and id), and a chosen answer's detail is the copy
+    /// from that answer's own list, so the heading names the format the person chose. A position that is not in the list adds nothing.
     static func lossesToAgree(all: [LossItem], answers: [[LossItem]], chosen: Set<Int>) -> [LossItem] {
         // Every loss that belongs to some offered answer.
-        let belongingToAnAnswer = Set(answers.flatMap { $0.map(\.id) })
-        // The losses of the chosen answers only.
-        let chosenKeys = Set(chosen.filter { answers.indices.contains($0) }.flatMap { answers[$0].map(\.id) })
-        // The join's own losses, and the chosen answers'.
-        return all.filter { !belongingToAnAnswer.contains($0.id) || chosenKeys.contains($0.id) }
+        let belongingToAnAnswer = Set(answers.flatMap { $0.map(key) })
+        // The losses of the chosen answers only, by key; the first copy from a chosen answer's own list is the one shown.
+        var chosenCopies: [String: LossItem] = [:]
+        for position in chosen.sorted() where answers.indices.contains(position) {
+            for item in answers[position] where chosenCopies[key(item)] == nil { chosenCopies[key(item)] = item }
+        }
+        // Keys already listed, so each detail appears once.
+        var listed = Set<String>()
+        var result: [LossItem] = []
+        for item in all {
+            let name = key(item)
+            // Already listed: skip the repeat.
+            guard listed.insert(name).inserted else { continue }
+            if !belongingToAnAnswer.contains(name) {
+                // The join's own detail.
+                result.append(item)
+            } else if let copy = chosenCopies[name] {
+                // A chosen answer's detail, as that answer lists it.
+                result.append(copy)
+            }
+        }
+        return result
     }
+
+    /// What tells one lost detail from another: the clip's file and the detail's id (ids repeat from clip to clip). Input: a loss. Output: text.
+    private static func key(_ item: LossItem) -> String { item.file + "\u{1F}" + item.itemID }
 
     /// Whether the box asks one question for each differing sound track. Input: how many differing tracks the worker listed. Output: true
     /// for two or more; a single differing track keeps the whole-join box, and an older worker (nothing listed) always does.

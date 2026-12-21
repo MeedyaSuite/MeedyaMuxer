@@ -34626,11 +34626,16 @@ def run_join_check(job):
         # The same details as items for the app to approve.
         result['losses'] = join_loss_items(job, sources, movies, trees)
         # Add what each offered sound conversion cannot carry, so it is listed and agreed to, never dropped (#515).
-        result['losses'] = loss_items.sort_items(
-            [*result['losses'], *(item for option in [*result.get('options', []), *(o for menu in result.get('tracks', []) for o in menu['options'])]
-                                  for item in option.get('losses', [])
-                                  if (item['id'], item['file']) not in {(have['id'], have['file'])
-                                                                        for have in result['losses']})])
+        # Each detail once (by file and id), also among the items just added: every answer lists its own copy of a shared detail.
+        merged = {(have['id'], have['file']): have for have in result['losses']}
+        # Each offered answer's details, in order; the first copy of a detail is kept.
+        for option in [*result.get('options', []), *(o for menu in result.get('tracks', []) for o in menu['options'])]:
+            # Each detail of this answer.
+            for item in option.get('losses', []):
+                # Add it unless it is already there.
+                merged.setdefault((item['id'], item['file']), item)
+        # In the worker's order.
+        result['losses'] = loss_items.sort_items(list(merged.values()))
         # Which other formats would keep every detail.
         result['keepsAll'] = join_formats_keeping_all(job, sources, movies, trees)
         # A join across shapes tells the user so when it would otherwise be ready.
