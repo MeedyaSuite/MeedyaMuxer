@@ -1,7 +1,7 @@
-// The Setting for how far the sound of an MP4 or MOV join may be from its pictures (D-496).
+// The Settings for how far the sound of an MP4 or MOV join may be from its pictures (D-496), and what to do when it would be further (D-497).
 // Copyright © 2026 MWBM Partners. All rights reserved.
 
-// Decision D-496. Plan: docs/plans/join-audio-match.md, section 20. The worker does the work: it forecasts the drift, leaves whole
+// Decisions D-496 and D-497. Plan: docs/plans/join-audio-match.md, section 20. The worker does the work: it forecasts the drift, leaves whole
 // sound packets out at the end of a clip so each sound track stays one unbroken run, and refuses a join whose forecast or finished
 // file is further out than this limit. This file only holds the Setting's key, its limits, its words and the reading of what was typed or stored.
 import Foundation // String, UserDefaults
@@ -71,4 +71,82 @@ enum JoinSoundDrift {
         + "packets at the end of a clip (never writing gaps) so the error never adds up, and measures the finished file. "
         + "A join that would drift further than this limit is refused and nothing is saved. Type 0 to keep the earlier rule: a join whose sound cannot "
         + "line up exactly is refused. The highest limit is 100 ms; a join that would drift more than that is always refused. Joining to MKV is not affected."
+
+    // MARK: What to do above the limit (D-497)
+
+    /// The settings key holding the choice for a join that would drift more than the limit.
+    static let overKey = "join.mp4OverLimit"
+    /// The choices, in the order the Picker shows them; these are the words the worker reads (`mp4OverLimit`).
+    static let overChoices = ["refuse", "ask", "keep"]
+    /// The choice used when nothing usable is stored: ask each time.
+    static let defaultOverLimit = "ask"
+
+    /// A stored choice made usable. Input: what was stored (nil when nothing). Output: one of `overChoices`; the default for anything else.
+    static func overLimit(stored: String?) -> String {
+        // Only the three known words are kept.
+        guard let stored, overChoices.contains(stored) else { return defaultOverLimit }
+        // A known word.
+        return stored
+    }
+
+    /// The choice now in force, read from the saved settings. It goes into every join job as `mp4OverLimit`.
+    static var overLimit: String { overLimit(stored: UserDefaults.standard.string(forKey: overKey)) }
+
+    /// The words the Picker shows for a choice. Input: a choice. Output: text.
+    static func overTitle(_ choice: String) -> String {
+        // One title for each choice.
+        switch choice {
+        case "refuse": return "Refuse"
+        case "keep": return "Keep with a warning"
+        default: return "Ask each time (Recommended)"
+        }
+    }
+
+    /// The short plain note under the choice.
+    static let overNote = "What to do when an MP4 or MOV join would put the sound further from its pictures than the limit above. Whatever you choose, a join that would drift more than 100 ms is always refused."
+    /// The longer explanation, with every term defined.
+    static let overNoteDetail = "Refuse: the join is not made and nothing is saved. Ask each time: before anything is made, the app shows how far each sound "
+        + "track may be early or late, and the join goes ahead only if you choose Join anyway (pressing Return does not choose it). Keep with a warning: "
+        + "the join is made without asking, and the Run Log and the join box say how far the sound may be off. With Ask each time or Keep with a warning the "
+        + "finished file is still measured: it is refused if the sound is further out than forecast. With the limit set to 0, any drift at all counts as "
+        + "above the limit, so Ask each time asks about every drift. A join that would drift more than 100 ms is always refused, whatever you choose."
+
+    /// One drift above the limit, as the worker offers it (D-497). `id` is what is sent back as agreed.
+    struct Item: Decodable, Equatable {
+        // The id the worker recognises, for example "sound drift: track 3 (German, Dolby Digital): 11 ms in clip 2".
+        let id: String
+        // The sentence shown, for example "The German, Dolby Digital sound of clip 2 may be up to 11 ms early after the join (your limit is 5 ms)".
+        let text: String
+        // The figure in whole milliseconds, rounded up.
+        let ms: Int
+    }
+
+    /// The drifts above the limit of a ready join, with the choice and limit the worker used. Absent unless there are some.
+    struct Offer: Decodable {
+        // "ask" or "keep".
+        let mode: String
+        // The limit the person set, in milliseconds.
+        let limit: Int
+        // The drifts.
+        let items: [Item]
+    }
+
+    /// The drifts the person must agree to before the join is made. Input: the choice and the drifts offered. Output: all of them for "ask", none otherwise.
+    static func itemsToAgree(mode: String, offered: [Item]) -> [Item] { mode == "ask" ? offered : [] }
+
+    /// The warning lines for the join box and the Run Log. Input: the choice and the drifts offered. Output: one line each for "keep", none otherwise.
+    static func warningLines(mode: String, offered: [Item]) -> [String] {
+        // Only "keep" warns instead of asking.
+        mode == "keep" ? offered.map { "Warning: \($0.text). The join will be kept." } : []
+    }
+
+    /// The text of the agreement box. Input: the drifts to agree to. Output: text.
+    static func agreementText(_ items: [Item]) -> String {
+        // The figures, one per line, then what each button does.
+        items.map { "• \($0.text)" }.joined(separator: "\n")
+            + "\n\nJoin anyway makes the file and agrees to exactly these figures. Choose MKV keeps the sound exact; nothing is saved here."
+    }
+
+    /// The ids sent back to the worker as agreed. Input: the drifts agreed to. Output: their ids.
+    static func agreedIds(_ items: [Item]) -> [String] { items.map(\.id) }
 }

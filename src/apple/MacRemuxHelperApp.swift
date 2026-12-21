@@ -633,6 +633,8 @@ private struct JoiningSettings: View {
     @AppStorage(JoinAudioChoice.key) private var audioPreselect = "majority"
     // The most the sound of an MP4 or MOV join may drift from its pictures, in milliseconds (D-496); 20 by default, 0 = off.
     @AppStorage(JoinSoundDrift.key) private var soundDriftLimit = JoinSoundDrift.defaultLimit
+    // What to do when a join would drift more than that (D-497): "refuse", "ask" (default) or "keep".
+    @AppStorage(JoinSoundDrift.overKey) private var overLimit = JoinSoundDrift.defaultOverLimit
 
     var body: some View {
         // Shared settings-page wrapper with the Joining title.
@@ -680,6 +682,16 @@ private struct JoiningSettings: View {
             // The value in force, with a warning above 45 ms and the highest allowed value.
             Text(JoinSoundDrift.status(JoinSoundDrift.limit(stored: soundDriftLimit))).font(.caption).foregroundStyle(.secondary)
             SettingNote(summary: JoinSoundDrift.note, detail: JoinSoundDrift.noteDetail)
+            // What to do when a join would drift more than that limit (D-497).
+            Picker("When a join would drift more than the limit", selection: Binding(
+                get: { JoinSoundDrift.overLimit(stored: overLimit) },
+                set: { overLimit = $0 })) {
+                // One entry per choice, titled by JoinSoundDrift.overTitle.
+                ForEach(JoinSoundDrift.overChoices, id: \.self) { Text(JoinSoundDrift.overTitle($0)).tag($0) }
+            }
+            // Says what each does and that the hard cap always applies.
+            .help("Refuse stops the join. Ask each time shows the figure and needs Join anyway. Keep with a warning makes the join and says so. A join over 100 ms is always refused.")
+            SettingNote(summary: JoinSoundDrift.overNote, detail: JoinSoundDrift.overNoteDetail)
             // Start method for MP4/MOV; each tag is the string the worker expects.
             Picker("Exact starts in MP4 and MOV", selection: $mp4) {
                 // Automatic: re-compress the few frames in between where lossless, otherwise hide a lead-in.
@@ -1758,6 +1770,8 @@ private struct JoinCheck: Decodable {
         /// The details this choice cannot keep, which the person agrees to (or not) before it is used (D-113, D-486). Absent from an
         /// older worker, which put them all in the join's own list.
         let losses: Lenient<[LossItem]>?
+        /// The drifts above the person's limit this answer would leave, each with its figure (D-497). Absent from an older worker, and when none.
+        let drift: Lenient<[JoinSoundDrift.Item]>?
     }
 
     /// One differing output track and the answers offered for it (D-487, D-494). Absent from an older worker.
@@ -1837,6 +1851,8 @@ private struct JoinCheck: Decodable {
     /// Every detail the joined file would not keep, as items (D-113). Absent from an older worker, which sends only
     /// `notices`.
     let losses: Lenient<[LossItem]>?
+    /// Drifts above the person's limit of a join that needs no conversion, with the choice and limit used (D-497). Absent unless there are some.
+    let drift: Lenient<JoinSoundDrift.Offer>?
     /// The other join formats that keep every detail of these clips. Absent from an older worker: nothing is said.
     let keepsAll: [String]?
     // Extra information lines.
@@ -8300,7 +8316,9 @@ final class Workflow: ObservableObject {
                                       // Whether the joined file is only partly checked (D-330); off unless turned on.
                                       "quickCheck": UserDefaults.standard.bool(forKey: JoinQuickCheck.key),
                                       // How far the sound of an MP4 or MOV join may drift from its pictures, in ms (D-496); older saved jobs lack it and read as 0.
-                                      "mp4SoundDriftLimitMs": JoinSoundDrift.limit]
+                                      "mp4SoundDriftLimitMs": JoinSoundDrift.limit,
+                                      // What to do when the sound would drift more than that (D-497); older saved jobs lack it and read as "refuse".
+                                      "mp4OverLimit": JoinSoundDrift.overLimit]
         joinCheckLines = []
         if beside {
             // Only the Joining tab is locked, until the check ends. The running job's flags, Stop request, progress, status
@@ -8476,6 +8494,42 @@ final class Workflow: ObservableObject {
                 // Same two flags the newer path sets, because the older worker uses them.
                 options["allowPlainChapters"] = true
                 options["acceptDetailLoss"] = true
+            }
+            // Drift above the person's limit (D-497): from the join as it stands when nothing is converted, else from the answers chosen.
+            let driftOffered: [JoinSoundDrift.Item] = {
+                // The answers offered for the whole join, then those of every track: the same flat order as the details above.
+                let offeredDrift = check.options.map { $0.drift?.value ?? [] } + menus.flatMap { $0.options.map { $0.drift?.value ?? [] } }
+                // Nothing converted: the join as it stands.
+                if check.ready { return check.drift?.value?.items ?? [] }
+                // The whole-join answer, or each track's answer.
+                let chosen = menus.isEmpty ? (chosenAnswer.map { [$0] } ?? []) : Array(chosenAnswers).sorted()
+                // Each chosen answer's drifts once (an id that two answers share is listed once).
+                var seen = Set<String>()
+                return chosen.flatMap { offeredDrift.indices.contains($0) ? offeredDrift[$0] : [] }.filter { seen.insert($0.id).inserted }
+            }()
+            if !driftOffered.isEmpty {
+                // The choice in force when the check was made.
+                let overMode = options["mp4OverLimit"] as? String ?? "refuse"
+                // Keep with a warning: said plainly in the join box and the Run Log, no question.
+                for line in JoinSoundDrift.warningLines(mode: overMode, offered: driftOffered) {
+                    // A check made beside a queue could not use the Run Log, so it is said again when the join runs.
+                    if beside { joinCheckLines.append(line) } else { joinInformation.append(line); joinLog(line) }
+                }
+                // Ask each time: the figures are shown and the join goes ahead only on a deliberate click.
+                let toAgree = JoinSoundDrift.itemsToAgree(mode: overMode, offered: driftOffered)
+                if !toAgree.isEmpty {
+                    switch approveSoundDrift(toAgree) {
+                    case .joinAnyway:
+                        // Exactly these figures are agreed; the worker refuses a drift above them.
+                        options["agreedDrift"] = JoinSoundDrift.agreedIds(toAgree)
+                    case .chooseMKV:
+                        // Nothing is made; MKV keeps the sound exact.
+                        return stopJoin("Nothing was saved. Choose MKV as the format to keep the sound exact.")
+                    case .cancel:
+                        // The user declined.
+                        return stopJoin(cancelled)
+                    }
+                }
             }
             // Starts that were moved to a keyframe and that need the user's approval (ask == true), with an index check.
             let moved = (check.starts ?? []).filter { $0.ask == true && clips.indices.contains($0.clip) }
@@ -8836,6 +8890,32 @@ final class Workflow: ObservableObject {
     /// Asks before a long join when some starts will be placed on the nearest keyframe instead of exactly.
     /// Input: one message per clip. Returns true to continue.
     /// A start the person expected to be exact cannot be: ask before a long join, not after it.
+    /// The three ways out of the sound drift box (D-497).
+    private enum DriftAnswer { case joinAnyway, chooseMKV, cancel }
+
+    /// Shows how far the sound may be from its pictures and asks whether to join anyway. Input: the drifts to agree to. Output: the answer.
+    /// Return does not choose "Join anyway"; it needs a deliberate click.
+    private func approveSoundDrift(_ items: [JoinSoundDrift.Item]) -> DriftAnswer {
+        // Standard alert.
+        let alert = NSAlert()
+        // Plain title.
+        alert.messageText = items.count == 1 ? "The sound would be off by more than your limit" : "Some sound would be off by more than your limit"
+        // The figures and what each button does.
+        alert.informativeText = JoinSoundDrift.agreementText(items)
+        // Not the default button on purpose: an empty key equivalent.
+        alert.addButton(withTitle: "Join anyway").keyEquivalent = ""
+        // The safe answer is the one Return gives.
+        alert.addButton(withTitle: "Choose MKV").keyEquivalent = "\r"
+        // Cancel with Escape.
+        alert.addButton(withTitle: "Cancel").keyEquivalent = "\u{1b}"
+        // Which button was pressed.
+        switch alert.runModal() {
+        case .alertFirstButtonReturn: return .joinAnyway
+        case .alertSecondButtonReturn: return .chooseMKV
+        default: return .cancel
+        }
+    }
+
     private func approveKeyframeStarts(_ lines: [String]) -> Bool {
         // Standard alert.
         let alert = NSAlert()
