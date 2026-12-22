@@ -172,8 +172,14 @@ class OfferedTests(unittest.TestCase):
             self.assertNotIn(0, references(result), profile)
             self.assertIn('only AAC-LC', ' '.join(result['differences']))
 
-    def test_a_dialogue_level_blocks_aac_with_a_plain_reason_but_not_the_lossless_choices(self):
+    def test_a_dialogue_level_on_a_shorter_clip_is_a_listed_loss_for_aac_but_blocks_when_not_shorter(self):
+        # D-515: the Dolby clip (35 s) is shorter than the AAC clip being matched (5000 s).
         result = check(AAC_5_1, AC3_5_1, settings=dict(PLAIN, dialnorm=-27))
+        first = result['options'][0]
+        self.assertEqual(first['reference'], 0)
+        self.assertIn('audio track 2: dialogue level -27 dB label in clip 2', [item['id'] for item in first['losses']])
+        # Not shorter: the old refusal, and the lossless choices stay.
+        result = check(AAC_5_1, AC3_5_1, lengths=(35, 5000), settings=dict(PLAIN, dialnorm=-27))
         self.assertNotIn(0, references(result))
         self.assertIn('AAC cannot keep this track\'s dialogue level (-27 dB)', ' '.join(result['differences']))
         self.assertIn(worker.LOSSLESS_FLAC, references(result))
