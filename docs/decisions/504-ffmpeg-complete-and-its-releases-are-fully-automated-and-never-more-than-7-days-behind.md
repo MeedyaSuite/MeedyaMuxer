@@ -9,3 +9,4 @@
 **Where:** FFmpeg-complete issue #10 (update workflow). A failed or late automatic build must raise an issue, not stay silent.
 **Refines:** [D-503](503-ffmpeg-complete-watches-for-ffmpeg-releases-and-builds-every-platform-automatically-and-apps-fetch-from-it.md)
 **Supersedes:** none.
+**Superseded in part by:** [D-505](505-ffmpeg-complete-builds-wait-at-least-7-days-after-a-release-and-are-made-within-30-days.md) (the timing: 7 to 30 days after a release, not "within 7").
