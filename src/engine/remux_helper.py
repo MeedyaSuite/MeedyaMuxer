@@ -28823,7 +28823,7 @@ def join_refusal_words(result, container='.mkv'):
     # Menu by menu when there are two or more; else the remaining lines are one group.
     if len(menus) >= 2:
         # Each menu that has no answer, with its own reasons.
-        groups = [(menu['label'], [line.removeprefix('Not offered: ') for line in menu['notOffered']]) for menu in menus
+        groups = [(menu['label'], [line.removeprefix('Not offered: ') for line in menu.get('why', menu['notOffered'])]) for menu in menus
                   if not menu['options']]
     else:
         # The sound reasons of the whole join.
@@ -28892,11 +28892,21 @@ def join_track_menus(sources, movies, durations, speakers, container, whole, lim
             options.append(entry)
         # Why choices are not offered: with options the check already wrote them with their prefix; without any, its lines are the reasons.
         # Only the longest clip's reasons, each once, and none about the picture (D-512).
-        not_offered = [f'Not offered: {line}' for line in one['why']]
+        shown = [f'Not offered: {line}' for line in one['why']]
+        # Then why the other clips' formats are not offered, as before, each once (their lines are never the picture's).
+        not_offered = shown + [line for line in (one['differences'] if not options else
+                                                 [l for l in one['differences'] if l.startswith('Not offered:')])
+                               if line not in shown and f'Not offered: {line}' not in shown and not line.startswith('•')
+                               and (line.startswith('Not offered:') or not options)
+                               and f'Not offered: {line.removeprefix("Not offered: ")}' not in shown]
+        # Prefix the lines of a refused menu (no answers at all) the way the app lists them.
+        not_offered = [line if line.startswith('Not offered:') else f'Not offered: {line}' for line in not_offered]
         # Clip, track number and format, for the box.
         clips = [{'clip': i + 1, 'track': t['index'] + 1, 'format': join_audio_label(t)} for i, t in enumerate(slot['peers'])]
         # The menu.
-        menus.append({'output': slot['key'], 'label': slot['label'], 'clips': clips, 'options': options, 'notOffered': not_offered})
+        menus.append({'output': slot['key'], 'label': slot['label'], 'clips': clips, 'options': options, 'notOffered': not_offered,
+                      # The longest clip's own reasons only, for the short refusal text (D-512).
+                      'why': one['why']})
         # The speaker question names the matrix stereo tracks any choice would widen.
         whole['matrixStereo'].extend(line for line in one.get('matrixStereo', []) if line not in whole['matrixStereo'])
     # Each menu was judged alone, so the recommended answers together may be a combination the run refuses: that is not recommended.
