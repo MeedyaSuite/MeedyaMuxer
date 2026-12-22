@@ -98,6 +98,10 @@ from xml.etree import ElementTree
 
 # audio_export: saves the audio of a file as M4A, MP3 or OGG without re-encoding.
 import audio_export
+# input_format: tells FFmpeg that camcorder .MOD/.TOD/.EVOB files are MPEG program streams (D-510).
+import input_format
+# Wrap subprocess.Popen once, so every FFmpeg and FFprobe command of this process names the format of camcorder files.
+input_format.install()
 # auro_detect: looks for Auro-3D data hidden inside a lossless sound track.
 import auro_detect
 # caption_tracks: makes and edits standalone caption tracks.

@@ -46,6 +46,18 @@ struct JoinClip: Identifiable, Hashable {
 /// Contents/MacOS, chosen by the "FFmpeg to use" setting and the same rule (see FFmpegSide). ffmpeg and ffprobe always come
 /// from the same side, so the preview and the join use the same FFmpeg.
 enum MediaTools {
+    /// The FFmpeg input option that names the format of a camcorder file outright (D-510).
+    ///
+    /// Camcorder `.MOD`, `.TOD` and `.EVOB` files are MPEG program streams. A full FFmpeg also reads tracker music, whose
+    /// files end in `.mod`, so FFmpeg must never guess from these names. The worker does the same in src/engine/input_format.py.
+    ///
+    /// - Parameter file: the input file.
+    /// - Returns: `["-f", "mpeg"]` for those three names (any letter case), else an empty list.
+    static func inputFormat(for file: URL) -> [String] {
+        // The three names are compared in lower case.
+        ["mod", "tod", "evob"].contains(file.pathExtension.lowercased()) ? ["-f", "mpeg"] : []
+    }
+
     /// The installed program in the folders the worker searches ("full" Homebrew build first, since it has the most decoders).
     private static func installed(_ name: String) -> URL? {
         // The folders in priority order, the same list as INSTALLED_DIRECTORIES in src/engine/ffmpeg_choice.py.
@@ -1024,13 +1036,13 @@ struct ClipTimeline {
         // FFprobe lives beside FFmpeg; without it nothing can be read.
         guard let ffprobe = MediaTools.find("ffprobe") else { throw TrimError("FFmpeg is not installed. Use Set Up Tools.") }
         // Ask for only the container's start time, as a bare number (csv with no key names).
-        let start = try output(ffprobe, ["-v", "error", "-show_entries", "format=start_time", "-of", "csv=p=0", source.path],
+        let start = try output(ffprobe, ["-v", "error", "-show_entries", "format=start_time", "-of", "csv=p=0"] + MediaTools.inputFormat(for: source) + [source.path],
                                in: helpers)
         // Ask for every packet of the first non-cover video stream ("V" excludes attached pictures), as key=value text:
         // the decimal times (six places) and the whole-number times with the stream's time base, which are exact (D-235).
         let table = try output(ffprobe, ["-v", "error", "-select_streams", "V:0", "-show_entries",
                                          "packet=pts,pts_time,dts,dts_time,duration,duration_time,flags:stream=time_base",
-                                         "-of", "compact=p=0", source.path],
+                                         "-of", "compact=p=0"] + MediaTools.inputFormat(for: source) + [source.path],
                                in: helpers)
         // The packets, in stored order, with their exact times.
         let packets = parsePackets(table)
@@ -1041,7 +1053,7 @@ struct ClipTimeline {
         let streams = try output(ffprobe, ["-v", "error", "-show_entries",
                                            "stream=codec_type,codec_name,pix_fmt,field_order,has_b_frames:"
                                            + "stream_disposition=attached_pic:stream_side_data=side_data_type",
-                                           "-of", "json", source.path], in: helpers)
+                                           "-of", "json"] + MediaTools.inputFormat(for: source) + [source.path], in: helpers)
         // Some containers record no durations. The usual spacing stands in.
         // The show times, sorted, so neighbours are one picture apart.
         let times = stored.map(\.0).sorted()
@@ -1144,6 +1156,7 @@ enum PictureDecoder {
         // `-ss` before `-i` is an input seek: fast, jumps to the keyframe before the time and decodes from there.
         if !counted { arguments += ["-ss", String(format: "%.6f", seek)] }
         // Input file; `0:V:0` is the first video stream that is not a cover picture; passthrough keeps one output picture per input picture (no repeats or drops).
+        arguments += MediaTools.inputFormat(for: source)
         arguments += ["-i", source.path, "-map", "0:V:0", "-fps_mode", "passthrough"]
         // Stop after this many pictures when a count is given.
         if let count { arguments += ["-frames:v", String(count)] }
@@ -1359,7 +1372,7 @@ private final class Playback: @unchecked Sendable {
         let seek = timeline.pictures[frame].time - timeline.fileStart
         // FFmpeg arguments: seek, read the clip, first audio stream (the `?` makes it optional), no video,
         // two channels, 48 kHz, written as raw little-endian 32-bit floats to standard output.
-        let sound = ["-v", "error", "-nostdin", "-ss", String(format: "%.6f", max(seek, 0)), "-i", source.path,
+        let sound = ["-v", "error", "-nostdin", "-ss", String(format: "%.6f", max(seek, 0))] + MediaTools.inputFormat(for: source) + ["-i", source.path,
                      "-map", "0:a:0?", "-vn", "-ac", "2", "-ar", "48000", "-f", "f32le", "pipe:1"]
         // The engine starts first, so no sound is decoded when it cannot be played.
         // Continue only when not muted, the engine started, and FFmpeg for the sound could be started; else play silently.

@@ -25,6 +25,7 @@ srt|1.5.7|https://github.com/Haivision/srt/archive/refs/tags/v1.5.7.tar.gz|017cd
 lcms2|2.20|https://downloads.sourceforge.net/project/lcms/lcms/2.20/lcms2-2.20.tar.gz|18ff5504fa9cc8a2b1f3591180d90ead16c8a2ea78e530523b46eab70e1ca6b9
 opencore-amr|0.1.6|https://downloads.sourceforge.net/project/opencore-amr/opencore-amr/opencore-amr-0.1.6.tar.gz|483eb4061088e2b34b358e47540b5d495a96cd468e361050fae615b1809dc4a1
 vo-amrwbenc|0.1.3|https://downloads.sourceforge.net/project/opencore-amr/vo-amrwbenc/vo-amrwbenc-0.1.3.tar.gz|5652b391e0f0e296417b841b02987d3fd33e6c0af342c69542cbb016a71d9d4e
+libdvdcss|1.6.0|https://download.videolan.org/pub/libdvdcss/1.6.0/libdvdcss-1.6.0.tar.xz|7ea556c846b7bfc32d47b41cae56d1863a6b6d5f706bb162778d6f298490977c
 libdvdread|7.1.1|https://download.videolan.org/pub/videolan/libdvdread/7.1.1/libdvdread-7.1.1.tar.xz|a0d47876548bec806774bbf8dbf20bb19ba139464383156b32eb8e59915b90a9
 libdvdnav|7.0.0|https://download.videolan.org/pub/videolan/libdvdnav/7.0.0/libdvdnav-7.0.0.tar.xz|a2a18f5ad36d133c74bf9106b6445806fa253b09141a46392550394b647b221e
 xvidcore|1.3.7|https://downloads.xvid.com/downloads/xvidcore-1.3.7.tar.bz2|aeeaae952d4db395249839a3bd03841d6844843f5a4f84c271ff88f7aa1acff7
@@ -146,7 +147,11 @@ lib_srt() { cm srt -DENABLE_SHARED=OFF -DENABLE_STATIC=ON -DENABLE_APPS=OFF -DEN
 lib_lcms2() { ac lcms2 }
 lib_opencore-amr() { ac opencore-amr }
 lib_vo-amrwbenc() { ac vo-amrwbenc }
-lib_libdvdread() { mz libdvdread -Denable_docs=false }
+# D-508, D-509: libdvdcss (VideoLAN, GPL-2.0-or-later) is built static and libdvdread is told to LINK it (-Dlibdvdcss=enabled), so the Plus FFmpeg reads copy-protected DVDs
+# with nothing loaded at run time and nothing outside the app. Without it libdvdread would dlopen("libdvdcss.2.dylib") from the system. Pin 1.6.0: SHA-256 from
+# VideoLAN's own libdvdcss-1.6.0.tar.xz.sha256 (22 December 2026), checked, and the .asc signature verified with VideoLAN's release key before it was pinned.
+lib_libdvdcss() { mz libdvdcss -Denable_docs=false -Denable_examples=false }
+lib_libdvdread() { mz libdvdread -Denable_docs=false -Dlibdvdcss=enabled }
 lib_libdvdnav() { mz libdvdnav -Denable_docs=false }
 
 # ---- codec / format libraries ----
@@ -268,7 +273,7 @@ plus_libs=(
   "openssl:--enable-openssl" "libpng:" "brotli:" "expat:" "libxml2:--enable-libxml2" "freetype:--enable-libfreetype" "fribidi:--enable-libfribidi" "libunibreak:"
   "harfbuzz:--enable-libharfbuzz" "fontconfig:--enable-libfontconfig" "libass:--enable-libass" "libudfread:" "libbluray:--enable-libbluray" "srt:--enable-libsrt"
   "lcms2:--enable-lcms2" "opencore-amr:--enable-libopencore-amrnb --enable-libopencore-amrwb" "vo-amrwbenc:--enable-libvo-amrwbenc"
-  "libdvdread:--enable-libdvdread" "libdvdnav:--enable-libdvdnav" "xvidcore:--enable-libxvid" "openh264:--enable-libopenh264" "kvazaar:--enable-libkvazaar"
+  "libdvdcss:" "libdvdread:--enable-libdvdread" "libdvdnav:--enable-libdvdnav" "xvidcore:--enable-libxvid" "openh264:--enable-libopenh264" "kvazaar:--enable-libkvazaar"
   "twolame:--enable-libtwolame" "shine:--enable-libshine" "game-music-emu:--enable-libgme" "libopenmpt:--enable-libopenmpt" "libmodplug:--enable-libmodplug"
   "soxr:--enable-libsoxr" "rubberband:--enable-librubberband" "vidstab:--enable-libvidstab" "zvbi:--enable-libzvbi" "zeromq:--enable-libzmq" "libssh:--enable-libssh"
   "libbs2b:--enable-libbs2b" "libcdio:" "libcdio-paranoia:--enable-libcdio" "codec2:--enable-libcodec2" "gsm:--enable-libgsm" "libilbc:--enable-libilbc"
@@ -281,7 +286,6 @@ plus_libs=(
 
 # What was NOT built, and why (D-499, D-500; written into BUILDINFO.txt). One line per item: switch or library | reason. Anything the build tried and failed is listed separately, by the build itself.
 plus_not_buildable='
-libdvdcss | DVD decryption (circumvention) library: a legal question, not a licence one, for the owner to decide (D-501 candidate). libdvdread/libdvdnav ARE in and load libdvdcss at run time when one is installed
 libplacebo, libglslang, libshaderc, vulkan | need a Vulkan runtime (the loader and MoltenVK, Vulkan-on-Metal), absent on this Mac, and glslang/shaderc/SPIRV sources that are fetched by git at build time and cannot be pinned by hash; the libplacebo filter could not run here anyway
 libopencv | FFmpeg 9.1 uses the legacy OpenCV C API (core_c.h), which OpenCV 5 (the current release) no longer has
 libtensorflow, libtorch, libopenvino, libonnxruntime, libopencolorio | very large machine-learning/colour runtimes with their own dependency trees fetched at build time; not attempted
