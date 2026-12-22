@@ -510,3 +510,4 @@ machine-detectable:
 | [D-507](507-every-meedyasuite-tools-and-ffmpeg-complete-release-has-notes-listing-each-component-version-platform-and-a-link-to-its-release-notes.md) | 2026-12-22 | Every MeedyaSuite-tools and FFmpeg-complete release has notes listing each component, version, platform and a link to its release notes | in force |
 | [D-508](508-the-plus-internal-meedyamuxer-always-includes-libdvdcss.md) | 2026-12-22 | The Plus internal MeedyaMuxer always includes libdvdcss | in force |
 | [D-509](509-libdvdcss-is-built-and-packaged-with-the-full-ffmpeg-in-ffmpeg-complete.md) | 2026-12-22 | libdvdcss is built and packaged with the full FFmpeg in FFmpeg-complete | in force |
+| [D-510](510-camcorder-mod-tod-and-evob-files-are-opened-as-video-and-never-guessed-from-the-name.md) | 2026-12-22 | Camcorder .MOD, .TOD and .EVOB files are opened as video and never guessed from the file name | in force |
