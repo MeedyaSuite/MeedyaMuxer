@@ -1,4 +1,4 @@
-# Camcorder .MOD, .TOD and .EVOB files are opened as MPEG program streams, never guessed from the name (D-510).
+# Camcorder .MOD and .EVOB files are opened as MPEG program streams and .TOD as a transport stream, never guessed from the name (D-510).
 # Copyright © 2026 MWBM Partners. All rights reserved.
 # Pure tests of the argument rewriting, plus a check that the wrapper really sits on subprocess.Popen and a fake program
 # shows the arguments it was started with. No real FFmpeg is needed.
