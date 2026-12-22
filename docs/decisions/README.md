@@ -504,3 +504,4 @@ machine-detectable:
 | [D-501](501-every-internal-qa-build-of-every-meedyasuite-product-carries-every-ffmpeg-component-now-and-in-future.md) | 2026-12-22 | Every internal QA build of every MeedyaSuite product carries every FFmpeg component, now and in future | in force |
 | [D-502](502-ffmpeg-complete-is-the-private-home-of-the-full-ffmpeg-builds-for-every-platform.md) | 2026-12-22 | FFmpeg-complete is the private home of the full FFmpeg builds for every platform | in force |
 | [D-503](503-ffmpeg-complete-watches-for-ffmpeg-releases-and-builds-every-platform-automatically-and-apps-fetch-from-it.md) | 2026-12-22 | FFmpeg-complete watches for FFmpeg releases and builds every platform automatically; apps fetch from it | in force |
+| [D-504](504-ffmpeg-complete-and-its-releases-are-fully-automated-and-never-more-than-7-days-behind.md) | 2026-12-22 | FFmpeg-complete and its releases are fully automated and never more than 7 days behind | in force |
