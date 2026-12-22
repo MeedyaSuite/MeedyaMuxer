@@ -479,8 +479,8 @@ class FastStartPathTests(unittest.TestCase):
     # Scenario: the Swift helper AppleAudioCopy (copies spatial sound) is run if built. Failure means that path skips
     # the fast start step. Skipped when the helper is not built.
     def test_the_apple_copy_is_web_optimised(self):
-        # Where the build puts the Swift helper program.
-        helper = ROOT / 'build' / 'MeedyaMuxer.app' / 'Contents' / 'MacOS' / 'AppleAudioCopy'
+        # Where the Swift helper program is: MEEDYA_TEST_APPLE_HELPER (tools/run-all-tests.zsh compiles one in its scratch folder, so no app is touched), else where the build puts it.
+        helper = Path(os.environ.get('MEEDYA_TEST_APPLE_HELPER') or ROOT / 'build' / 'MeedyaMuxer.app' / 'Contents' / 'MacOS' / 'AppleAudioCopy')
         # Without the helper the test cannot run.
         if not helper.exists():
             # Skip with a reason.

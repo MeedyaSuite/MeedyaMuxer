@@ -552,6 +552,11 @@ if [[ "$release_build" == false ]]; then
         fdk_binary="$fdk_build/ffmpeg-fdk"
         # Its licences.
         fdk_licenses="$fdk_build/FDK Licenses"
+    # The full private Plus FFmpeg pair (every component, licence-restricted ones too; tools/build-plus-ffmpeg.zsh, D-499) when it has been built.
+    # Only the Plus copy and local builds reach this; the standard app never gets it (D-436, D-117).
+    elif [[ -x "$repo/build/tool-builds/plus-ffmpeg-full/bin/ffmpeg-fdk" && -x "$repo/build/tool-builds/plus-ffmpeg-full/bin/ffprobe-fdk" && -d "$repo/build/tool-builds/plus-ffmpeg-full/FDK Licenses" ]]; then
+        fdk_binary="$repo/build/tool-builds/plus-ffmpeg-full/bin/ffmpeg-fdk"
+        fdk_licenses="$repo/build/tool-builds/plus-ffmpeg-full/FDK Licenses"
     # The copy of the FDK build kept for this purpose.
     elif [[ -x "$repo/build/tool-builds/fdk/ffmpeg-fdk" ]]; then
         fdk_binary="$repo/build/tool-builds/fdk/ffmpeg-fdk"
