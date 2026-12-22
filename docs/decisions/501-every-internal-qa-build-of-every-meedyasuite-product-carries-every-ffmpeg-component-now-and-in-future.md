@@ -8,4 +8,4 @@
 **Rules out:** leaving a buildable component out because it is unused today or its licence is restrictive; publishing any internal QA build.
 **Where:** `tools/build-plus-ffmpeg.zsh` and its build record (included / not-buildable lists); a stipulation issue in each sibling repository.
 **Refines:** [D-499](499-the-plus-ffmpeg-has-every-component-including-licence-restricted-ones-and-all-tests-run-against-it.md), [D-500](500-the-plus-ffmpeg-also-includes-libass-libbluray-and-srt-and-the-same-rule-binds-meedyaconverter.md)
-**Supersedes:** none.
+**Supersedes:** none. Refined by [D-502](502-ffmpeg-complete-is-the-private-home-of-the-full-ffmpeg-builds-for-every-platform.md) (the builds live in FFmpeg-complete).
