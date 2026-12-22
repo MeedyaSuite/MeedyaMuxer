@@ -6,17 +6,14 @@
 #   MEEDYA_IAMFDEC       the built reference IAMF decoder (build/tool-builds/iamfdec-out/iamfdec, here or in the main checkout; or tools/build-iamfdec.zsh).
 #   MEEDYA_P7_SCRATCH    two small made-up Dolby Vision 7 files (p7_two_true.mkv, p7_two_tracks.mkv), made here when missing, from ffmpeg + MP4Box + mkvmerge.
 #   MEEDYA_LARGE_TESTS   set to 1 (about 5 GB of sparse files; set it to 0 beforehand to leave the big-file tests out).
-#   AppleAudioCopy       compiled into build/MeedyaMuxer.app/Contents/MacOS when missing (build/ is git-ignored; no signing, no notarising).
+#   AppleAudioCopy       compiled into this run's scratch folder (never into an app, signed or not) and named in MEEDYA_TEST_APPLE_HELPER, which the fast-start test reads; a helper already in build/MeedyaMuxer.app is used instead.
 #   MEEDYA_3D_SAMPLE     only passed through if you set it to a real two-view MP4 or MOV (with two sample descriptions); it cannot be made up.
-#   Plus FFmpeg         the private MeedyaMuxer Plus FFmpeg (FDK AAC, Opus, IAMF, zscale; D-333, D-423) is the FFmpeg for ALL tests (owner rule, 22 December 2026:
-#                        internal tests use the Plus build, which carries the licence-restricted parts). Found in $MEEDYA_PLUS_FFMPEG_DIR, build/tool-builds/plus-ffmpeg-full/bin (made by tools/build-plus-ffmpeg.zsh, the full one with x264, x265, mp3, SVT-AV1, zscale and the rest), build/release/MeedyaMuxerPlus,
-#                        build/test (here or in the main checkout); MEEDYA_PLUS_FFMPEG=0 turns it off. If it is absent, or lacks libx264/libx265 (the test files are made with them), the script says so and uses the FFmpeg on PATH.
-#   zscale FFmpeg        a second pass runs the zscale-dependent test modules against another FFmpeg with libzimg, ONLY when the main FFmpeg has no zscale (see below).
-# How this file fits: it wraps tools/test-with-ffmpeg.zsh's idea (scratch HOME and TMPDIR, D-200) for the full run. The main pass uses the
-# ordinary FFmpeg on PATH (Homebrew's, which has no zscale). The second pass uses an FFmpeg with zscale, looked for in this order:
-# $MEEDYA_ZSCALE_FFMPEG_DIR, build/tool-builds/zscale-ffmpeg/bin (here or in the main checkout), Homebrew's keg-only ffmpeg-full, then PATH.
-# To make one without touching Homebrew's links, configure FFmpeg 9.1 with --enable-gpl --enable-version3 --enable-libzimg --enable-libx264
-# --enable-libx265 --enable-libopus and a --prefix of build/tool-builds/zscale-ffmpeg, then make install.
+#   Plus FFmpeg         the private MeedyaMuxer Plus FFmpeg (every component, licence-restricted ones included: FDK AAC, x264, x265, zscale, libass, libbluray, SRT and the rest; D-333, D-423, D-499, D-500) is the FFmpeg for ALL tests
+#                        (owner rule, 22 December 2026). Found in $MEEDYA_PLUS_FFMPEG_DIR, build/tool-builds/plus-ffmpeg-full/bin (made by tools/build-plus-ffmpeg.zsh), build/release/MeedyaMuxerPlus, build/test (here or in the main checkout);
+#                        MEEDYA_PLUS_FFMPEG=0 turns it off. If it is absent, or lacks libx264/libx265 (the test files are made with them), the script says so and uses the FFmpeg on PATH.
+#   zscale FFmpeg        a second pass runs the zscale-dependent test modules against another FFmpeg with libzimg, ONLY when the FFmpeg of pass 1 has no zscale (the Plus FFmpeg has it, so normally there is no second pass).
+# How this file fits: it wraps tools/test-with-ffmpeg.zsh's idea (scratch HOME and TMPDIR, D-200) for the full run; the scratch HOME and TMPDIR are in place BEFORE any step runs a program, so the real home folder is never touched.
+# The second pass (only without zscale) looks for an FFmpeg with zscale in this order: $MEEDYA_ZSCALE_FFMPEG_DIR, build/tool-builds/zscale-ffmpeg/bin (here or in the main checkout), Homebrew's keg-only ffmpeg-full, then PATH.
 # Exit status: 0 only when both passes pass. Skips are listed by unittest at the end of each pass (-v output is in the log you redirect to).
 # set -u: an unset variable is an error (no -e: the second pass must still run when the first fails).
 set -u
@@ -30,30 +27,53 @@ say() { print -r -- "run-all-tests: $*" >&2 }
 # Return the first existing executable among the arguments.
 first_exec() { local c; for c in "$@"; do [[ -n "$c" && -x "$c" ]] && { print -r -- "$c"; return 0 }; done; return 1 }
 
-# Scratch HOME and TMPDIR so the run cannot touch the real home folder (mktemp -d makes a unique folder).
+# Scratch HOME and TMPDIR so the run cannot touch the real home folder (mktemp -d makes a unique folder). They are set FIRST, before any step below runs a program (swiftc, MP4Box, mkvmerge, ffmpeg), and the module search path goes with them (python -I would ignore PYTHONPATH).
 scratch=$(mktemp -d "${TMPDIR:-/tmp}/meedya-all-tests.XXXXXX")
 mkdir "$scratch/home" "$scratch/tmp"
+export HOME="$scratch/home" TMPDIR="$scratch/tmp" PYTHONPATH="$root/src/engine:$root/tests"
+cd "$root"
 
-# 1. The reference IAMF decoder.
+# 1. The Plus FFmpeg: ffmpeg-fdk and ffprobe-fdk are linked as ffmpeg and ffprobe in a scratch folder, which is named in MEEDYA_FFMPEG_DIR and put first on PATH (before the steps below that make files with ffmpeg).
+plusdir=
+if [[ "${MEEDYA_PLUS_FFMPEG:-1}" != 0 ]]; then
+  for d in "${MEEDYA_PLUS_FFMPEG_DIR:-}" "$root/build/tool-builds/plus-ffmpeg-full/bin" "$main/build/tool-builds/plus-ffmpeg-full/bin" "$root/build/release/MeedyaMuxerPlus/MeedyaMuxer.app/Contents/MacOS" "$main/build/release/MeedyaMuxerPlus/MeedyaMuxer.app/Contents/MacOS" \
+           "$root/build/test/MeedyaMuxerPlus.app/Contents/MacOS" "$main/build/test/MeedyaMuxerPlus.app/Contents/MacOS"; do
+    [[ -n "$d" && -x "$d/ffmpeg-fdk" && -x "$d/ffprobe-fdk" ]] && { plusdir=$d; break }
+  done
+  # The test files are made with libx264 and libx265, so a Plus FFmpeg without them cannot run the suite.
+  if [[ -n "$plusdir" ]] && ! { "$plusdir/ffmpeg-fdk" -hide_banner -encoders 2>/dev/null | grep -qw libx264 && "$plusdir/ffmpeg-fdk" -hide_banner -encoders 2>/dev/null | grep -qw libx265 }; then
+    say "The Plus FFmpeg at $plusdir has no libx264/libx265, which the tests need to make their video files; using the FFmpeg on PATH (rebuild Plus with tools/build-plus-ffmpeg.zsh)"
+    plusdir=
+  elif [[ -n "$plusdir" ]]; then
+    mkdir "$scratch/plus-bin" && ln -s "$plusdir/ffmpeg-fdk" "$scratch/plus-bin/ffmpeg" && ln -s "$plusdir/ffprobe-fdk" "$scratch/plus-bin/ffprobe"
+    export MEEDYA_FFMPEG_DIR="$scratch/plus-bin" PATH="$scratch/plus-bin:$PATH"
+    say "Plus FFmpeg for all tests: $plusdir"
+  else
+    say "NOT FOUND: the Plus FFmpeg (ffmpeg-fdk and ffprobe-fdk, from tools/build-plus-ffmpeg.zsh or a MeedyaMuxerPlus app); using the FFmpeg on PATH, so tests that need its parts will skip"
+  fi
+fi
+
+# 2. The reference IAMF decoder.
 if [[ -z "${MEEDYA_IAMFDEC:-}" ]]; then
   dec=$(first_exec "$root/build/tool-builds/iamfdec-out/iamfdec" "$main/build/tool-builds/iamfdec-out/iamfdec") && export MEEDYA_IAMFDEC=$dec
 fi
 [[ -n "${MEEDYA_IAMFDEC:-}" ]] && say "IAMF decoder: $MEEDYA_IAMFDEC" || say "NOT FOUND: the reference IAMF decoder (run tools/build-iamfdec.zsh); the IAMF decoder tests will skip"
 
-# 2. The big-file tests are on unless the person turned them off.
+# 3. The big-file tests are on unless the person turned them off.
 export MEEDYA_LARGE_TESTS=${MEEDYA_LARGE_TESTS:-1}
 say "big-file tests: MEEDYA_LARGE_TESTS=$MEEDYA_LARGE_TESTS"
 
-# 3. The Apple audio helper the fast-start tests run.
+# 4. The Apple audio helper the fast-start test runs: an app's own copy is used when there is one (and never changed); otherwise it is compiled in the scratch folder, so nothing inside any app is created or changed.
 helper="$root/build/MeedyaMuxer.app/Contents/MacOS/AppleAudioCopy"
 if [[ ! -x "$helper" ]]; then
+  helper="$scratch/apple-helper/AppleAudioCopy"
   mkdir -p "${helper:h}" "$scratch/swiftcache"
   /usr/bin/xcrun swiftc -parse-as-library -swift-version 5 -O -target "$(/usr/bin/uname -m)-apple-macos13.0" -module-cache-path "$scratch/swiftcache" \
     "$root/src/apple/AppleAudioCopy.swift" -o "$helper" || say "COULD NOT BUILD AppleAudioCopy; the Apple-copy fast-start test will skip"
 fi
-[[ -x "$helper" ]] && say "AppleAudioCopy: $helper"
+[[ -x "$helper" ]] && { export MEEDYA_TEST_APPLE_HELPER=$helper; say "AppleAudioCopy: $helper"; }
 
-# 4. The two made-up Dolby Vision 7 files (a real profile 7 file needs a licensed encoder, so these carry the profile 7 record only).
+# 5. The two made-up Dolby Vision 7 files (a real profile 7 file needs a licensed encoder, so these carry the profile 7 record only).
 p7=${MEEDYA_P7_SCRATCH:-$root/build/test-fixtures/p7}
 if [[ ! -f "$p7/p7_two_true.mkv" || ! -f "$p7/p7_two_tracks.mkv" ]]; then
   ff=$(first_exec "$(command -v ffmpeg)"); mp4box=$(first_exec "$(command -v MP4Box)"); mkvm=$(first_exec "$(command -v mkvmerge)")
@@ -71,35 +91,11 @@ if [[ ! -f "$p7/p7_two_true.mkv" || ! -f "$p7/p7_two_tracks.mkv" ]]; then
   fi
 fi
 [[ -f "$p7/p7_two_true.mkv" ]] && { export MEEDYA_P7_SCRATCH=$p7; say "Dolby Vision 7 files: $p7"; }
-command -v dovi_tool >/dev/null || say "NOT FOUND: dovi_tool (brew install dovi_tool); the Dolby Vision 7 test will skip"
+command -v dovi_tool >/dev/null || say "NOT FOUND: dovi_tool is not on PATH (it must be installed first); the Dolby Vision 7 test will skip"
 
-# 5. The real 3D film: cannot be made up.
+# 6. The real 3D film: cannot be made up.
 if [[ -n "${MEEDYA_3D_SAMPLE:-}" && -f "${MEEDYA_3D_SAMPLE}" ]]; then say "3D sample: $MEEDYA_3D_SAMPLE"
 else unset MEEDYA_3D_SAMPLE; say "NOT SET: MEEDYA_3D_SAMPLE (a real two-view MP4 or MOV); the two real-film slice tests will skip"; fi
-
-# The environment shared by both passes: scratch HOME and TMPDIR, and the module search path (python -I would ignore PYTHONPATH).
-export HOME="$scratch/home" TMPDIR="$scratch/tmp" PYTHONPATH="$root/src/engine:$root/tests"
-cd "$root"
-
-# 6. The Plus FFmpeg: ffmpeg-fdk and ffprobe-fdk are linked as ffmpeg and ffprobe in a scratch folder, which is named in MEEDYA_FFMPEG_DIR and put first on PATH.
-plusdir=
-if [[ "${MEEDYA_PLUS_FFMPEG:-1}" != 0 ]]; then
-  for d in "${MEEDYA_PLUS_FFMPEG_DIR:-}" "$root/build/tool-builds/plus-ffmpeg-full/bin" "$main/build/tool-builds/plus-ffmpeg-full/bin" "$root/build/release/MeedyaMuxerPlus/MeedyaMuxer.app/Contents/MacOS" "$main/build/release/MeedyaMuxerPlus/MeedyaMuxer.app/Contents/MacOS" \
-           "$root/build/test/MeedyaMuxerPlus.app/Contents/MacOS" "$main/build/test/MeedyaMuxerPlus.app/Contents/MacOS"; do
-    [[ -n "$d" && -x "$d/ffmpeg-fdk" && -x "$d/ffprobe-fdk" ]] && { plusdir=$d; break }
-  done
-  # The test files are made with libx264 and libx265, so a Plus FFmpeg without them cannot run the suite (checked on 22 December 2026: the Plus build has neither).
-  if [[ -n "$plusdir" ]] && ! { "$plusdir/ffmpeg-fdk" -hide_banner -encoders 2>/dev/null | grep -qw libx264 && "$plusdir/ffmpeg-fdk" -hide_banner -encoders 2>/dev/null | grep -qw libx265 }; then
-    say "The Plus FFmpeg at $plusdir has no libx264/libx265, which the tests need to make their video files; using the FFmpeg on PATH until Plus is rebuilt with every component"
-    plusdir=
-  elif [[ -n "$plusdir" ]]; then
-    mkdir "$scratch/plus-bin" && ln -s "$plusdir/ffmpeg-fdk" "$scratch/plus-bin/ffmpeg" && ln -s "$plusdir/ffprobe-fdk" "$scratch/plus-bin/ffprobe"
-    export MEEDYA_FFMPEG_DIR="$scratch/plus-bin" PATH="$scratch/plus-bin:$PATH"
-    say "Plus FFmpeg for all tests: $plusdir"
-  else
-    say "NOT FOUND: the Plus FFmpeg (ffmpeg-fdk and ffprobe-fdk in a MeedyaMuxerPlus app); using the FFmpeg on PATH, so tests that need its parts will skip"
-  fi
-fi
 
 # Pass 1: the whole suite (or the named modules) with the FFmpeg on PATH.
 say "pass 1: $(ffmpeg -version 2>/dev/null | head -1)"

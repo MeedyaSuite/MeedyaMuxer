@@ -1,18 +1,21 @@
 #!/bin/zsh
 # Builds the private MeedyaMuxer Plus FFmpeg 9.1 and ffprobe with EVERY component that can be built in, licence-restricted ones included (D-499, D-333, D-436).
 # Copyright © 2026 MWBM Partners. All rights reserved.
-#   tools/build-plus-ffmpeg.zsh [DESTINATION]      (default: build/tool-builds/plus-ffmpeg-full in this checkout; about 30-60 minutes)
+#   tools/build-plus-ffmpeg.zsh [DESTINATION]      (default: build/tool-builds/plus-ffmpeg-full in this checkout; about 1-2 hours)
 # Result: DESTINATION/bin/ffmpeg-fdk and DESTINATION/bin/ffprobe-fdk (the names the Plus app, BuildApp.command and tools/run-all-tests.zsh look for),
 # static (otool -L shows only system libraries), arm64, macOS 13.0 minimum, plus BUILDINFO.txt (the configure line and every pinned source).
 # PRIVATE: these programs are --enable-gpl --enable-version3 --enable-nonfree. They are for internal testing and the private Plus copy only and must NEVER be published (D-333, D-117).
-# What goes in (built from pinned source here): FDK AAC and xHE-AAC (the Fraunhofer tarball), Opus, dav1d, SVT-AV1.
-# What goes in (static libraries taken as they are from the Homebrew install on this Mac, never changing it): x264, x265, LAME (mp3), libvmaf, libvpx, zimg (zscale), libaom, Vorbis, Theora, Speex, WebP, OpenJPEG.
-# (LAME needs the mpg123 static library too, staged beside it.)
-# Also on: AudioToolbox, VideoToolbox, zlib, bzip2, iconv, the AVFoundation input device. The IAMF muxer and demuxer are part of FFmpeg 9.1 itself.
-# Left out, and why: libass (needs FreeType, HarfBuzz, GLib, FriBidi and more; no test or feature of the app uses FFmpeg's subtitle burn-in), libbluray (needs fontconfig, libxml2, libudfread),
-# libsrt/openssl (network only), libxml2/lzma/others that need extra packages, ffplay (no screen use).
+# What goes in, built from pinned source here: FDK AAC and xHE-AAC (the Fraunhofer tarball), Opus, dav1d, SVT-AV1 (step 5), and every library pinned in tools/plus-ffmpeg-libs.zsh (step 5b)
+#   (D-499, D-500: everything that can be built for this Mac, licence or use today not mattering): libass, libbluray, SRT, OpenSSL, FreeType, HarfBuzz, FriBidi, fontconfig, libxml2, lcms2, AMR (opencore, vo-amrwbenc),
+#   DVD reading (libdvdread, libdvdnav), Xvid, OpenH264, Kvazaar, TwoLAME, shine, game-music-emu, OpenMPT, ModPlug, SoX resampler, Rubber Band, vid.stab, zvbi, ZeroMQ, libssh, bs2b, libcdio, codec2, GSM, iLBC, JPEG XL,
+#   xz (lzma), GMP, libgcrypt, DAVS2, XAVS2, UAVS3D, VVenC, aribb24, aribcaption, Tesseract, libmysofa, Flite, LC3, QR encode and decode, SVT-JPEG-XS, XEVE/XEVD, ASTC, Chromaprint, frei0r and LADSPA headers, RIST, Snappy, LCEVC, APV, whisper.cpp, curl.
+# What goes in, taken as static libraries from the Homebrew install on this Mac (read only, Homebrew is never changed): x264, x265, LAME (mp3), libvmaf, libvpx, zimg (zscale), libaom, Vorbis, Theora, Speex, WebP, OpenJPEG,
+#   and librtmp. (LAME needs the mpg123 static library too, staged beside it.)
+# Also on: AudioToolbox, VideoToolbox, zlib, bzip2, iconv, the AVFoundation input device, AppKit, CoreImage, Metal, OpenCL. The IAMF muxer and demuxer are part of FFmpeg 9.1 itself.
+# Left out, each with its reason written into BUILDINFO.txt (see plus_not_buildable at the end of tools/plus-ffmpeg-libs.zsh): items needing hardware or an SDK this Mac does not have, Linux/Windows-only items, and anything that failed to build.
+# A library that fails to build is logged and left out (its switch is dropped), so one broken library never stops the rest; BUILDINFO.txt lists what was built and what was not.
 # Every source is checked against a SHA-256 written below; a mismatch stops the build. Nothing is installed outside DESTINATION and the scratch work folder, and Homebrew is only read.
-# Needs: Xcode command line tools, nasm and pkg-config (both Homebrew), the Homebrew static libraries above, and the network for the sources and three Python build tools.
+# Needs: Xcode command line tools, nasm, pkg-config, autoconf/automake/libtool (Homebrew), the Homebrew static libraries above, and the network for the sources and three Python build tools.
 # Settings: MEEDYA_PLUS_BUILD_WORK (scratch folder; must have NO spaces in its path because FFmpeg refuses them; default /private/tmp/meedya-plus-ffmpeg-work),
 #           MEEDYA_FDK_TARBALL (path of fdk-aac-3.0.0.tar.gz when not found in build/tool-builds/plus-ffmpeg-91/dl-fdk here or in the main checkout).
 # set -e: stop at the first failure; set -u: an unset variable is an error; pipefail: a failing step inside a pipe counts.
@@ -27,10 +30,11 @@ dest=${1:-$root/build/tool-builds/plus-ffmpeg-full}
 work=${MEEDYA_PLUS_BUILD_WORK:-/private/tmp/meedya-plus-ffmpeg-work}
 # Print a message with a fixed prefix.
 say() { print -r -- "build-plus-ffmpeg: $*" >&2 }
+jobs=$(sysctl -n hw.ncpu)
 [[ "$work" == *[[:space:]]* ]] && { say "the work folder path has a space in it; set MEEDYA_PLUS_BUILD_WORK to a path without spaces"; exit 1 }
 [[ -e "$dest/bin/ffmpeg-fdk" ]] && { say "$dest/bin/ffmpeg-fdk already exists; not overwriting it (choose another destination)"; exit 1 }
 [[ "$(uname -m)" == arm64 ]] || { say "this build is for an Apple silicon Mac"; exit 1 }
-for t in nasm pkg-config clang make /usr/bin/python3; do command -v $t >/dev/null || { say "missing: $t"; exit 1 }; done
+for t in nasm pkg-config clang make autoreconf /usr/bin/python3; do command -v $t >/dev/null || { say "missing: $t"; exit 1 }; done
 
 # Pinned sources: name version url sha256. The Homebrew recipes of dav1d and SVT-AV1 carry the same checksums; FFmpeg's and Opus's are from their release pages.
 ffmpeg_url=https://ffmpeg.org/releases/ffmpeg-9.1.tar.xz;                                        ffmpeg_sha=1a4d394ae63d190a526cd052eb4415c156b5c5e2df37efab41a7de0b8fde2433
@@ -50,6 +54,7 @@ fetch() {
   [[ "$(/usr/bin/shasum -a 256 "$file" | cut -d' ' -f1)" == "$sha" ]] || { say "CHECKSUM MISMATCH for $file; stopping"; rm -f "$file"; exit 1 }
 }
 
+source "$root/tools/plus-ffmpeg-libs.zsh"
 mkdir -p "$work/dl" "$work/src" "$work/prefix/lib/pkgconfig" "$work/prefix/include" "$dest/bin"
 dl=$work/dl; src=$work/src; prefix=$work/prefix
 export MACOSX_DEPLOYMENT_TARGET=13.0
@@ -80,7 +85,6 @@ export PATH="$work/venv/bin:$PATH"
 say "3. extracting"
 for a in ffmpeg-9.1.tar.xz opus-1.6.1.tar.gz dav1d-1.5.5.tar.bz2 SVT-AV1-v4.3.0.tar.bz2; do [[ -d "$src/${a%.tar.*}" ]] || tar -xf "$dl/$a" -C "$src"; done
 [[ -d "$src/fdk-aac-3.0.0" ]] || tar -xf "$fdk" -C "$src"
-ls "$src"
 
 say "4. libraries taken from Homebrew (static files only, copied into the work prefix; Homebrew itself is only read)"
 brew_lib=/opt/homebrew/lib; brew_inc=/opt/homebrew/include
@@ -100,8 +104,6 @@ done
 # openjpeg's headers live in a versioned folder; FFmpeg looks for them through openjpeg's own pkg-config file.
 [[ -f "$prefix/lib/pkgconfig/libopenjp2.pc" ]] && /usr/bin/sed -i '' -E "s#^includedir=.*#includedir=$prefix/include/openjpeg-2.5#" "$prefix/lib/pkgconfig/libopenjp2.pc"
 
-# A common set of compiler settings for every library built here.
-cflags="-O2 -mmacosx-version-min=13.0 -arch arm64"
 # Build and install one CMake project: name, source folder, then extra options.
 cmake_build() {
   local name=$1 sdir=$2; shift 2
@@ -122,12 +124,26 @@ meson setup "$work/b-dav1d" "$src/dav1d-1.5.5" --prefix="$prefix" --libdir=lib -
 meson compile -C "$work/b-dav1d" >> "$work/dav1d.log" 2>&1
 meson install -C "$work/b-dav1d" >> "$work/dav1d.log" 2>&1
 # SVT-AV1 may install its own libdir under lib/ with a pkg-config file; confirm each library can be found before FFmpeg is configured.
-export PKG_CONFIG_LIBDIR="$prefix/lib/pkgconfig" PKG_CONFIG_PATH=
+export PKG_CONFIG_LIBDIR="$prefix/lib/pkgconfig:$prefix/share/pkgconfig" PKG_CONFIG_PATH=
 for p in fdk-aac fdk-xhe-aac opus SvtAv1Enc dav1d x264 x265 lame libmpg123 libvmaf vpx zimg aom vorbis theora speex libwebp libopenjp2; do
   pkg-config --static --exists $p || { say "pkg-config cannot find $p in $prefix"; exit 1 }
 done
 
+say "5b. the extra libraries (D-499, D-500): a failure of one is logged and does not stop the others (logs: $work/log)"
+write_system_pc
+copy_brew_extras && brew_extras_ok=1 || brew_extras_ok=0
+plus_flags=(); plus_built=(); plus_failed=()
+fetch_pins
+for entry in "${plus_libs[@]}"; do
+  name=${entry%%:*}; flags=${entry#*:}
+  if build_lib "$name"; then plus_built+=("$name $(pin_version $name)"); plus_flags+=(${=flags}); say "   built $name"
+  else plus_failed+=("$name"); say "   FAILED $name (see $work/log/$name.log)"; fi
+done
+(( brew_extras_ok )) && plus_flags+=(--enable-librtmp)
+
 say "6. configuring and building FFmpeg (this is the long step)"
+unset CFLAGS CXXFLAGS CPPFLAGS LDFLAGS PKG_CONFIG_PATH
+export MACOSX_DEPLOYMENT_TARGET=13.0 PKG_CONFIG_LIBDIR="$prefix/lib/pkgconfig:$prefix/share/pkgconfig"
 mkdir -p "$work/b-ffmpeg" && cd "$work/b-ffmpeg"
 configure_args=(
   --prefix="$work/ffmpeg-install" --pkg-config-flags=--static
@@ -140,7 +156,8 @@ configure_args=(
   --enable-libsvtav1 --enable-libdav1d --enable-libvpx --enable-libaom
   --enable-libvorbis --enable-libtheora --enable-libspeex --enable-libwebp --enable-libopenjpeg
   --enable-zlib --enable-bzlib --enable-iconv
-  --enable-audiotoolbox --enable-videotoolbox --enable-avfoundation
+  --enable-audiotoolbox --enable-videotoolbox --enable-avfoundation --enable-appkit --enable-coreimage --enable-metal --enable-opencl
+  "${plus_flags[@]}"
 )
 "$src/ffmpeg-9.1/configure" "${configure_args[@]}" > "$work/ffmpeg-configure.log" 2>&1 || { tail -30 "$work/ffmpeg-configure.log" >&2; say "configure failed (log: $work/ffmpeg-configure.log, config.log in $work/b-ffmpeg)"; exit 1 }
 make -j"$(sysctl -n hw.ncpu)" > "$work/ffmpeg-make.log" 2>&1 || { tail -30 "$work/ffmpeg-make.log" >&2; exit 1 }
@@ -159,8 +176,17 @@ cp "$src/ffmpeg-9.1/COPYING.GPLv3" "$dest/FDK Licenses/FFmpeg-GPLv3.txt"
 cp "$src/ffmpeg-9.1/LICENSE.md" "$dest/FDK Licenses/FFmpeg-LICENSE.md"
 print "This FFmpeg is built --enable-gpl --enable-version3 --enable-nonfree. It is private, for internal testing and the Plus copy only, and must never be published or redistributed." > "$dest/FDK Licenses/PRIVATE-NOT-FOR-DISTRIBUTION.txt"
 { print "Plus FFmpeg 9.1, built $(date -u +%Y-%m-%dT%H:%M:%SZ) by tools/build-plus-ffmpeg.zsh. PRIVATE: gpl, version3, nonfree. Never publish."
-  print "configure: ${configure_args[*]}"
-  print "sources (SHA-256): ffmpeg $ffmpeg_sha, opus $opus_sha, dav1d $dav1d_sha, svt-av1 $svtav1_sha, fdk $fdk_sha"
-  print "Homebrew static libraries (as installed on this Mac): $(ls $brew_lib/lib{x264,x265,mp3lame,vmaf,vpx,zimg,aom}.a | tr '\n' ' ')"
+  print "\nconfigure: ${configure_args[*]}"
+  print "\nsources (SHA-256): ffmpeg $ffmpeg_sha, opus $opus_sha, dav1d $dav1d_sha, svt-av1 $svtav1_sha, fdk $fdk_sha"
+  print "\nextra libraries built from pinned source (name version; the URL and SHA-256 are in tools/plus-ffmpeg-libs.zsh):"
+  printf '  %s\n' "${plus_built[@]}"
+  print "\nextra libraries that FAILED to build (left out): ${plus_failed[*]:-none}"
+  print "\nHomebrew static libraries copied as installed on this Mac (read only): $(ls $brew_lib/lib{x264,x265,mp3lame,mpg123,vmaf,vpx,zimg,aom,vorbis,ogg,theora,speex,webp,openjp2,rtmp}.a | tr '\n' ' ')"
+  print "Homebrew versions: $(/opt/homebrew/bin/brew list --versions x264 x265 lame mpg123 libvmaf libvpx zimg aom libvorbis libogg theora speex webp openjpeg rtmpdump 2>/dev/null | tr '\n' ';')"
+  print "\nNOT built, and why:"
+  print -r -- "$plus_not_buildable" | /usr/bin/sed 's/^/  /'
+  print "\nfeatures in this ffmpeg-fdk (from -buildconf):"
+  "$dest/bin/ffmpeg-fdk" -hide_banner -buildconf 2>&1 | grep -E '^ +--enable' | tr -d ' ' | tr '\n' ' '
+  print
 } > "$dest/BUILDINFO.txt"
 say "done: $dest/bin/ffmpeg-fdk and ffprobe-fdk"
