@@ -7,7 +7,7 @@
 # PRIVATE: these programs are --enable-gpl --enable-version3 --enable-nonfree. They are for internal testing and the private Plus copy only and must NEVER be published (D-333, D-117).
 # What goes in, built from pinned source here: FDK AAC and xHE-AAC (the Fraunhofer tarball), Opus, dav1d, SVT-AV1 (step 5), and every library pinned in tools/plus-ffmpeg-libs.zsh (step 5b)
 #   (D-499, D-500: everything that can be built for this Mac, licence or use today not mattering): libass, libbluray, SRT, OpenSSL, FreeType, HarfBuzz, FriBidi, fontconfig, libxml2, lcms2, AMR (opencore, vo-amrwbenc),
-#   DVD reading (libdvdread, libdvdnav), Xvid, OpenH264, Kvazaar, TwoLAME, shine, game-music-emu, OpenMPT, ModPlug, SoX resampler, Rubber Band, vid.stab, zvbi, ZeroMQ, libssh, bs2b, libcdio, codec2, GSM, iLBC, JPEG XL,
+#   DVD reading (libdvdread, libdvdnav) with libdvdcss linked in statically (D-508), Xvid, OpenH264, Kvazaar, TwoLAME, shine, game-music-emu, OpenMPT, ModPlug, SoX resampler, Rubber Band, vid.stab, zvbi, ZeroMQ, libssh, bs2b, libcdio, codec2, GSM, iLBC, JPEG XL,
 #   xz (lzma), GMP, libgcrypt, DAVS2, XAVS2, UAVS3D, VVenC, aribb24, aribcaption, Tesseract, libmysofa, Flite, LC3, QR encode and decode, SVT-JPEG-XS, XEVE/XEVD, ASTC, Chromaprint, frei0r and LADSPA headers, RIST, Snappy, LCEVC, APV, whisper.cpp, curl.
 # What goes in, taken as static libraries from the Homebrew install on this Mac (read only, Homebrew is never changed): x264, x265, LAME (mp3), libvmaf, libvpx, zimg (zscale), libaom, Vorbis, Theora, Speex, WebP, OpenJPEG,
 #   and librtmp. (LAME needs the mpg123 static library too, staged beside it.)
@@ -174,10 +174,16 @@ mkdir -p "$dest/FDK Licenses"
 cp "$src/fdk-aac-3.0.0/NOTICE" "$dest/FDK Licenses/FDK-AAC-NOTICE.txt"
 cp "$src/ffmpeg-9.1/COPYING.GPLv3" "$dest/FDK Licenses/FFmpeg-GPLv3.txt"
 cp "$src/ffmpeg-9.1/LICENSE.md" "$dest/FDK Licenses/FFmpeg-LICENSE.md"
+# libdvdcss (D-508) is linked statically into both programs; its licence (GPL-2.0-or-later) and a plain note travel with them, and the Plus app build checks for this file.
+if [[ -f "$src/libdvdcss/COPYING" ]]; then
+  cp "$src/libdvdcss/COPYING" "$dest/FDK Licenses/libdvdcss-COPYING-GPLv2.txt"
+  print "libdvdcss $(pin_version libdvdcss) (VideoLAN, GPL-2.0-or-later) is linked statically into ffmpeg-fdk and ffprobe-fdk so that libdvdread can read copy-protected DVDs. Private, internal testing only (D-508); never published." > "$dest/FDK Licenses/libdvdcss-BUILT-IN.txt"
+fi
 print "This FFmpeg is built --enable-gpl --enable-version3 --enable-nonfree. It is private, for internal testing and the Plus copy only, and must never be published or redistributed." > "$dest/FDK Licenses/PRIVATE-NOT-FOR-DISTRIBUTION.txt"
 { print "Plus FFmpeg 9.1, built $(date -u +%Y-%m-%dT%H:%M:%SZ) by tools/build-plus-ffmpeg.zsh. PRIVATE: gpl, version3, nonfree. Never publish."
   print "\nconfigure: ${configure_args[*]}"
   print "\nsources (SHA-256): ffmpeg $ffmpeg_sha, opus $opus_sha, dav1d $dav1d_sha, svt-av1 $svtav1_sha, fdk $fdk_sha"
+  print "\nlibdvdcss $(pin_version libdvdcss) is linked statically into ffmpeg-fdk and ffprobe-fdk (libdvdread is configured with -Dlibdvdcss=enabled); nothing is loaded at run time (D-508, D-509)."
   print "\nextra libraries built from pinned source (name version; the URL and SHA-256 are in tools/plus-ffmpeg-libs.zsh):"
   printf '  %s\n' "${plus_built[@]}"
   print "\nextra libraries that FAILED to build (left out): ${plus_failed[*]:-none}"

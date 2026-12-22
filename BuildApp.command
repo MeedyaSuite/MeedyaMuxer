@@ -605,6 +605,13 @@ if [[ "$release_build" == false ]]; then
     fi
     # Copy the licence folder.
     cp -R "$fdk_licenses" "$bundle/Contents/Resources/"
+    # D-508: the Plus copy ALWAYS carries libdvdcss (linked into ffmpeg-fdk, with its licence file in the licence folder). An FFmpeg without it is refused.
+    if ! /usr/bin/grep -qa -e 'dvdcss_open' "$fdk_binary" || [[ ! -f "$bundle/Contents/Resources/FDK Licenses/libdvdcss-COPYING-GPLv2.txt" ]]; then
+        # Explain the refusal.
+        print -u2 'The private FFmpeg has no libdvdcss (D-508). Rebuild it with tools/build-plus-ffmpeg.zsh.'
+        # Abort.
+        exit 1
+    fi
 fi
 # Copy the worker and its helper scripts into the app’s resource directory.
 # Brace expansion: copy every listed worker, data and helper file into the app's resources. A file missing from this list is missing from the built app, so a new module must be added here.

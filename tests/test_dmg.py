@@ -271,6 +271,30 @@ class StandInDmgTests(unittest.TestCase):
                 # Remove it again for the next name.
                 (self.app / 'Contents' / 'MacOS' / name).unlink()
 
+    # Scenario: an app holding libdvdcss, as a file named after it or as code inside a program, is never packaged (D-508).
+    # Failure means the DVD decryption library could reach a DMG.
+    def test_an_app_with_libdvdcss_is_refused(self):
+        # A file named after the library, then a program that holds its function name.
+        for kind in ('file', 'code'):
+            # Report each separately.
+            with self.subTest(kind=kind):
+                # The path of the stand-in.
+                path = self.app / 'Contents' / ('Resources' if kind == 'file' else 'MacOS') / ('libdvdcss.2.dylib' if kind == 'file' else 'tool')
+                # The folder may not exist in the stand-in app.
+                path.parent.mkdir(parents=True, exist_ok=True)
+                # Write something that holds the marker.
+                path.write_text('x dvdcss_open x')
+                # Run with the test switch, which would otherwise succeed.
+                result = self.run_script(**{SWITCH: '1'})
+                # It must refuse.
+                self.assertEqual(result.returncode, 1)
+                # The message names libdvdcss.
+                self.assertIn('libdvdcss', result.stderr)
+                # No DMG was written.
+                self.assertEqual(list(self.out.glob('*.dmg')), [])
+                # Remove it for the next kind.
+                path.unlink()
+
     # Scenario: --release together with the test switch. Failure means a test-only skip could reach a published release.
     def test_the_test_switch_is_refused_for_a_release(self):
         # Run with both.

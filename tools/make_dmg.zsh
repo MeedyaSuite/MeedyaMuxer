@@ -83,6 +83,12 @@ if [[ -e "$app/Contents/MacOS/ffmpeg-fdk" || -e "$app/Contents/MacOS/ffprobe-fdk
     print -u2 "This app contains the FDK AAC encoder and may not be distributed. No DMG is made."
     exit 1
 fi
+# libdvdcss (the DVD decryption library, D-508) is built INTO the private ffmpeg-fdk, so the app is refused when a file is named after it, or when any program or library in the app holds its code (the function name dvdcss_open).
+if [[ -n "$(/usr/bin/find "$app" -iname '*libdvdcss*' -print -quit 2>/dev/null)" ]] \
+   || /usr/bin/grep -rqa -e 'dvdcss_open' "$app/Contents/MacOS" "$app/Contents/Frameworks" 2>/dev/null; then
+    print -u2 "This app contains libdvdcss (DVD decryption) and may not be distributed. No DMG is made."
+    exit 1
+fi
 # Same for the output folder.
 outdir=${outdir:a}
 # Safety rule: this script never writes into /Applications (the DMG only links to it).

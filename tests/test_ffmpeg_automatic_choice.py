@@ -306,6 +306,11 @@ class ArchiveCheckTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             done = self.run_check(self.make(folder, notices={'NOTICES.md': 'Built with --enable-libfdk-aac'}))
             self.assertEqual(done.returncode, 1)
+        # libdvdcss code in a program is refused (D-508).
+        with tempfile.TemporaryDirectory() as folder:
+            done = self.run_check(self.make(folder, program_text='dvdcss_open'))
+            self.assertEqual(done.returncode, 1)
+            self.assertIn('libdvdcss', done.stderr)
         # A folder with the programs in the top folder instead of bin/ is refused.
         with tempfile.TemporaryDirectory() as folder:
             self.assertEqual(self.run_check(folder).returncode, 1)
