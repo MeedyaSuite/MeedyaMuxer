@@ -96,14 +96,20 @@ LEVEL_STEREO = {'acmod': 2, 'dialnorm': -27}
 class DolbyTargetLabelTests(unittest.TestCase):
     """A Dolby target writes the settings of the file being matched, not the clip's own (review of stage 1 and 2)."""
 
-    def test_a_dialogue_level_the_matched_file_does_not_have_refuses_the_match(self):
-        # The short E-AC-3 clip states level -27; the long AC-3 clip (the one to match) states the ordinary -31.
+    def test_a_dialogue_level_the_matched_file_does_not_have_is_a_listed_loss_for_a_shorter_clip(self):
+        # The short E-AC-3 clip states level -27; the long AC-3 clip (the one to match) states the ordinary -31 (D-515).
         result = check_by_file(audio('ac3'), audio('eac3'), {'a.mkv': PLAIN_STEREO, 'b.mkv': LEVEL_STEREO})
-        self.assertNotIn(0, [option['reference'] for option in result['options']], result['options'])
-        self.assertTrue(any('dialogue level would be lost' in line for line in result['differences']), result['differences'])
+        match = next(option for option in result['options'] if option['reference'] == 0)
+        self.assertIn('audio track 2: dialogue level -27 dB label in clip 2', [item['id'] for item in match['losses']])
         # The lossless choices stay, with the level listed as a loss for this clip only.
         pcm = next(option for option in result['options'] if option['reference'] == worker.LOSSLESS_AUDIO)
         self.assertIn('audio track 2: dialogue level in clip 2', [item['id'] for item in pcm['losses']])
+
+    def test_a_dialogue_level_on_the_longer_clip_still_refuses_the_match(self):
+        # Reversed lengths: the clip that states -27 is the longer one, so it never loses a label.
+        result = check_by_file(audio('ac3'), audio('eac3'), {'a.mkv': PLAIN_STEREO, 'b.mkv': LEVEL_STEREO}, lengths=(35, 5000))
+        self.assertNotIn(0, [option['reference'] for option in result['options']], result['options'])
+        self.assertTrue(any('dialogue level would be lost' in line for line in result['differences']), result['differences'])
 
     def test_the_dolby_surround_mark_the_matched_file_lacks_is_a_listed_loss_to_agree_to(self):
         result = check_by_file(audio('ac3'), audio('eac3'), {'a.mkv': PLAIN_STEREO, 'b.mkv': MARKED_STEREO})

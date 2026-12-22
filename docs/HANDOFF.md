@@ -5,6 +5,9 @@
 - **Build 96 (version 0.38.0)** is being made as a notarised internal test build, normal app and the private Plus copy, in the main checkout's `build/test/`, NOT YET VERIFIED (build 95 is kept in `build/test/build95`, build 93 in `build/test/build93`). Build 94 was never made.
 - Full test suite on the full Plus FFmpeg: 4980 tests OK, 4 skipped (2 need the zscale mirror, 2 need `MEEDYA_3D_SAMPLE`).
 
+## Build 97 work (branch `b97-label-loss`, from `b96-join-fixes`)
+- D-515: a clip strictly shorter than the one being matched may lose label-only sound labels (dialogue level, service type, mixing level, room type, copyright) when the person agrees. Not yet reviewed; no build made. Tracker: #661.
+
 ## Decisions landed (D-499 to D-511)
 - D-499: the Plus FFmpeg has every component, and all tests run against it.
 - D-500: it also has libass, libbluray and SRT; same rule binds MeedyaConverter.

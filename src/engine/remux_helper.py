@@ -27087,6 +27087,38 @@ def join_refusal_text(feature, clip_settings, reference_settings, codec):
             'file\'s. This track is not converted.')
 
 
+# join_copy_label_losses: the losses for the labels of one agreeable feature that a shorter clip's converted Dolby track would
+# not keep, because it gets the matched file's settings (D-515). Inputs: the clip's frame settings, the matched track's, the
+# matched track's codec and the feature key. Output: list of loss items {'heading', 'effect', 'label': True, 'why'}, one for each
+# label that is lost, replaced by a different value, or given by the matched file. No side effects.
+def join_copy_label_losses(clip_settings, reference_settings, codec, feature):
+    # What each side states, by setting; the matched side is cut down to what the encoder takes, as the copy does.
+    kept = reencode.carried(reference_settings, codec) if reference_settings else {}
+    clip_values, kept_values = dict(reencode.label_values(clip_settings, feature)), dict(reencode.label_values(kept, feature))
+    found = []
+    # Each setting of the feature in a fixed order.
+    for key in reencode.FEATURE_KEYS[feature]:
+        # What this clip and the matched file state for it.
+        mine, theirs = clip_values.get(key), kept_values.get(key)
+        word = reencode.WORDS[key]
+        # Nothing either side states, or the same value.
+        if mine == theirs:
+            continue
+        # The clip states it and the matched file does not.
+        if mine and not theirs:
+            found.append({'heading': f'{word} {mine}', 'label': True, 'why': 'the matched file\'s Dolby settings do not hold it',
+                          'effect': f'The converted track no longer says its {word} is {mine}.'})
+        # Both state it, with different values.
+        elif mine:
+            found.append({'heading': f'{word} {mine}', 'label': True, 'why': f'replaced by the matched file\'s {word} {theirs}',
+                          'effect': f'The converted track gets the matched file\'s {word} ({theirs}), not {mine}.'})
+        # The matched file states it and the clip does not.
+        else:
+            found.append({'heading': f'no {word}', 'label': True, 'why': f'given the matched file\'s {word} {theirs}',
+                          'effect': f'The converted track is given the matched file\'s {word} ({theirs}), which this track does not state.'})
+    return found
+
+
 # join_gate: asks the central gate (audio_reencode.join_target_gate) whether a track may be converted to the format of the
 # track it must match. Inputs: the file, the clip's track and the target track; for a Dolby target also the matched file and
 # track, and the clip's probe dict (for IAMF). Output: the gate's answer. The speaker arrangement and sample rate are judged
@@ -27094,7 +27126,9 @@ def join_refusal_text(feature, clip_settings, reference_settings, codec):
 # auro_blocker (they survive in same-rate 24-bit PCM), so they are not judged here. A Dolby target writes the matched file's
 # settings, so a label the clip states and the matched file does not is refused (D-486), except the Dolby Surround mark, which
 # is listed as a loss to agree to (D-488); both are decided here from the clip's own settings against the matched file's.
-def join_gate(source, track, target, reference_source=None, reference_track=None, movie=None, speakers='keep'):
+def join_gate(source, track, target, reference_source=None, reference_track=None, movie=None, speakers='keep', shorter=None):
+    # A clip strictly shorter than the one being matched may lose labels the person agrees to (D-515); the target carries the fact.
+    shorter = bool(target.get('join_shorter')) if shorter is None else shorter
     # Headphone sound is never widened or converted to a surround format: spreading it across speakers spoils it (D-495).
     if track.get('channels') == 2 and (target.get('channels') or 0) > 2 and (kind := join_headphone_kind(movie, track)):
         # A refusal, with nothing to agree to.
@@ -27114,7 +27148,8 @@ def join_gate(source, track, target, reference_source=None, reference_track=None
     # A stereo track given more speakers cannot keep a matrix mark anywhere, so the mark is a loss to agree to, not a refusal (D-488).
     widened = track.get('channels') == 2 and (target.get('channels') or 0) > 2
     answer = reencode.join_target_gate(view, join_track_settings(source, track), target['codec_name'],
-                                       shape=target['codec_name'] in ('dts', 'aac', 'alac'), widened=widened, speakers=speakers)
+                                       shape=target['codec_name'] in ('dts', 'aac', 'alac'), widened=widened, speakers=speakers,
+                                       shorter=shorter)
     # The sound or the MP4 box may state the mark where the frame settings do not (a DTS track): list it too, once.
     if widened and answer['allowed'] and (matrix := join_matrix_kind(movie, track)) and matrix['stated'] and not any(
             item.get('widened') for item in answer['losses']):
@@ -27151,6 +27186,12 @@ def join_gate(source, track, target, reference_source=None, reference_track=None
                 answer['losses'].append({'heading': 'Downmix levels (centre -4.5 dB, surround -6 dB)', 'effect': (
                     'The converted track gets the downmix levels the matched file carries, which this track does not '
                     'state in the same way. They are the encoder\'s default values.')})
+        # A shorter clip may lose a label (dialogue level, service type, mixing level, room type, copyright) when agreed (D-515).
+        elif shorter and feature in reencode.AGREEABLE_LABELS:
+            # One loss for each differing label, with its value in the heading.
+            answer['losses'].extend(join_copy_label_losses(join_track_settings(source, track),
+                                                            join_track_settings(reference_source, reference_track),
+                                                            reference_track.get('codec_name'), feature))
         # Everything else blocks (D-486).
         else:
             # Say which one and why.
@@ -27186,8 +27227,8 @@ def join_label_phrases(source, track, target, clip=None, reference_source=None, 
     # The target's name.
     name = JOIN_AUDIO_TARGETS[target['codec_name']]
     # One phrase for each lost label (not the second compression, which the box states in words).
-    phrases = [join_loss_phrase(track, item['heading'].lower().replace(' db', ' dB'),
-               'a track with more speakers cannot say it' if item.get('widened') else f'{name} cannot hold it' if is_lossless_target(
+    phrases = [join_loss_phrase(track, f'{item["heading"]} label' if item.get('label') else item['heading'].lower().replace(' db', ' dB'),
+               item['why'] if item.get('label') else 'a track with more speakers cannot say it' if item.get('widened') else f'{name} cannot hold it' if is_lossless_target(
                    target['codec_name']) else 'the converted track gets the downmix levels of the matched file'
                if item['heading'].startswith('Downmix levels (') and target['codec_name'] in JOIN_DOLBY_BIT_RATES
                else 'the matched file does not carry it', clip)
@@ -28316,11 +28357,64 @@ def speaker_blocker(source, track, target, mode):
     return None
 
 
+# join_label_phrase_parts: splits a label loss phrase (as join_label_phrases writes it) into its parts. Input: one phrase. Output:
+# (clip number, heading, why) or None when the phrase is not a label loss. No side effects.
+def join_label_phrase_parts(phrase):
+    # 'audio track 1: dialogue level -27 dB label in clip 2 (why)'.
+    found = re.fullmatch(r'audio track \d+: (.+) label in clip (\d+) \((.*)\)', phrase)
+    # Not a label loss.
+    if not found:
+        return None
+    # The pieces.
+    return int(found.group(2)), found.group(1), found.group(3)
+
+
+# join_label_loss_note: the one line of an option's detail that says which sound labels the shorter clips would not keep (D-515).
+# Inputs: the loss phrases, the clip files, the clips' lengths and the matched clip's file name. Output: the line, or '' when no label
+# is lost. No side effects.
+def join_label_loss_note(phrases, sources, durations, reference_name):
+    # Each clip's lost labels, in clip order.
+    by_clip = {}
+    # Each phrase that is a label loss.
+    for part in filter(None, (join_label_phrase_parts(phrase) for phrase in phrases)):
+        # Its clip, heading and reason.
+        clip, heading, why = part
+        # Different values and given values are worded as what the converted track gets.
+        gets = "replaced by the matched file's "
+        if why.startswith(gets):
+            text = f"{heading} becomes {reference_name}'s {why[len(gets):]}"
+        elif why.startswith("given the matched file's "):
+            text = f"{reference_name}'s {why[len('given the matched file' + chr(39) + 's '):]} is added"
+        else:
+            text = heading
+        # Once each.
+        by_clip.setdefault(clip, [])
+        if text not in by_clip[clip]:
+            by_clip[clip].append(text)
+    # Nothing is lost.
+    if not by_clip:
+        return ''
+    # One part for each clip, with its length.
+    parts = [f'{sources[clip - 1].name} ({round(durations[clip - 1])} s): {"; ".join(texts)}' for clip, texts in sorted(by_clip.items())]
+    # The sound that is affected, in all.
+    total = round(sum(durations[clip - 1] for clip in by_clip))
+    return (f'Labels not kept, for the shorter clips only (listed to agree to): {"; ".join(parts)}. That is {total} s of sound in '
+            f'all; {reference_name} keeps its own labels.')
+
+
+# join_shorter_clips: the numbers of the clips strictly shorter than the reference clip (D-515). Only these may lose sound labels the
+# person agrees to. A clip as long as the reference, longer, or of unknown length is not in the set. Inputs: the clips' lengths
+# (seconds, a number or Fraction each) and the reference clip's number. Output: set of clip numbers.
+def join_shorter_clips(durations, reference):
+    # The reference's own length decides; a missing length (0) is never "shorter".
+    return {i for i, length in enumerate(durations) if 0 < length < durations[reference]}
+
+
 # Compare one clip with the reference clip. Returns track pairs to convert and the blocking differences.
 # compare_join_clip: compares one clip with the reference. Inputs: source, probe dict, reference probe dict, speaker mode.
 # Output: (pairs of tracks to convert, list of blocking differences in plain English). No side effects here. `only` is None for the
 # whole join, or the set of reference track numbers the per-track menu is judging (D-494); other tracks are left alone.
-def compare_join_clip(source, movie, reference, speakers='keep', reference_source=None, container='.mkv', only=None, limit=0):
+def compare_join_clip(source, movie, reference, speakers='keep', reference_source=None, container='.mkv', only=None, limit=0, shorter=False):
     # Conversions, blocking messages and the numbers of tracks already matched.
     conversions, blocking, used = [], [], set()
     # This clip's tracks and the reference's.
@@ -28446,7 +28540,7 @@ def compare_join_clip(source, movie, reference, speakers='keep', reference_sourc
             # Block, naming the clip.
             blocking.append(f'{source.name}: {reason}')
         # The central gate refuses spatial sound and any label the target cannot carry (D-485, D-486), with its plain reason.
-        elif not (gate := join_gate(source, track, expected, reference_source, expected, movie, speakers))['allowed']:
+        elif not (gate := join_gate(source, track, expected, reference_source, expected, movie, speakers, shorter))['allowed']:
             # Block with each reason, naming the clip.
             blocking.extend(f'{source.name}: {reason}' for reason in gate['reasons'])
         # Everything checks out.
@@ -28455,6 +28549,10 @@ def compare_join_clip(source, movie, reference, speakers='keep', reference_sourc
             if expected.get('codec_name') in ('aac', 'alac'):
                 # Carry it on the target so the conversion uses it.
                 expected = dict(expected, encode_layout=join_setup_layout(expected))
+            # A shorter clip may lose labels the person agrees to: the target says so, for the later steps (D-515).
+            if shorter:
+                # Carried on the target (never part of a track signature).
+                expected = dict(expected, join_shorter=True)
             # Record the pair: this track is to be converted to the reference track's format.
             conversions.append((track, expected))
     # Return the conversions and the blocking messages.
@@ -29088,6 +29186,9 @@ def join_choices_lines(job, sources, movies):
     # Other yes/no choices that change what is written.
     lines.append('  Other: ' + ', '.join(f'{label} {"on" if job.get(key) else "off"}' for key, label in (
         ('quickCheck', 'quick check'), ('allowPlainChapters', 'plain chapters'), ('acceptDetailLoss', 'details loss agreed'))))
+    # The sound labels the person agreed to lose for shorter clips (D-515).
+    agreed = [name for name in (job.get('acceptedLosses') or []) if isinstance(name, str) and ' label in clip ' in name]
+    lines.append('  Sound labels agreed to lose: ' + ('; '.join(loss_items.clean(name) for name in agreed) if agreed else 'none'))
     # The block.
     return lines
 
@@ -29187,8 +29288,11 @@ def plan_join_tracks(sources, movies, staged, tracks, speakers, container, limit
         # A clip's format.
         elif answer in range(len(sources)):
             # Compare every clip with that clip, for this track only.
+            # Only clips strictly shorter than the matched one may lose labels the person agreed to (D-515).
+            shorter = join_shorter_clips([Fraction((m.get('format') or {}).get('duration') or 0) for m in movies], answer)
             compared = [compare_join_clip(sources[i], movie, movies[answer], speakers, sources[answer], container,
-                                          only={peers[answer]['index']}, limit=limit) for i, movie in enumerate(movies)]
+                                          only={peers[answer]['index']}, limit=limit, shorter=i in shorter)
+                        for i, movie in enumerate(movies)]
             # Conversions and refusals.
             found, lines = [c for c, _ in compared], [line for _, found_lines in compared for line in found_lines]
             # The file whose Dolby settings are copied.
@@ -29288,11 +29392,14 @@ def check_join_clips(sources, movies, durations, speakers='keep', container='.mk
     for reference in order:
         # Conversions needed and refusals for this reference.
         changes, blocked = [], []
+        # The clips strictly shorter than this reference may lose labels the person agrees to (D-515).
+        shorter = join_shorter_clips(durations, reference)
         # Compare every clip with the reference.
         for i, (source, movie) in enumerate(zip(sources, movies)):
             # Get the conversions and refusals.
             conversions, blocking = compare_join_clip(source, movie, movies[reference], speakers, sources[reference], container,
-                                                      only=None if peers is None else {peers[reference]['index']}, limit=limit)
+                                                      only=None if peers is None else {peers[reference]['index']}, limit=limit,
+                                                      shorter=i in shorter)
             # Collect refusals.
             blocked.extend(blocking)
             # Collect conversions with the clip number.
@@ -29428,6 +29535,10 @@ def check_join_clips(sources, movies, durations, speakers='keep', container='.mk
         if forecast and forecast.get('line'):
             # Plain words, as the check says them.
             summary.append(forecast['line'])
+        # The labels the shorter clips would not keep, listed to agree to (D-515).
+        if note := join_label_loss_note([phrase for phrase, _ in phrases], sources, durations, sources[reference].name):
+            # One line.
+            summary.append(note)
         # Reassure that other audio is untouched.
         summary.append('All other audio is copied unchanged.')
         # Format names of the targets without bit depth.
@@ -29854,6 +29965,22 @@ def join_dts_whole_length(source, tracks, targets, before, container, limit=0, s
     return whole
 
 
+# report_label_loss: for a clip that was agreed to lose sound labels (D-515), the Run Log line that says which. Inputs: the clip's
+# file, the loss phrases of the converted track, the clip's length (seconds) and the report function. Side effect: one report line
+# when the target is for a shorter clip and the phrases include labels.
+def report_label_loss(source, target, phrases, duration, report):
+    # Only a shorter clip loses labels this way.
+    if not target.get('join_shorter'):
+        return
+    # The headings of the labels lost.
+    labels = [part[1] for part in map(join_label_phrase_parts, phrases) if part]
+    # Nothing lost.
+    if not labels:
+        return
+    report(f'{source.name} ({round(duration)} s): {", ".join(dict.fromkeys(labels))} not kept for this clip, as agreed; '
+           'the clip being matched keeps its own.')
+
+
 # Re-encode only the approved audio tracks of one clip and prove everything else was copied.
 # convert_join_audio: converts the approved audio tracks of one clip and proves everything else was copied. Inputs:
 # source, probe dict, conversions (list of (track, target)), the file whose Dolby settings to copy, work folder
@@ -29902,7 +30029,9 @@ def convert_join_audio(source, movie, conversions, reference_path, folder, speak
                 # Nothing is written.
                 raise ValueError(f'{source.name}: ' + ' '.join(answer['reasons']))
             # Stop unless each one was agreed to; the unchanged original is never touched.
-            agree_to_losses(join_label_phrases(source, track, target, clip, movie=movie, speakers=speakers), progress, JOIN_SOUND_ADVICE)
+            agree_to_losses(phrases := join_label_phrases(source, track, target, clip, movie=movie, speakers=speakers), progress, JOIN_SOUND_ADVICE)
+            # Say which labels this clip does not keep, as agreed (D-515).
+            report_label_loss(source, target, phrases, Fraction((movie.get('format') or {}).get('duration') or 0), progress)
         # DTS: the gate refuses a label it cannot write (the ordinary dialogue level is the only one), and the night-mode values
         # it never writes are a loss the person must have agreed to (D-485, D-486).
         elif target['codec_name'] in ('dts', 'aac'):
@@ -29913,7 +30042,9 @@ def convert_join_audio(source, movie, conversions, reference_path, folder, speak
                 # Name the clip.
                 raise ValueError(f'{source.name}: ' + ' '.join(answer['reasons']))
             # Stop unless each loss was agreed to.
-            agree_to_losses(join_label_phrases(source, track, target, clip, movie=movie, speakers=speakers), progress, JOIN_SOUND_ADVICE)
+            agree_to_losses(phrases := join_label_phrases(source, track, target, clip, movie=movie, speakers=speakers), progress, JOIN_SOUND_ADVICE)
+            # Say which labels this clip does not keep, as agreed (D-515).
+            report_label_loss(source, target, phrases, Fraction((movie.get('format') or {}).get('duration') or 0), progress)
         # Only PCM and FLAC targets need the checks below.
         if not is_lossless_target(target['codec_name']):
             # Next conversion.
@@ -30008,6 +30139,8 @@ def convert_join_audio(source, movie, conversions, reference_path, folder, speak
                                              source, clip, movie, speakers)
             # ...and stop unless the person agreed to each setting the encoder cannot carry (D-044, D-113).
             agree_to_losses(lost, progress, JOIN_SOUND_ADVICE)
+            # ...say which labels this clip does not keep, as agreed (D-515)...
+            report_label_loss(source, target, lost, Fraction((movie.get('format') or {}).get('duration') or 0), progress)
             # ...remember them for the final check...
             wanted_settings[track['index']] = settings
             # ...and pass each as an ffmpeg option.
@@ -36491,7 +36624,10 @@ def build_join(sources, movies, trims, methods, attempt_folder, plan, early):
                     # Refuse a number that is not a clip.
                     raise ValueError('The clip chosen as the audio format to match is not in the list.')
                 # Compare every clip with the reference.
-                compared = [compare_join_clip(sources[i], movie, movies[reference], speakers, sources[reference], extension)
+                # Only clips strictly shorter than the matched one may lose labels the person agreed to (D-515).
+                shorter = join_shorter_clips([Fraction(m['format'].get('duration') or 0) for m in movies], reference)
+                compared = [compare_join_clip(sources[i], movie, movies[reference], speakers, sources[reference], extension,
+                                              shorter=i in shorter)
                             for i, movie in enumerate(movies)]
                 # The conversions each clip needs.
                 plans = [conversions for conversions, _ in compared]

@@ -756,7 +756,35 @@ def matrix_mark_loss(source_codec, speakers):
             'effect': MATRIX_LOSS_MIX if speakers == 'mix' else MATRIX_LOSS_KEEP, 'widened': True}
 
 
-def join_target_gate(track, settings, target, shape=True, widened=False, speakers='keep'):
+# The unique features that are only labels about the sound (dialogue level, and the service type, mixing level, room type and
+# copyright mark): a shorter clip may lose them when the person agrees (D-515). Marks, downmix levels and spatial sound never may.
+AGREEABLE_LABELS = ('dialnorm', 'details')
+
+
+def label_values(settings, feature):
+    """The labels of an agreeable feature (a member of AGREEABLE_LABELS) that `settings` state, as [(setting key, plain value)],
+    in a fixed order, for example [('dialnorm', '-27 dB')] or [('room_type', '1 (large room)')]. Used to word the loss
+    so the value is part of what the person agrees to (D-515)."""
+    found = []
+    if feature == 'dialnorm':
+        # The dialogue level, in dB (the ordinary -31 dB is not a stated label).
+        if settings.get('dialnorm', -31) != -31:
+            found.append(('dialnorm', f'{settings["dialnorm"]} dB'))
+    elif feature == 'details':
+        # Each detail the track states, in plain words.
+        if settings.get('audio_service_type'):
+            found.append(('audio_service_type', str(settings['audio_service_type'])))
+        if settings.get('mixing_level'):
+            found.append(('mixing_level', f'{settings["mixing_level"]} dB'))
+        if settings.get('room_type'):
+            room = {1: 'large room', 2: 'small room'}.get(settings['room_type'])
+            found.append(('room_type', str(settings['room_type']) + (f' ({room})' if room else '')))
+        if settings.get('copyright'):
+            found.append(('copyright', 'on'))
+    return found
+
+
+def join_target_gate(track, settings, target, shape=True, widened=False, speakers='keep', shorter=False):
     """May this probed audio `track` (with the frame `settings` read from it, {} when unknown) be turned into `target`
     (a key of JOIN_TARGET_CARRIES) so joined clips match? Returns {'allowed': bool, 'reasons': [plain sentences, empty
     when allowed], 'losses': [{heading, effect}] the person must agree to when allowed}. Spatial sound, a layout or rate
@@ -765,7 +793,9 @@ def join_target_gate(track, settings, target, shape=True, widened=False, speaker
     losses, never refusals (D-489). Sample rate is never changed here. With `shape=False` the speaker arrangement and
     sample rate are not judged (a caller that has its own checks for them passes it). With `widened=True` (a stereo track that
     is to get more speakers) the Dolby Surround or DTS Lt/Rt mark is never a refusal, for any target that cannot carry it: it is
-    a listed loss, worded for the speaker mode `speakers` (D-488)."""
+    a listed loss, worded for the speaker mode `speakers` (D-488). With `shorter=True` (the clip is strictly shorter than the
+    one being matched) the label-only features (AGREEABLE_LABELS) a lossy target cannot carry are listed losses with their
+    values, not refusals (D-515); every other feature still refuses."""
     entry = JOIN_TARGET_CARRIES.get(target)
     if entry is None:
         return {'allowed': False, 'reasons': [f'{target} is not a format a join can convert audio to.'], 'losses': []}
@@ -809,6 +839,13 @@ def join_target_gate(track, settings, target, shape=True, widened=False, speaker
             # Uncompressed targets keep the sound exactly, so a label they cannot hold is a listed loss, never a refusal (D-489).
             label_losses.append({'heading': feature_headings[feature],
                                  'effect': f'{name} cannot hold this track\'s {description}, so it is not kept.'})
+            continue
+        if shorter and feature in AGREEABLE_LABELS:
+            # A shorter clip may lose a label when the person agrees; each value is its own loss (D-515).
+            for key, value in label_values(settings, feature):
+                label_losses.append({'heading': f'{WORDS[key]} {value}', 'label': True,
+                                     'key': key, 'why': f'{name} cannot hold it',
+                                     'effect': f'{name} cannot hold this track\'s {WORDS[key]} ({value}), so it is not kept.'})
             continue
         reasons.append(f'{name} cannot keep this track\'s {description}, so this track is not converted to it.')
     if reasons:

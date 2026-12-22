@@ -83,10 +83,24 @@ class OfferedTests(unittest.TestCase):
             self.assertNotIn(0, [option['reference'] for option in result['options']], profile)
             self.assertIn('only plain DTS', ' '.join(result['differences']))
 
-    def test_a_dialogue_level_other_than_the_ordinary_one_blocks_dts_with_a_plain_reason(self):
+    def test_a_dialogue_level_other_than_the_ordinary_one_on_a_shorter_clip_is_a_listed_loss_to_agree_to(self):
+        # D-515: the Dolby clip (35 s) is shorter than the DTS clip being matched (5000 s), so its level is listed, not refused.
         result = check(DTS_5_1, AC3_5_1, settings=dict(PLAIN, dialnorm=-27))
+        first = result['options'][0]
+        self.assertEqual(first['reference'], 0)
+        self.assertIn('audio track 2: dialogue level -27 dB label in clip 2', [item['id'] for item in first['losses']])
+        self.assertIn('Labels not kept, for the shorter clips only', first['detail'])
+        self.assertIn('keeps its own labels', first['detail'])
+        self.assertIn(worker.LOSSLESS_FLAC, [option['reference'] for option in result['options']])
+
+    def test_a_dialogue_level_on_a_clip_that_is_not_shorter_still_blocks_dts_with_the_old_reason(self):
+        # Reversed lengths: the Dolby clip is the longer one, so it never loses a label, and DTS is not offered.
+        result = check(DTS_5_1, AC3_5_1, lengths=(35, 5000), settings=dict(PLAIN, dialnorm=-27))
         self.assertNotIn(0, [option['reference'] for option in result['options']])
         self.assertIn('DTS cannot keep this track\'s dialogue level (-27 dB)', ' '.join(result['differences']))
+        # Equal lengths are not "shorter" either.
+        result = check(DTS_5_1, AC3_5_1, lengths=(100, 100), settings=dict(PLAIN, dialnorm=-27))
+        self.assertNotIn(0, [option['reference'] for option in result['options']])
         # The lossless choices stay, with the level listed as a loss to agree to.
         self.assertIn(worker.LOSSLESS_FLAC, [option['reference'] for option in result['options']])
 

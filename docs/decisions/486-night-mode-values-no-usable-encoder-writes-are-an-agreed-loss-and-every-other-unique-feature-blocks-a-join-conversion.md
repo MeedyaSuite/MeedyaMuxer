@@ -8,6 +8,7 @@
 **Rules out:** blocking every conversion because of night-mode values; dropping any other listed feature silently.
 **Where:** plan `docs/plans/join-audio-match.md` (central "what each target carries" table and gate); issue #661 (not built yet).
 **Supersedes:** nothing.
+**Refined by:** [D-515](515-a-shorter-clip-may-lose-its-sound-labels-when-the-person-agrees.md) (a shorter clip may lose label-only features when the person agrees).
 **Related:** D-006, D-044, D-113, D-327, D-485.
 
 **Issue:** [#661](https://github.com/MeedyaSuite/MeedyaMuxer/issues/661)
