@@ -155,7 +155,7 @@ class NewInputTests(unittest.TestCase):
                         # The refusal text must say it cannot be done without re-encoding, which is the plain message shown at planning.
                         self.assertIn('without re-encoding', str(caught.exception))
 
-    # Scenario: transport-stream names (m2t, tp, trp) and program-stream names (evob, mod, tod, vro) go to all three outputs.
+    # Scenario: transport-stream names (m2t, tp, trp) and program-stream names (evob, mod, vro) plus the .tod transport stream go to all three outputs.
     # A failure means one of those extensions is no longer treated as copyable media.
     def test_names_of_transport_and_program_streams_copy_to_every_output(self):
         # Every listed name must copy to MKV, MP4 and MOV.
