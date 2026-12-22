@@ -6561,7 +6561,7 @@ def pixel_shapes_differ(first, second):
 # too (D-512). For each MKV clip whose video states its pixel shape and the wrapper states another, the clip's video track
 # is changed in place to the video's own shape (sample and display aspect ratio), and a plain note is recorded on the probe
 # (movie['shape_notes']) and in the track (track['own_shape']). A clip whose video states no shape, or cannot be read, is
-# left as the wrapper says. Inputs: sources, movies (join_probe results). Output: the notes, one text per changed clip.
+# left as the wrapper says. Only MPEG-2 video is covered (D-516). Inputs: sources, movies (join_probe results). Output: the notes, one text per changed clip.
 # Side effects: runs FFmpeg and FFprobe for each MKV clip with a readable video.
 def trust_video_own_shapes(sources, movies):
     # The plain notes to show.
@@ -6574,8 +6574,9 @@ def trust_video_own_shapes(sources, movies):
             continue
         # The first motion video track.
         video = next((track for track in movie['streams'] if is_motion_video(track)), None)
-        # No video, or a codec whose headers are not read.
-        if video is None or video.get('codec_name') not in picture_shapes.CODECS:
+        # No video, or not MPEG-2: only MPEG-2 is covered (D-516); for H.264 and HEVC a wrapper that differs from the video is
+        # usually a deliberate fix (mkvmerge --aspect-ratio) that players follow, so the difference stays a real one.
+        if video is None or video.get('codec_name') != 'mpeg2video':
             # Next clip.
             continue
         # What the video itself states.

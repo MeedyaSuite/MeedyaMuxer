@@ -202,5 +202,37 @@ class WrapperContradictsVideo(unittest.TestCase):
         self.assertEqual(movie['streams'][0]['display_aspect_ratio'], '4:3')
 
 
+# H.264 whose wrapper was deliberately fixed (D-516): the video says 4:3, the wrapper says 16:9.
+@unittest.skipUnless(READY and media.has_encoder('libx264'), 'FFmpeg with libx264 and MKVToolNix are needed')
+class WrapperFixedOverH264(unittest.TestCase):
+    # Scenario: only MPEG-2 trusts the video over the wrapper; an H.264 clip fixed with mkvmerge keeps the wrapper's word, so a
+    # join with a real 4:3 clip is refused as before D-512.
+    def test_h264_wrapper_difference_still_refused(self):
+        # Temporary folder.
+        folder = tempfile.TemporaryDirectory()
+        # Cleanup.
+        self.addCleanup(folder.cleanup)
+        # Its path.
+        base = Path(folder.name)
+        # A 720x480 H.264 clip whose video says 4:3 (pixel shape 8/9).
+        media.run(media.FFMPEG, '-v', 'error', '-nostdin', '-y', '-f', 'lavfi', '-i', 'testsrc2=size=720x480:rate=25', '-t', '2',
+                  '-vf', 'format=yuv420p,setsar=8/9', '-c:v', 'libx264', base / 'real43.mkv')
+        # The same clip with its wrapper set to 16:9.
+        subprocess.run([MKVMERGE, '-o', str(base / 'fixed169.mkv'), '--aspect-ratio', '0:16/9', str(base / 'real43.mkv')],
+                       check=True, capture_output=True)
+        # The two clips.
+        sources = [base / 'fixed169.mkv', base / 'real43.mkv']
+        # Probe them.
+        movies = [worker.join_probe(source) for source in sources]
+        # The rule leaves both alone.
+        self.assertEqual(worker.trust_video_own_shapes(sources, movies), [])
+        # The wrapper's word stands (mkvmerge stores 16:9 as 853x480 pixels).
+        self.assertEqual(movies[0]['streams'][0]['display_aspect_ratio'], '853:480')
+        # The join is refused for the picture shape.
+        result = worker.check_join_clips(sources, movies, [worker.Fraction(2)] * 2)
+        # Not ready.
+        self.assertFalse(result['ready'])
+
+
 if __name__ == '__main__':
     unittest.main()
