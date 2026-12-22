@@ -43,6 +43,7 @@ ARCH = subprocess.run(['/usr/bin/uname', '-m'], capture_output=True, text=True).
 # sheet's size is remembered between launches.
 SHEETS = {
     'ChapterEditorView': 'chapterEditor',
+    'DiscSheet': 'discSheet',
     'BlackBarsSheet': 'blackBars',
     'BlackBarsInVideoSheet': 'blackBarsInVideo',
     'ChapterBulkSheet': 'chapterBulk',

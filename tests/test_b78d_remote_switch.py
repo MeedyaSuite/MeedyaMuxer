@@ -50,7 +50,7 @@ class RemoteSwitchWiring(unittest.TestCase):
             self.assertIn('RemoteSecondViewSetting', block, flag)
         self.assertIn('environment[RemoteSecondViewSetting.environmentKey] = RemoteSecondViewSetting.isOn', app)
         self.assertIn('RemoteSecondViewSetting', read('PropertiesReading.swift'))
-        self.assertEqual(read('ChapterEditor.swift').count('RemoteSecondViewSetting.environmentKey'), 2)
+        self.assertEqual(read('ChapterEditor.swift').count('RemoteSecondViewSetting.environmentKey'), 3)  # reply, stream and lines each launch the worker
 
 
 if __name__ == '__main__':

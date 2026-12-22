@@ -75,8 +75,9 @@ class Wiring(unittest.TestCase):
         text = (ROOT / 'src' / 'apple' / 'ChapterEditor.swift').read_text(encoding='utf-8')
         # Cut from the start of the stream function to the end of the file, then stop at the next documented function.
         body = text[text.index('static func stream('):]
-        # Cut the text again at the next documented function so only the stream function's own body is searched.
-        body = body[:body.index('\n    /// Run a command with a JSON job')]
+        # Cut the text again at the next function (`lines` follows `stream`, and has its own wait) so only the stream
+        # function's own body is searched.
+        body = body[:body.index('\n    static func ', 10)]
         # Each name is a piece of the design: batching, reply reading, line splitting, cancel registration, stop flag.
         for needed in ('OutputBatcher', 'ChapterReplyReader', 'ChapterLineSplitter', 'registry.add(running)',
                        'registry.remove(running)', 'running.stopped'):

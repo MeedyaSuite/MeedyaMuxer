@@ -383,7 +383,7 @@ class SettingTests(unittest.TestCase):
         self.assertIn('Picker("FFmpeg to use"', app)
         self.assertIn('FFmpegChoiceSetting.workerBase()', app)
         editor = (ROOT / 'src' / 'apple' / 'ChapterEditor.swift').read_text(encoding='utf-8')
-        self.assertEqual(editor.count('FFmpegChoiceSetting.workerBase()'), 2)
+        self.assertEqual(editor.count('FFmpegChoiceSetting.workerBase()'), 3)  # reply, stream and lines each launch the worker
         self.assertEqual(ffmpeg_choice.CHOICE_VARIABLE, 'MEEDYA_FFMPEG_CHOICE')
         self.assertEqual(ffmpeg_choice.CHOICES, ('automatic', 'bundled', 'installed'))
 
