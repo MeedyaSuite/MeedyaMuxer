@@ -79,10 +79,12 @@ class NewInputTests(unittest.TestCase):
             shutil.copy(cls.folder / 'a.ts', cls.folder / name)
         # Make a short MPEG program stream (p.vob), the DVD style container.
         fixtures.make_program(cls.folder / 'p.vob')
-        # The program-stream aliases: HD DVD evob, camcorder mod and tod, and DVD-VR vro.
-        for name in ('p.evob', 'p.mod', 'p.tod', 'p.vro'):
+        # The program-stream aliases: HD DVD evob, camcorder mod, and DVD-VR vro.
+        for name in ('p.evob', 'p.mod', 'p.vro'):
             # Same bytes under each alias name.
             shutil.copy(cls.folder / 'p.vob', cls.folder / name)
+        # JVC camcorder .tod is a transport stream, not a program stream (D-511): same bytes as a.ts.
+        shutil.copy(cls.folder / 'a.ts', cls.folder / 'p.tod')
         # F4V (Flash MP4): H.264 video and AAC audio written with the f4v muxer.
         make((*VIDEO, *SOUND, '-c:v', 'libx264', '-c:a', 'aac', '-f', 'f4v'), cls.folder / 'x.f4v')
         # DivX is an AVI with MPEG-4 part 2 video and MP3 audio, so it is written as AVI and named .divx.

@@ -48,14 +48,18 @@ struct JoinClip: Identifiable, Hashable {
 enum MediaTools {
     /// The FFmpeg input option that names the format of a camcorder file outright (D-510).
     ///
-    /// Camcorder `.MOD`, `.TOD` and `.EVOB` files are MPEG program streams. A full FFmpeg also reads tracker music, whose
-    /// files end in `.mod`, so FFmpeg must never guess from these names. The worker does the same in src/engine/input_format.py.
+    /// Camcorder `.MOD` and `.EVOB` files are MPEG program streams; JVC `.TOD` files are MPEG-2 transport streams (D-511). A
+    /// full FFmpeg also reads tracker music, whose files end in `.mod`, so FFmpeg must never guess from these names. The worker does the same in src/engine/input_format.py.
     ///
     /// - Parameter file: the input file.
-    /// - Returns: `["-f", "mpeg"]` for those three names (any letter case), else an empty list.
+    /// - Returns: `["-f", "mpeg"]` for `.mod` and `.evob`, `["-f", "mpegts"]` for `.tod` (any letter case), else an empty list.
     static func inputFormat(for file: URL) -> [String] {
-        // The three names are compared in lower case.
-        ["mod", "tod", "evob"].contains(file.pathExtension.lowercased()) ? ["-f", "mpeg"] : []
+        // The three names are compared in lower case; .tod is a transport stream, the others program streams.
+        switch file.pathExtension.lowercased() {
+        case "mod", "evob": return ["-f", "mpeg"]
+        case "tod": return ["-f", "mpegts"]
+        default: return []
+        }
     }
 
     /// The installed program in the folders the worker searches ("full" Homebrew build first, since it has the most decoders).

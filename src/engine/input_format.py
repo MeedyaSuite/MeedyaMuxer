@@ -1,12 +1,14 @@
-# Tells FFmpeg that camcorder .MOD, .TOD and .EVOB files are MPEG program streams (D-510), whatever FFmpeg would guess.
+# Tells FFmpeg the container format of camcorder .MOD, .TOD and .EVOB files (D-510, D-511), whatever FFmpeg would guess.
 # Copyright © 2026 MWBM Partners. All rights reserved.
 
-"""Camcorder .MOD, .TOD and HD DVD .EVOB files are MPEG program streams, never tracker music or anything else.
+"""Camcorder .MOD, .TOD and HD DVD .EVOB files have a fixed container, never tracker music or anything else.
+
+.MOD and .EVOB are MPEG program streams (`-f mpeg`); JVC .TOD is an MPEG-2 transport stream (`-f mpegts`, D-511).
 
 A full FFmpeg (the private Plus build, D-499 to D-501) also holds libopenmpt and libmodplug, which play tracker music
 and claim files ending in .mod by their name. Left to guess from the name, FFmpeg then fails on a camcorder video
 (ffprobe: "Invalid data found"). So every FFmpeg or FFprobe command the engine starts for one of these names gets
-`-f mpeg` in front of its input, which names the format outright. Every other name is left exactly as it is.
+`-f <format>` in front of its input, which names the format outright. Every other name is left exactly as it is.
 """
 # How this file fits: remux_helper.py and media_analysis.py call install() once at start-up. It wraps subprocess.Popen, which
 # every FFmpeg and FFprobe command of the engine passes through (the engine has well over a hundred places that start one),
@@ -17,11 +19,12 @@ and claim files ending in .mod by their name. Left to guess from the name, FFmpe
 import os
 import subprocess
 
-# File-name endings (lower case) that always mean an MPEG program stream. Only these three: they are the names other
-# FFmpeg parts have been seen to claim or that no part reads reliably by name.
-PROGRAM_STREAM_NAMES = ('.mod', '.tod', '.evob')
-# The FFmpeg name of the MPEG program-stream format.
-FORMAT_NAME = 'mpeg'
+# File-name endings (lower case) mapped to the FFmpeg format name they always mean. Only these three: they are the names
+# other FFmpeg parts have been seen to claim or that no part reads reliably by name. .mod and .evob are program streams;
+# .tod (JVC) is a transport stream, and forcing `mpeg` on it makes the video vanish (D-511).
+FORMAT_BY_NAME = {'.mod': 'mpeg', '.tod': 'mpegts', '.evob': 'mpeg'}
+# The endings alone, for callers that only need to know whether a name is one of them.
+PROGRAM_STREAM_NAMES = tuple(FORMAT_BY_NAME)
 
 
 # True when the file name ends in one of the camcorder program-stream names (any letter case).
@@ -29,6 +32,17 @@ FORMAT_NAME = 'mpeg'
 def is_program_stream_name(name):
     # Only text can be a name; anything else (a number, None) is never one.
     return isinstance(name, str) and name.lower().endswith(PROGRAM_STREAM_NAMES)
+
+
+# The FFmpeg format name for a camcorder file name.
+# Input: a file name or path as text. Output: 'mpeg' or 'mpegts', or '' when the name is not one of the three.
+def format_for_name(name):
+    # Only text can be a name.
+    if not isinstance(name, str):
+        # Not a camcorder name.
+        return ''
+    # Match the ending, lower case.
+    return FORMAT_BY_NAME.get(os.path.splitext(name.lower())[1], '')
 
 
 # The program name without its folder, lower case, for telling FFmpeg and FFprobe from other programs.
@@ -43,13 +57,15 @@ def program_name(item):
 
 
 # The input-format option for one input file name.
-# Input: a file name or path. Output: ['-f', 'mpeg'] for the camcorder program-stream names, else an empty list.
+# Input: a file name or path. Output: ['-f', 'mpeg'] or ['-f', 'mpegts'] for the camcorder names, else an empty list.
 def input_format_options(name):
+    # The format for the name ('' when it is not one of the three).
+    format_name = format_for_name(os.fspath(name) if isinstance(name, os.PathLike) else name)
     # Only the three names get the option; everything else is left to FFmpeg's own detection.
-    return ['-f', FORMAT_NAME] if is_program_stream_name(os.fspath(name) if isinstance(name, os.PathLike) else name) else []
+    return ['-f', format_name] if format_name else []
 
 
-# Add `-f mpeg` before each input of an FFmpeg or FFprobe command whose file name is a camcorder program-stream name.
+# Add `-f mpeg` (or `-f mpegts` for .tod) before each input of an FFmpeg or FFprobe command whose file name is a camcorder program-stream name.
 # Input: a command as a list or tuple of arguments. Output: the same command when nothing needs adding, else a new list.
 def with_input_format(command):
     # Anything that is not a list of arguments (a shell string, say) is left alone.
@@ -77,12 +93,14 @@ def with_input_format(command):
             before_flag = position > 0 and items[position - 1] == '-i'
             # Position of the first item of this input's options group.
             anchor = len(built) - 1 if before_flag else len(built)
-            # An -f already in front of this input (given by the caller) is respected: nothing is added.
-            already = anchor >= 2 and built[anchor - 2] == '-f'
-            # Insert -f mpeg unless the caller named a format.
+            # The start of this input's options: just after the previous input (its -i and name), or the program itself.
+            group_start = max((i for i in range(len(built)) if i > 0 and built[i - 1] == '-i'), default=1)
+            # An -f anywhere in this input's options (given by the caller) is respected: nothing is added.
+            already = '-f' in built[group_start:anchor]
+            # Insert the format unless the caller named one.
             if not already:
                 # Put the option in front of the -i (or the name).
-                built[anchor:anchor] = ['-f', FORMAT_NAME]
+                built[anchor:anchor] = ['-f', format_for_name(os.fspath(item))]
         # Keep the item itself.
         built.append(item)
     # Return the changed list, or the original object when nothing changed.

@@ -9,3 +9,4 @@
 **Where:** `src/engine/remux_helper.py` (probe and every FFmpeg input path), `tests/test_new_inputs.py` (the three failing .mod cases must pass).
 **Refines:** [D-499](499-the-plus-ffmpeg-has-every-component-including-licence-restricted-ones-and-all-tests-run-against-it.md)
 **Supersedes:** none.
+**Refined by:** [D-511](511-jvc-tod-camcorder-files-are-transport-streams-so-only-mod-and-evob-are-opened-as-program-streams.md)
