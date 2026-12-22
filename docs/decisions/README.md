@@ -515,3 +515,4 @@ machine-detectable:
 | [D-512](512-a-join-trusts-the-video-s-own-picture-shape-when-the-mkv-wrapper-disagrees-and-says-so.md) | 2026-12-22 | A join trusts the video's own picture shape when the MKV wrapper disagrees, and says so | in force |
 | [D-513](513-mpeg-2-setup-data-the-video-repeats-inside-itself-is-not-compared-in-a-join.md) | 2026-12-22 | MPEG-2 setup data that the video repeats inside itself is not compared in a join | in force |
 | [D-514](514-the-run-log-starts-with-a-short-block-of-the-choices-made-for-the-join.md) | 2026-12-22 | The run log starts with a short block of the choices made for the join | in force |
+| [D-516](516-the-own-shape-rule-of-d-512-applies-to-mpeg-2-video-only.md) | 2026-12-22 | The own-shape rule of D-512 applies to MPEG-2 video only | in force |
