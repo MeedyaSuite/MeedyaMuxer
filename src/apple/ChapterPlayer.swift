@@ -126,7 +126,7 @@ final class SoundPlayback: @unchecked Sendable {
         process.executableURL = ffmpeg
         // Arguments: quiet logs, no stdin, seek to the start before opening the input (fast), the file, first audio stream only
         // (the "?" makes a file with no audio stream not an error), no pictures, stereo, 48 kHz, raw f32 little-endian to stdout.
-        process.arguments = ["-v", "error", "-nostdin", "-ss", String(format: "%.6f", max(seconds, 0)), "-i", source.path,
+        process.arguments = ["-v", "error", "-nostdin", "-ss", String(format: "%.6f", max(seconds, 0))] + MediaTools.inputFormat(for: source) + ["-i", source.path,
                              "-map", "0:a:0?", "-vn", "-ac", "2", "-ar", "48000", "-f", "f32le", "pipe:1"]
         // FFmpeg's decoded sound goes into the pipe.
         process.standardOutput = pipe

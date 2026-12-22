@@ -51,6 +51,10 @@ import time
 
 # ffmpeg_choice: sibling module that decides which FFmpeg folder is used, so this helper and the remux worker agree.
 import ffmpeg_choice
+# input_format: tells FFmpeg that camcorder .MOD/.TOD/.EVOB files are MPEG program streams (D-510).
+import input_format
+# Wrap subprocess.Popen once, so every FFmpeg and FFprobe command of this process names the format of camcorder files.
+input_format.install()
 
 # Lengths in seconds of the stretches over which the lowest and highest bit rates are measured (1 second and 10
 # seconds).
