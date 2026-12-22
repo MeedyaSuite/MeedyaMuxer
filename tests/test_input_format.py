@@ -22,11 +22,12 @@ class InputFormatTests(unittest.TestCase):
     # A failure means FFmpeg could again guess a camcorder file wrongly from its name.
     def test_the_three_names_get_the_option_before_the_input(self):
         # Each name, in lower and upper case.
-        for name in ('a.mod', 'A.MOD', 'b.tod', 'c.EVOB', '/x y/clip.Mod'):
+        for name, fmt in (('a.mod', 'mpeg'), ('A.MOD', 'mpeg'), ('b.tod', 'mpegts'), ('B.TOD', 'mpegts'),
+                          ('c.EVOB', 'mpeg'), ('/x y/clip.Mod', 'mpeg')):
             # An ffmpeg command with the input in the middle.
             result = input_format.with_input_format(['ffmpeg', '-nostdin', '-i', name, '-c', 'copy', 'out.mkv'])
-            # The option sits directly before -i.
-            self.assertEqual(result, ['ffmpeg', '-nostdin', '-f', 'mpeg', '-i', name, '-c', 'copy', 'out.mkv'])
+            # The option sits directly before -i; .tod is a transport stream (D-511).
+            self.assertEqual(result, ['ffmpeg', '-nostdin', '-f', fmt, '-i', name, '-c', 'copy', 'out.mkv'])
 
     # Scenario: other names are never touched, and the same list object comes back.
     # A failure means behaviour changed for ordinary files.
@@ -60,7 +61,7 @@ class InputFormatTests(unittest.TestCase):
                          ['/a/ffprobe-fdk', '-v', 'error', '-of', 'json', '-f', 'mpeg', 'p.mod'])
         # -i form.
         self.assertEqual(input_format.with_input_format(['ffprobe', '-i', 'p.tod', '-of', 'json']),
-                         ['ffprobe', '-f', 'mpeg', '-i', 'p.tod', '-of', 'json'])
+                         ['ffprobe', '-f', 'mpegts', '-i', 'p.tod', '-of', 'json'])
         # ffmpeg-fdk.
         self.assertEqual(input_format.with_input_format(['ffmpeg-fdk', '-i', 'p.evob']), ['ffmpeg-fdk', '-f', 'mpeg', '-i', 'p.evob'])
 
@@ -69,11 +70,40 @@ class InputFormatTests(unittest.TestCase):
     def test_several_inputs_and_an_explicit_format(self):
         # Two camcorder inputs and one ordinary.
         self.assertEqual(input_format.with_input_format(['ffmpeg', '-i', 'a.mod', '-i', 'b.mkv', '-i', 'c.tod', 'o.mkv']),
-                         ['ffmpeg', '-f', 'mpeg', '-i', 'a.mod', '-i', 'b.mkv', '-f', 'mpeg', '-i', 'c.tod', 'o.mkv'])
+                         ['ffmpeg', '-f', 'mpeg', '-i', 'a.mod', '-i', 'b.mkv', '-f', 'mpegts', '-i', 'c.tod', 'o.mkv'])
         # An explicit -f for this input is kept, with nothing added.
         explicit = ['ffmpeg', '-f', 'mpegts', '-i', 'a.mod', 'o.mkv']
         # Unchanged.
         self.assertIs(input_format.with_input_format(explicit), explicit)
+        # A caller's -f earlier in the options, with other options in between, is respected too.
+        spaced = ['ffmpeg', '-f', 'mpegts', '-probesize', '5M', '-analyzeduration', '5M', '-i', 'a.mod', 'o.mkv']
+        # Unchanged.
+        self.assertIs(input_format.with_input_format(spaced), spaced)
+        # But an -f given for an EARLIER input does not stop the later camcorder input being set.
+        self.assertEqual(input_format.with_input_format(['ffmpeg', '-f', 'matroska', '-i', 'a.mkv', '-i', 'b.mod', 'o.mkv']),
+                         ['ffmpeg', '-f', 'matroska', '-i', 'a.mkv', '-f', 'mpeg', '-i', 'b.mod', 'o.mkv'])
+
+    # Scenario: a real JVC-style transport-stream .tod keeps its video through the wrapper (D-511).
+    # A failure means forcing the wrong container would make the video vanish again. Skipped without Homebrew FFmpeg.
+    def test_real_transport_stream_tod_keeps_its_video(self):
+        # The Homebrew pair.
+        ffmpeg, ffprobe = '/opt/homebrew/bin/ffmpeg', '/opt/homebrew/bin/ffprobe'
+        # No FFmpeg here: nothing to prove.
+        if not (os.path.exists(ffmpeg) and os.path.exists(ffprobe)):
+            self.skipTest('Homebrew FFmpeg not installed')
+        # A name with a space, like real folders.
+        with tempfile.TemporaryDirectory() as folder:
+            # The made-up camcorder file.
+            tod = os.path.join(folder, 't s.tod')
+            # Two seconds of test picture and tone as MPEG-2 video and MP2 audio in a transport stream.
+            subprocess.run([ffmpeg, '-v', 'error', '-f', 'lavfi', '-i', 'testsrc=d=2', '-f', 'lavfi', '-i', 'sine=d=2',
+                            '-c:v', 'mpeg2video', '-c:a', 'mp2', '-f', 'mpegts', tod], check=True)
+            # Probe through the wrapper.
+            out = subprocess.run([ffprobe, '-v', 'error', '-show_entries', 'stream=codec_type', '-of', 'csv=p=0', tod],
+                                 capture_output=True, text=True).stdout.split()
+            # Both streams are seen.
+            self.assertIn('video', out)
+            self.assertIn('audio', out)
 
     # Scenario: the wrapper really sits on subprocess, so a command started by any engine code is changed.
     # A failure means the wrapper is not installed when the worker is imported.

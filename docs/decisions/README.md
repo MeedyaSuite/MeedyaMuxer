@@ -511,3 +511,4 @@ machine-detectable:
 | [D-508](508-the-plus-internal-meedyamuxer-always-includes-libdvdcss.md) | 2026-12-22 | The Plus internal MeedyaMuxer always includes libdvdcss | in force |
 | [D-509](509-libdvdcss-is-built-and-packaged-with-the-full-ffmpeg-in-ffmpeg-complete.md) | 2026-12-22 | libdvdcss is built and packaged with the full FFmpeg in FFmpeg-complete | in force |
 | [D-510](510-camcorder-mod-tod-and-evob-files-are-opened-as-video-and-never-guessed-from-the-name.md) | 2026-12-22 | Camcorder .MOD, .TOD and .EVOB files are opened as video and never guessed from the file name | in force |
+| [D-511](511-jvc-tod-camcorder-files-are-transport-streams-so-only-mod-and-evob-are-opened-as-program-streams.md) | 2026-12-22 | JVC .TOD camcorder files are transport streams, so only .MOD and .EVOB are opened as program streams | in force |
