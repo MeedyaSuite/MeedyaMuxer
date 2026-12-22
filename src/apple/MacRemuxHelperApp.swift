@@ -8460,7 +8460,7 @@ final class Workflow: ObservableObject {
         // be checked, what was never examined) so the worker never treats an Auro-3D track as less protected.
         var options: [String: Any] = ["sources": sources.map(\.path), "destination": output.path, "trims": trims,
                                       // The Setting "When joined audio must be converted, pre-select", so the Run Log can show it (D-514).
-                                      "audioPreselect": JoinAudioChoice.setting(stored: audioPreselect),
+                                      "audioPreselect": JoinAudioChoice.setting(stored: UserDefaults.standard.string(forKey: JoinAudioChoice.key)),
                                       // Make a picture for each chapter without one when the output is an MP4 or MOV (D-370, Settings, Chapters).
                                       "chapterPictures": ChapterPictureSettings.automatic,
                                       // Whether starts must be frame-exact for each container, taken from the saved Start setting for that extension.
