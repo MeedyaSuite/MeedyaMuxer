@@ -103,7 +103,7 @@ fi
 
 # Pass 1: the whole suite (or the named modules) with the FFmpeg on PATH.
 say "pass 1: $(ffmpeg -version 2>/dev/null | head -1)"
-if (( $# )); then /usr/bin/python3 -B -m unittest -v "${@/#/tests.}"; else /usr/bin/python3 -B -m unittest -v discover -s tests; fi
+if (( $# )); then /usr/bin/python3 -B -m unittest -v "${@/#/tests.}"; else /usr/bin/python3 -B -m unittest discover -v -s tests; fi
 status1=$?
 
 # Pass 2: the modules whose tests need zscale, against an FFmpeg that has it.
