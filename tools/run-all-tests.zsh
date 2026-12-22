@@ -8,7 +8,10 @@
 #   MEEDYA_LARGE_TESTS   set to 1 (about 5 GB of sparse files; set it to 0 beforehand to leave the big-file tests out).
 #   AppleAudioCopy       compiled into build/MeedyaMuxer.app/Contents/MacOS when missing (build/ is git-ignored; no signing, no notarising).
 #   MEEDYA_3D_SAMPLE     only passed through if you set it to a real two-view MP4 or MOV (with two sample descriptions); it cannot be made up.
-#   zscale FFmpeg        a second pass runs the zscale-dependent test modules against an FFmpeg built with libzimg (see below).
+#   Plus FFmpeg         the private MeedyaMuxer Plus FFmpeg (FDK AAC, Opus, IAMF, zscale; D-333, D-423) is the FFmpeg for ALL tests (owner rule, 22 December 2026:
+#                        internal tests use the Plus build, which carries the licence-restricted parts). Found in $MEEDYA_PLUS_FFMPEG_DIR, build/release/MeedyaMuxerPlus,
+#                        build/test (here or in the main checkout); MEEDYA_PLUS_FFMPEG=0 turns it off. If it is absent the script says so and uses the FFmpeg on PATH.
+#   zscale FFmpeg        a second pass runs the zscale-dependent test modules against another FFmpeg with libzimg, ONLY when the main FFmpeg has no zscale (see below).
 # How this file fits: it wraps tools/test-with-ffmpeg.zsh's idea (scratch HOME and TMPDIR, D-200) for the full run. The main pass uses the
 # ordinary FFmpeg on PATH (Homebrew's, which has no zscale). The second pass uses an FFmpeg with zscale, looked for in this order:
 # $MEEDYA_ZSCALE_FFMPEG_DIR, build/tool-builds/zscale-ffmpeg/bin (here or in the main checkout), Homebrew's keg-only ffmpeg-full, then PATH.
@@ -78,6 +81,22 @@ else unset MEEDYA_3D_SAMPLE; say "NOT SET: MEEDYA_3D_SAMPLE (a real two-view MP4
 export HOME="$scratch/home" TMPDIR="$scratch/tmp" PYTHONPATH="$root/src/engine:$root/tests"
 cd "$root"
 
+# 6. The Plus FFmpeg: ffmpeg-fdk and ffprobe-fdk are linked as ffmpeg and ffprobe in a scratch folder, which is named in MEEDYA_FFMPEG_DIR and put first on PATH.
+plusdir=
+if [[ "${MEEDYA_PLUS_FFMPEG:-1}" != 0 ]]; then
+  for d in "${MEEDYA_PLUS_FFMPEG_DIR:-}" "$root/build/release/MeedyaMuxerPlus/MeedyaMuxer.app/Contents/MacOS" "$main/build/release/MeedyaMuxerPlus/MeedyaMuxer.app/Contents/MacOS" \
+           "$root/build/test/MeedyaMuxerPlus.app/Contents/MacOS" "$main/build/test/MeedyaMuxerPlus.app/Contents/MacOS"; do
+    [[ -n "$d" && -x "$d/ffmpeg-fdk" && -x "$d/ffprobe-fdk" ]] && { plusdir=$d; break }
+  done
+  if [[ -n "$plusdir" ]]; then
+    mkdir "$scratch/plus-bin" && ln -s "$plusdir/ffmpeg-fdk" "$scratch/plus-bin/ffmpeg" && ln -s "$plusdir/ffprobe-fdk" "$scratch/plus-bin/ffprobe"
+    export MEEDYA_FFMPEG_DIR="$scratch/plus-bin" PATH="$scratch/plus-bin:$PATH"
+    say "Plus FFmpeg for all tests: $plusdir"
+  else
+    say "NOT FOUND: the Plus FFmpeg (ffmpeg-fdk and ffprobe-fdk in a MeedyaMuxerPlus app); using the FFmpeg on PATH, so tests that need its parts will skip"
+  fi
+fi
+
 # Pass 1: the whole suite (or the named modules) with the FFmpeg on PATH.
 say "pass 1: $(ffmpeg -version 2>/dev/null | head -1)"
 if (( $# )); then /usr/bin/python3 -B -m unittest "${@/#/tests.}"; else /usr/bin/python3 -B -m unittest discover -s tests; fi
@@ -91,7 +110,9 @@ if [[ -z "$zdir" ]]; then
   done
 fi
 status2=0
-if [[ -n "$zdir" ]]; then
+if ffmpeg -hide_banner -filters 2>/dev/null | grep -q zscale; then
+  say "pass 2 not needed: the FFmpeg used in pass 1 has zscale"
+elif [[ -n "$zdir" ]]; then
   say "pass 2 (zscale): $zdir"
   MEEDYA_FFMPEG_DIR="$zdir" PATH="$zdir:$PATH" /usr/bin/python3 -B -m unittest -v tests.test_b84_suggest_pictures tests.test_chapter_pictures_grab
   status2=$?
