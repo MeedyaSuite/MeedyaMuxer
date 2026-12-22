@@ -10,7 +10,7 @@
 #   MEEDYA_3D_SAMPLE     only passed through if you set it to a real two-view MP4 or MOV (with two sample descriptions); it cannot be made up.
 #   Plus FFmpeg         the private MeedyaMuxer Plus FFmpeg (FDK AAC, Opus, IAMF, zscale; D-333, D-423) is the FFmpeg for ALL tests (owner rule, 22 December 2026:
 #                        internal tests use the Plus build, which carries the licence-restricted parts). Found in $MEEDYA_PLUS_FFMPEG_DIR, build/release/MeedyaMuxerPlus,
-#                        build/test (here or in the main checkout); MEEDYA_PLUS_FFMPEG=0 turns it off. If it is absent the script says so and uses the FFmpeg on PATH.
+#                        build/test (here or in the main checkout); MEEDYA_PLUS_FFMPEG=0 turns it off. If it is absent, or lacks libx264/libx265 (the test files are made with them), the script says so and uses the FFmpeg on PATH.
 #   zscale FFmpeg        a second pass runs the zscale-dependent test modules against another FFmpeg with libzimg, ONLY when the main FFmpeg has no zscale (see below).
 # How this file fits: it wraps tools/test-with-ffmpeg.zsh's idea (scratch HOME and TMPDIR, D-200) for the full run. The main pass uses the
 # ordinary FFmpeg on PATH (Homebrew's, which has no zscale). The second pass uses an FFmpeg with zscale, looked for in this order:
@@ -88,7 +88,11 @@ if [[ "${MEEDYA_PLUS_FFMPEG:-1}" != 0 ]]; then
            "$root/build/test/MeedyaMuxerPlus.app/Contents/MacOS" "$main/build/test/MeedyaMuxerPlus.app/Contents/MacOS"; do
     [[ -n "$d" && -x "$d/ffmpeg-fdk" && -x "$d/ffprobe-fdk" ]] && { plusdir=$d; break }
   done
-  if [[ -n "$plusdir" ]]; then
+  # The test files are made with libx264 and libx265, so a Plus FFmpeg without them cannot run the suite (checked on 22 December 2026: the Plus build has neither).
+  if [[ -n "$plusdir" ]] && ! { "$plusdir/ffmpeg-fdk" -hide_banner -encoders 2>/dev/null | grep -qw libx264 && "$plusdir/ffmpeg-fdk" -hide_banner -encoders 2>/dev/null | grep -qw libx265 }; then
+    say "The Plus FFmpeg at $plusdir has no libx264/libx265, which the tests need to make their video files; using the FFmpeg on PATH until Plus is rebuilt with every component"
+    plusdir=
+  elif [[ -n "$plusdir" ]]; then
     mkdir "$scratch/plus-bin" && ln -s "$plusdir/ffmpeg-fdk" "$scratch/plus-bin/ffmpeg" && ln -s "$plusdir/ffprobe-fdk" "$scratch/plus-bin/ffprobe"
     export MEEDYA_FFMPEG_DIR="$scratch/plus-bin" PATH="$scratch/plus-bin:$PATH"
     say "Plus FFmpeg for all tests: $plusdir"
