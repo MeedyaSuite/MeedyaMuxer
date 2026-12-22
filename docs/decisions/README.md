@@ -503,3 +503,4 @@ machine-detectable:
 | [D-500](500-the-plus-ffmpeg-also-includes-libass-libbluray-and-srt-and-the-same-rule-binds-meedyaconverter.md) | 2026-12-22 | The Plus FFmpeg also includes libass, libbluray and SRT, and the same rule binds MeedyaConverter | in force |
 | [D-501](501-every-internal-qa-build-of-every-meedyasuite-product-carries-every-ffmpeg-component-now-and-in-future.md) | 2026-12-22 | Every internal QA build of every MeedyaSuite product carries every FFmpeg component, now and in future | in force |
 | [D-502](502-ffmpeg-complete-is-the-private-home-of-the-full-ffmpeg-builds-for-every-platform.md) | 2026-12-22 | FFmpeg-complete is the private home of the full FFmpeg builds for every platform | in force |
+| [D-503](503-ffmpeg-complete-watches-for-ffmpeg-releases-and-builds-every-platform-automatically-and-apps-fetch-from-it.md) | 2026-12-22 | FFmpeg-complete watches for FFmpeg releases and builds every platform automatically; apps fetch from it | in force |
