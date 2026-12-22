@@ -8,4 +8,5 @@
 **Rules out:** leaving a component out of the Plus FFmpeg because it is not used yet; publishing any Plus or internal-QA build.
 **Where:** `tools/build-plus-ffmpeg.zsh`, `BuildApp.command` (the Plus copy); a MeedyaConverter issue for that project.
 **Refines:** [D-499](499-the-plus-ffmpeg-has-every-component-including-licence-restricted-ones-and-all-tests-run-against-it.md)
-**Supersedes:** none. Refined by [D-501](501-every-internal-qa-build-of-every-meedyasuite-product-carries-every-ffmpeg-component-now-and-in-future.md) (all components, all products, now and in future).
+**Supersedes:** none.
+**Refined by:** [D-501](501-every-internal-qa-build-of-every-meedyasuite-product-carries-every-ffmpeg-component-now-and-in-future.md) (all components, all products, now and in future).

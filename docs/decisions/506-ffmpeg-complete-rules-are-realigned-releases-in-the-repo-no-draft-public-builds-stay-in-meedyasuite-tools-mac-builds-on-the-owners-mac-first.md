@@ -12,4 +12,4 @@
 **Rules out:** draft-only releases; per-release approval for FFmpeg-complete; the public licence-clean build living in FFmpeg-complete; hand-only Mac builds as the only route (D-426 no longer applies there).
 **Where:** FFmpeg-complete issues #10 and #11; MeedyaSuite-tools issue (timing and bad-build prevention).
 **Refines:** [D-505](505-ffmpeg-complete-builds-wait-at-least-7-days-after-a-release-and-are-made-within-30-days.md), [D-502](502-ffmpeg-complete-is-the-private-home-of-the-full-ffmpeg-builds-for-every-platform.md)
-**Supersedes:** none of this repository's decisions; it overrides FFmpeg-complete's own D-001 and D-426 where they differ.
+**Supersedes:** none of this repository's decisions. It overrides, for FFmpeg-complete only, that repository's own earlier rules on draft-only releases and hand-only Mac builds.

@@ -8,4 +8,5 @@
 **Rules out:** testing against the Homebrew `ffmpeg` or the standard app's FFmpeg when the Plus FFmpeg is available; treating a component missing from the Plus FFmpeg as normal; publishing the Plus copy or its FFmpeg.
 **Where:** `tools/run-all-tests.zsh` (tests use the Plus FFmpeg); the Plus FFmpeg build scripts and `BuildApp.command` (the Plus copy). A Plus FFmpeg that still lacks components is tracked as a GitHub issue.
 **Refines:** [D-333](333-every-build-also-makes-a-private-meedyamuxer-plus-copy-that-is-never-published.md), [D-436](436-the-plus-apps-bundled-ffmpeg-is-the-private-fdk-pair-when-present.md)
-**Supersedes:** none. Refined by [D-500](500-the-plus-ffmpeg-also-includes-libass-libbluray-and-srt-and-the-same-rule-binds-meedyaconverter.md) (libass, libbluray and SRT are in too).
+**Supersedes:** none.
+**Refined by:** [D-500](500-the-plus-ffmpeg-also-includes-libass-libbluray-and-srt-and-the-same-rule-binds-meedyaconverter.md) (libass, libbluray and SRT are in too).

@@ -8,4 +8,5 @@
 **Rules out:** each app growing its own separate full-FFmpeg recipe without reference to FFmpeg-complete; giving the builds to anyone but the owner.
 **Where:** FFmpeg-complete issue #10 (Plus FFmpeg) and its docs/PLUS-FFMPEG.md; MeedyaMuxer issue #674.
 **Refines:** [D-501](501-every-internal-qa-build-of-every-meedyasuite-product-carries-every-ffmpeg-component-now-and-in-future.md)
-**Supersedes:** none. Refined by [D-503](503-ffmpeg-complete-watches-for-ffmpeg-releases-and-builds-every-platform-automatically-and-apps-fetch-from-it.md) (automatic builds; apps fetch from it).
+**Supersedes:** none.
+**Refined by:** [D-503](503-ffmpeg-complete-watches-for-ffmpeg-releases-and-builds-every-platform-automatically-and-apps-fetch-from-it.md) (automatic builds; apps fetch from it).
