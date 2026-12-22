@@ -9,7 +9,7 @@
 #   AppleAudioCopy       compiled into build/MeedyaMuxer.app/Contents/MacOS when missing (build/ is git-ignored; no signing, no notarising).
 #   MEEDYA_3D_SAMPLE     only passed through if you set it to a real two-view MP4 or MOV (with two sample descriptions); it cannot be made up.
 #   Plus FFmpeg         the private MeedyaMuxer Plus FFmpeg (FDK AAC, Opus, IAMF, zscale; D-333, D-423) is the FFmpeg for ALL tests (owner rule, 22 December 2026:
-#                        internal tests use the Plus build, which carries the licence-restricted parts). Found in $MEEDYA_PLUS_FFMPEG_DIR, build/release/MeedyaMuxerPlus,
+#                        internal tests use the Plus build, which carries the licence-restricted parts). Found in $MEEDYA_PLUS_FFMPEG_DIR, build/tool-builds/plus-ffmpeg-full/bin (made by tools/build-plus-ffmpeg.zsh, the full one with x264, x265, mp3, SVT-AV1, zscale and the rest), build/release/MeedyaMuxerPlus,
 #                        build/test (here or in the main checkout); MEEDYA_PLUS_FFMPEG=0 turns it off. If it is absent, or lacks libx264/libx265 (the test files are made with them), the script says so and uses the FFmpeg on PATH.
 #   zscale FFmpeg        a second pass runs the zscale-dependent test modules against another FFmpeg with libzimg, ONLY when the main FFmpeg has no zscale (see below).
 # How this file fits: it wraps tools/test-with-ffmpeg.zsh's idea (scratch HOME and TMPDIR, D-200) for the full run. The main pass uses the
@@ -84,7 +84,7 @@ cd "$root"
 # 6. The Plus FFmpeg: ffmpeg-fdk and ffprobe-fdk are linked as ffmpeg and ffprobe in a scratch folder, which is named in MEEDYA_FFMPEG_DIR and put first on PATH.
 plusdir=
 if [[ "${MEEDYA_PLUS_FFMPEG:-1}" != 0 ]]; then
-  for d in "${MEEDYA_PLUS_FFMPEG_DIR:-}" "$root/build/release/MeedyaMuxerPlus/MeedyaMuxer.app/Contents/MacOS" "$main/build/release/MeedyaMuxerPlus/MeedyaMuxer.app/Contents/MacOS" \
+  for d in "${MEEDYA_PLUS_FFMPEG_DIR:-}" "$root/build/tool-builds/plus-ffmpeg-full/bin" "$main/build/tool-builds/plus-ffmpeg-full/bin" "$root/build/release/MeedyaMuxerPlus/MeedyaMuxer.app/Contents/MacOS" "$main/build/release/MeedyaMuxerPlus/MeedyaMuxer.app/Contents/MacOS" \
            "$root/build/test/MeedyaMuxerPlus.app/Contents/MacOS" "$main/build/test/MeedyaMuxerPlus.app/Contents/MacOS"; do
     [[ -n "$d" && -x "$d/ffmpeg-fdk" && -x "$d/ffprobe-fdk" ]] && { plusdir=$d; break }
   done
