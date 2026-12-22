@@ -512,3 +512,6 @@ machine-detectable:
 | [D-509](509-libdvdcss-is-built-and-packaged-with-the-full-ffmpeg-in-ffmpeg-complete.md) | 2026-12-22 | libdvdcss is built and packaged with the full FFmpeg in FFmpeg-complete | in force |
 | [D-510](510-camcorder-mod-tod-and-evob-files-are-opened-as-video-and-never-guessed-from-the-name.md) | 2026-12-22 | Camcorder .MOD, .TOD and .EVOB files are opened as video and never guessed from the file name | in force |
 | [D-511](511-jvc-tod-camcorder-files-are-transport-streams-so-only-mod-and-evob-are-opened-as-program-streams.md) | 2026-12-22 | JVC .TOD camcorder files are transport streams, so only .MOD and .EVOB are opened as program streams | in force |
+| [D-512](512-a-join-trusts-the-video-s-own-picture-shape-when-the-mkv-wrapper-disagrees-and-says-so.md) | 2026-12-22 | A join trusts the video's own picture shape when the MKV wrapper disagrees, and says so | in force |
+| [D-513](513-mpeg-2-setup-data-the-video-repeats-inside-itself-is-not-compared-in-a-join.md) | 2026-12-22 | MPEG-2 setup data that the video repeats inside itself is not compared in a join | in force |
+| [D-514](514-the-run-log-starts-with-a-short-block-of-the-choices-made-for-the-join.md) | 2026-12-22 | The run log starts with a short block of the choices made for the join | in force |

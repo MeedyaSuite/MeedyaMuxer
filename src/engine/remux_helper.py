@@ -6522,6 +6522,100 @@ def refuse_unequal_setup_in_a_shape(lists):
                                  'Nothing was joined. Join clips of one shape first, or re-encode one of them.')
 
 
+# The pixel shape (sample aspect ratio) a clip's video states inside itself, read from its first picture's own headers,
+# not from the file wrapper (D-512). Input: the clip path and its video track (a probe dict). Output: (readable, ratio):
+# readable is False when the first picture could not be read (then nothing can be said); ratio is a Fraction, or None when the
+# video states none. Runs FFmpeg and FFprobe once each.
+def video_own_pixel_shape(source, video):
+    # The codec name of that video track.
+    codec = video.get('codec_name')
+    # Only codecs picture_shapes can read inside the video.
+    if codec not in picture_shapes.CODECS:
+        # Nothing to read.
+        return False, None
+    # The ffmpeg output format (writer) and the ffprobe input format (reader) for this codec's raw stream.
+    writer, reader = picture_shapes.STREAM_FORMS[codec]
+    # Extract the first video frame as a raw video stream into memory (stdout), copying without re-encoding.
+    result = subprocess.run((tool('ffmpeg'), '-v', 'error', '-nostdin', '-i', str(source), '-map', f'0:{video["index"]}',
+                             '-c', 'copy', '-frames:v', '1', *picture_shapes.stream_conversion(codec),
+                             '-f', writer, '-'), capture_output=True)
+    # If that failed or gave nothing, nothing can be said.
+    if result.returncode or not result.stdout:
+        # Unreadable.
+        return False, None
+    # Run ffprobe on that raw stream (read from stdin, '-') to learn the pixel aspect ratio stated inside the video.
+    probed = subprocess.run((tool('ffprobe'), '-v', 'error', '-f', reader, '-show_entries', 'stream=sample_aspect_ratio',
+                             '-of', 'csv=p=0', '-'), input=result.stdout, capture_output=True)
+    # Turn the printed text into an exact ratio; None if not stated.
+    return True, picture_shapes.ratio(probed.stdout.decode(errors='replace').strip().split(',')[0])
+
+
+# Whether two pixel shapes are one shape: a wrapper states a display size in whole pixels (NTSC 16:9 as 853x480), so 853:720
+# and 32:27 are one shape. They differ when more than half a percent (5/1000) apart. Inputs: two Fractions. Output: bool.
+def pixel_shapes_differ(first, second):
+    # Differ by more than half a percent of the first.
+    return first != second and abs(first - second) > Fraction(5, 1000) * first
+
+
+# A clip's MKV wrapper may state a picture shape that its own video contradicts; players follow the video, so the join does
+# too (D-512). For each MKV clip whose video states its pixel shape and the wrapper states another, the clip's video track
+# is changed in place to the video's own shape (sample and display aspect ratio), and a plain note is recorded on the probe
+# (movie['shape_notes']) and in the track (track['own_shape']). A clip whose video states no shape, or cannot be read, is
+# left as the wrapper says. Inputs: sources, movies (join_probe results). Output: the notes, one text per changed clip.
+# Side effects: runs FFmpeg and FFprobe for each MKV clip with a readable video.
+def trust_video_own_shapes(sources, movies):
+    # The plain notes to show.
+    notes = []
+    # Go through each clip.
+    for source, movie in zip(sources, movies):
+        # Only Matroska wrappers (WebM included) are covered; MP4 and MOV keep the shape route (refuse_container_only_shapes).
+        if 'matroska' not in str(movie.get('format', {}).get('format_name', '')).split(','):
+            # Next clip.
+            continue
+        # The first motion video track.
+        video = next((track for track in movie['streams'] if is_motion_video(track)), None)
+        # No video, or a codec whose headers are not read.
+        if video is None or video.get('codec_name') not in picture_shapes.CODECS:
+            # Next clip.
+            continue
+        # What the video itself states.
+        readable, inside = video_own_pixel_shape(source, video)
+        # Nothing stated or unreadable: the wrapper stays the only word.
+        if not readable or inside is None:
+            # Next clip.
+            continue
+        # What the wrapper states (square when absent).
+        stated = picture_shapes.ratio(video.get('sample_aspect_ratio')) or Fraction(1)
+        # The same shape: nothing to do.
+        if not pixel_shapes_differ(inside, stated):
+            # Next clip.
+            continue
+        # The display shape the video's pixel shape gives for the stored size.
+        display = Fraction(int(video['width']), int(video['height'])) * inside
+        # What the wrapper said, for the note.
+        before = video.get('display_aspect_ratio') or f'{stated.numerator}:{stated.denominator}'
+        # Change the track to the video's own shape.
+        video['sample_aspect_ratio'] = f'{inside.numerator}:{inside.denominator}'
+        # And its display shape.
+        video['display_aspect_ratio'] = f'{display.numerator}:{display.denominator}'
+        # Remember what changed so the join can write it and say it.
+        video['own_shape'] = {'wrapper': before, 'video': video['display_aspect_ratio']}
+        # The plain note.
+        note = (f'{source.name} is marked {before} in its file wrapper, but its video says '
+                f'{video["display_aspect_ratio"]}; treating it as {video["display_aspect_ratio"]}.')
+        # Keep it with the clip.
+        movie.setdefault('shape_notes', []).append(note)
+        # And hand it back.
+        notes.append(note)
+    # All notes.
+    return notes
+
+
+# The display shape the joined MKV must declare because the first clip's wrapper contradicted its video (D-512), as text
+# 'n:d', or None when no override applies. Set by run_join_job from the probed clips; read by append_join_clips.
+JOIN_OWN_SHAPE = {'display': None}
+
+
 # A join across picture shapes lifts each shape from the video itself. A clip whose shape is stated only by its file
 # wrapper (an aspect set while copying) has no such picture, so it is refused early with the reason (R18).
 # Inputs: sources (clip paths), movies (probe results). Raises ValueError for a clip that states its shape only in its
@@ -6538,22 +6632,12 @@ def refuse_container_only_shapes(sources, movies):
             # The codec is not one picture_shapes can read inside the stream, so this clip is not checked; go on to
             # the next clip.
             continue
-        # The ffmpeg output format (writer) and the ffprobe input format (reader) for this codec's raw stream.
-        writer, reader = picture_shapes.STREAM_FORMS[codec]
-        # Extract the first video frame as a raw video stream into memory (stdout), copying without re-encoding.
-        result = subprocess.run((tool('ffmpeg'), '-v', 'error', '-nostdin', '-i', str(source), '-map', f'0:{video["index"]}',
-                                 '-c', 'copy', '-frames:v', '1', *picture_shapes.stream_conversion(codec),
-                                 '-f', writer, '-'), capture_output=True)
-        # If that failed or gave nothing, skip the check.
-        if result.returncode or not result.stdout:
-            # ffmpeg failed or wrote nothing, so the stated aspect ratio cannot be read for this clip; skip it rather
-            # than guess.
+        # The pixel shape the video itself states (None when it states none or could not be read).
+        readable, said = video_own_pixel_shape(source, video)
+        # Unreadable: nothing can be said.
+        if not readable:
+            # ffmpeg failed or wrote nothing, so the stated aspect ratio cannot be read for this clip; skip it.
             continue
-        # Run ffprobe on that raw stream (read from stdin, '-') to learn the pixel aspect ratio stated inside the video.
-        probed = subprocess.run((tool('ffprobe'), '-v', 'error', '-f', reader, '-show_entries', 'stream=sample_aspect_ratio',
-                                 '-of', 'csv=p=0', '-'), input=result.stdout, capture_output=True)
-        # Turn the printed text into an exact ratio; None if not stated.
-        said = picture_shapes.ratio(probed.stdout.decode(errors='replace').strip().split(',')[0])
         # If not stated, treat as square pixels (1).
         inside = said or Fraction(1)
         # What the file wrapper (container) states, again 1 if absent.
@@ -24673,6 +24757,46 @@ def mpeg2_setup_without_bit_rate(data):
     return bytes(result)
 
 
+# The parts of MPEG-2 setup data that decide whether two clips can share one video track when the video repeats its own
+# sequence header (D-513): coded size, frame rate, profile and level, chroma format and the progressive flag. The custom
+# quantiser matrices, the buffer size, the display window and the picture shape code are sent again inside the video at
+# every group of pictures, so they decide nothing here.
+# Input: the raw MPEG-2 setup data (sequence header, then the sequence extension). Output: text such as
+# '720x576@3/25+1+0x48+1', or None when no sequence header long enough is found. Pure.
+# Layout follows ISO/IEC 13818-2 (sequence header 6.2.2.1, sequence extension 6.2.2.3).
+def mpeg2_core_setup(data):
+    # Find the sequence header start code.
+    start = bytes(data).find(b'\x00\x00\x01\xb3')
+    # No header, or too short to hold the size and frame rate.
+    if start < 0 or len(data) < start + 8:
+        # Nothing to compare.
+        return None
+    # The 12-bit width, 12-bit height and the 4-bit frame rate code.
+    width, height = (data[start + 4] << 4) | (data[start + 5] >> 4), ((data[start + 5] & 15) << 8) | data[start + 6]
+    # The frame rate code is the low nibble of the next byte.
+    rate = data[start + 7] & 15
+    # Defaults for a clip with no sequence extension (MPEG-1): no profile, chroma 4:2:0 and rate extension 0/0.
+    profile = progressive = chroma = 0
+    # The frame rate extension numerator and denominator minus one.
+    numerator = denominator = 0
+    # The sequence extension follows the header (start code B5, id 1 in the top nibble).
+    extension = bytes(data).find(b'\x00\x00\x01\xb5', start)
+    # Only a long enough sequence extension is read.
+    if extension >= 0 and len(data) >= extension + 10 and data[extension + 4] >> 4 == 1:
+        # Profile and level: 4 bits at the end of byte 4 and 4 bits at the start of byte 5.
+        profile = ((data[extension + 4] & 15) << 4) | (data[extension + 5] >> 4)
+        # The progressive flag and the 2-bit chroma format.
+        progressive, chroma = (data[extension + 5] >> 3) & 1, (data[extension + 5] >> 1) & 3
+        # The size extension bits (2 for width, 2 for height) lie above the 12-bit sizes.
+        width |= (((data[extension + 5] & 1) << 1) | (data[extension + 6] >> 7)) << 12
+        # Same for the height.
+        height |= ((data[extension + 6] >> 5) & 3) << 12
+        # The frame rate extension: 2 bits and 5 bits in the last byte.
+        numerator, denominator = (data[extension + 9] >> 5) & 3, data[extension + 9] & 31
+    # One text with the fields that matter.
+    return f'{width}x{height}@{rate}/{numerator}/{denominator}+{profile}+{progressive}+{chroma}'
+
+
 # Read hexadecimal dumps printed by FFprobe.
 # ffprobe_bytes: input is the text FFprobe prints for '-show_data' (rows like '00000000: 4f70 7573 ...').
 # Output: the bytes those rows represent. No side effects.
@@ -24842,16 +24966,20 @@ def join_probe(path):
                 track['join_setup_hash'] = 'hevc:' + hashlib.sha256(setup).hexdigest()
             # Done with this track.
             continue
-        # MPEG-2: read the setup bytes with the bit rate blanked.
-        setup = mpeg2_setup_without_bit_rate(ffprobe_bytes(run(
-            tool('ffprobe'), *select, '-show_entries', 'stream=extradata', '-of', 'default=nw=1', str(path))))
+        # MPEG-2: read the raw setup bytes.
+        raw_setup = ffprobe_bytes(run(
+            tool('ffprobe'), *select, '-show_entries', 'stream=extradata', '-of', 'default=nw=1', str(path)))
+        # The same with the bit rate blanked.
+        setup = mpeg2_setup_without_bit_rate(raw_setup)
         # Also read the first packet's data to see whether the sequence header is repeated inside the video.
         first = ffprobe_bytes(run(tool('ffprobe'), *select, '-read_intervals', '%+#1',
                                   '-show_entries', 'packet=data', '-of', 'default=nw=1', str(path)))
-        # Only when the clip repeats the header inside the video is the declared rate ignorable.
+        # Only when the clip repeats the header inside the video are the values it repeats ignorable (D-001, D-513).
         if setup and b'\x00\x00\x01\xb3' in first:
-            # Store the hash with an 'mpeg2:' prefix.
-            track['join_setup_hash'] = 'mpeg2:' + hashlib.sha256(setup).hexdigest()
+            # What decides sharing a track: size, frame rate, profile and level, chroma format, progressive flag (D-513).
+            core = mpeg2_core_setup(raw_setup)
+            # Store the hash with an 'mpeg2:' prefix; the full blanked setup is used only when the core cannot be read.
+            track['join_setup_hash'] = 'mpeg2:' + hashlib.sha256((core or setup.hex()).encode() if core else setup).hexdigest()
     # FFprobe's own start_time text has only six decimal places; swap in the exact times (#390, D-236).
     exact_chapter_times(movie)
     # Return the prepared probe dict.
@@ -26363,10 +26491,13 @@ def join_track_settings(path, track):
     if track.get('codec_name') not in ('ac3', 'eac3', 'dts'):
         # Nothing stated.
         return {}
+    # A track placed in an output row (planned_clip) is numbered by its row, and its own number in the file is source_index;
+    # reading by the row number would read another track, or none (D-492).
+    number = track['index'] if track.get('source_index') is None else track['source_index']
     # Remember by file, track and the file's size and time, so a rewritten file is read again.
     try:
         stat = Path(path).stat()
-        key = (str(path), track['index'], stat.st_size, stat.st_mtime_ns)
+        key = (str(path), number, stat.st_size, stat.st_mtime_ns)
     # A file that is not there (a test, or a moved file) is read each time and never remembered.
     except OSError:
         key = None
@@ -26375,7 +26506,7 @@ def join_track_settings(path, track):
         # Reuse it.
         return JOIN_GATE_SETTINGS[key]
     # Read the first frame with the full reader; None means it could not be read.
-    found = reencode.first_settings(tool('ffmpeg'), tool('ffprobe'), path, track['index'], track['codec_name']) or {}
+    found = reencode.first_settings(tool('ffmpeg'), tool('ffprobe'), path, number, track['codec_name']) or {}
     # Remember it when the file exists.
     if key:
         # Store.
@@ -28252,11 +28383,15 @@ def compare_join_clip(source, movie, reference, speakers='keep', reference_sourc
         # Claim the candidate so no later reference track takes it.
         used.add(track['index'])
         # Describe how the two tracks differ as 'property (old -> new)' text, ignoring the setup-data hash which is unreadable to people.
-        differences = ', '.join(f'{key.replace("_", " ")} ({signatures[track["index"]][key]} → {value})'
-                                for key, value in signature.items()
-                                if signatures[track['index']][key] != value and key != 'extradata_hash')
-        # If only the setup data differs, say so.
-        differences = differences or 'codec setup data'
+        differences = [f'{key.replace("_", " ")} ({signatures[track["index"]][key]} → {value})'
+                       for key, value in signature.items()
+                       if signatures[track['index']][key] != value and key != 'extradata_hash']
+        # A setup-data difference is said on its own, whether or not the shape differs too (D-513).
+        if signatures[track['index']]['extradata_hash'] != signature['extradata_hash']:
+            # Add it as a reason of its own.
+            differences.append('codec setup data')
+        # Join the reasons into one phrase.
+        differences = ', '.join(differences)
         # Video and subtitles are never re-encoded by a join, so a difference there blocks it.
         if kind != 'audio':
             # Plain-English block naming the clip and the differing properties.
@@ -28668,6 +28803,66 @@ def join_differing_tracks(movies):
     return found
 
 
+# join_refusal_words: the plain words for a join that cannot be made, grouped so each reason is said once: the picture first, then
+# each sound track (D-512). Inputs: the whole-join result (with its menus under 'tracks') and the output container. Output: None when the
+# join is not stopped for lack of an answer, else {'summary': short text for the status line, 'report': lines for the run log}.
+# Pure: reads the result only.
+def join_refusal_words(result, container='.mkv'):
+    # The per-track menus, if any.
+    menus = result.get('tracks') or []
+    # Two or more differing tracks use the menus, otherwise the whole-join answer decides (the same rule the app uses).
+    stuck = any(not menu['options'] for menu in menus) if len(menus) >= 2 else not result['options']
+    # An answer exists for every part: nothing to refuse.
+    if not stuck:
+        # No words needed.
+        return None
+    # The picture's reasons are the lines that are not about sound; the sound ones are grouped under their track.
+    picture = [line for line in result['why'] if 'video differs' in line or 'subtitle differs' in line or ' tracks. The other clip has' in line]
+    # The sound groups: (label, reasons).
+    groups = []
+    # Menu by menu when there are two or more; else the remaining lines are one group.
+    if len(menus) >= 2:
+        # Each menu that has no answer, with its own reasons.
+        groups = [(menu['label'], [line.removeprefix('Not offered: ') for line in menu['notOffered']]) for menu in menus
+                  if not menu['options']]
+    else:
+        # The sound reasons of the whole join.
+        groups = [('Sound', [line for line in result['why'] if line not in picture and not line.startswith('•')])]
+    # One short line for each group, with the first two reasons.
+    def short(reasons):
+        # Two reasons, then a count of the rest.
+        shown = ' '.join(reasons[:2])
+        # More reasons exist.
+        return shown + (f' (and {len(reasons) - 2} more)' if len(reasons) > 2 else '')
+
+    # The status-line text.
+    summary = [f"These clips can't be joined into one {container.lstrip('.').upper()}:"]
+    # The picture's reasons.
+    if picture:
+        # Said as one bullet; the sentence about re-encoding is the rule, not the reason.
+        summary.append('• Picture shape: ' + short([line.replace(' Joining does not re-encode video.', '') for line in picture]))
+    # Each sound group.
+    summary.extend(f'• {label}: {short(reasons)}' for label, reasons in groups if reasons)
+    # Where the rest is.
+    summary.append('Details are in the Run Log.')
+    # The run-log lines: each group once, its reasons indented under it.
+    report = ["These clips can't be joined:"]
+    # Picture first.
+    if picture:
+        # Heading, then each reason.
+        report.append('Picture:')
+        # Each reason, indented.
+        report.extend(f'  • {line}' for line in dict.fromkeys(picture))
+    # Then each sound group.
+    for label, reasons in groups:
+        # Heading, then each reason once.
+        report.append(f'{label}:')
+        # Indented.
+        report.extend(f'  • {line}' for line in dict.fromkeys(reasons))
+    # Both texts.
+    return {'summary': '\n'.join(summary), 'report': report}
+
+
 # join_track_menus: the per-track "Convert this track to..." menus of the join box (D-494): for each output track that differs, the
 # formats its clips already have (each judged by the same gate and losses as the whole-join choices, longest clip first) and then the
 # lossless ALAC, FLAC and PCM, with the format of the single longest clip recommended (D-492) and the reasons a choice is left out.
@@ -28696,8 +28891,8 @@ def join_track_menus(sources, movies, durations, speakers, container, whole, lim
             # Add it.
             options.append(entry)
         # Why choices are not offered: with options the check already wrote them with their prefix; without any, its lines are the reasons.
-        not_offered = [line for line in one['differences'] if line.startswith('Not offered:')] if options else [
-            f'Not offered: {line}' for line in one['differences']]
+        # Only the longest clip's reasons, each once, and none about the picture (D-512).
+        not_offered = [f'Not offered: {line}' for line in one['why']]
         # Clip, track number and format, for the box.
         clips = [{'clip': i + 1, 'track': t['index'] + 1, 'format': join_audio_label(t)} for i, t in enumerate(slot['peers'])]
         # The menu.
@@ -28802,6 +28997,89 @@ def join_settle_recommendations(sources, movies, speakers, container, menus, lim
             culprit['options'].sort(key=lambda option: not option['recommended'])
         # Not moved again.
         moved.add(culprit['output'])
+
+
+# join_choices_lines: a short block for the start of the run log that lists the choices made for this join, to help find faults (D-514).
+# Inputs: the job dict, the clip paths and their probe results (planned or not). Output: list of plain lines: the output file, the
+# clips, how each audio row was filled, the speaker choice, what each track is converted to, the sound drift choice, the picture shape
+# note and the settings the app sent. No secrets: only names the log already shows. Pure; a field that cannot be read is described, never raised.
+def join_choices_lines(job, sources, movies):
+    # Name for an audio answer: a lossless marker or a clip number counted from 1.
+    def answer_name(answer):
+        # The lossless markers.
+        names = {LOSSLESS_ALAC: 'lossless ALAC', LOSSLESS_FLAC: 'lossless FLAC', LOSSLESS_AUDIO: 'lossless PCM'}
+        # A clip number is the reference whose format is matched.
+        return names.get(answer) or (f'the format of {sources[answer].name}' if isinstance(answer, int) and 0 <= answer < len(sources)
+                                     else str(answer))
+
+    # The lines.
+    lines = ['Choices for this join:']
+    # The output.
+    destination = Path(job.get('destination') or 'x.mkv')
+    # Format and name.
+    lines.append(f'  Output: {destination.suffix.lstrip(".").upper() or "?"}, {destination.name}')
+    # The clips, in order, with their lengths when known.
+    lines.append('  Clips in order: ' + '; '.join(f'{number}. {source.name}' for number, source in enumerate(sources, 1)))
+    # How each audio row was paired.
+    if job.get('layout') is not None:
+        # Try to describe the rows; a layout that cannot be read is said so.
+        try:
+            # Rows as the join reads them.
+            for number, row in enumerate(read_layout(job['layout'], movies), 1):
+                # The template names the output row's format.
+                i, index = row['template']
+                # What each clip supplies.
+                supplied = ', '.join(f'clip {c + 1}: ' + ('silence/empty' if cell is None else f'its track {cell + 1}')
+                                     for c, cell in enumerate(row['cells']))
+                # One line for the row.
+                lines.append(f'  Row {number} ({row["type"]}, format of clip {i + 1} track {index + 1}): {supplied}')
+        # An unreadable layout is not this block's business to refuse.
+        except (ValueError, KeyError, TypeError, StopIteration):
+            # Say so.
+            lines.append('  Track pairing: could not be read for this log.')
+    else:
+        # No pairing was needed or chosen.
+        lines.append('  Track pairing: not changed (the clips have the same tracks, or no pairing was asked for)')
+    # Speakers.
+    lines.append(f'  Speaker layouts that differ: {"upmix or downmix" if job.get("speakers") == "mix" else "keep each speaker, others silent"}')
+    # What audio is converted to.
+    try:
+        # The two forms of the answer.
+        whole, tracks = join_audio_request(job)
+        # One answer for the whole join.
+        if whole is not None:
+            # Say it.
+            lines.append(f'  Audio converted to: {answer_name(whole)}')
+        # One for each track.
+        elif tracks:
+            # Say each.
+            lines.append('  Audio converted to, by output track: ' + '; '.join(
+                f'track {number}: {answer_name(answer)}' for number, answer in sorted(tracks.items())))
+        else:
+            # Nothing converted.
+            lines.append('  Audio converted: no conversion chosen')
+    # A bad field.
+    except ValueError:
+        # Say so.
+        lines.append('  Audio converted to: the saved answer could not be read')
+    # Drift (MP4 and MOV only).
+    if destination.suffix.lower() in QUICKTIME_EXTENSIONS:
+        # The limit and what to do above it.
+        lines.append(f'  Sound drift: limit {job.get("mp4SoundDriftLimitMs", 0)} ms, above it: {job.get("mp4OverLimit") or "refuse"}')
+    # Picture shape choice and notes.
+    lines.append(f'  Picture shape setting: {job.get("pictureShape") or "default"}')
+    # Notes where a wrapper was overruled by its own video (D-512).
+    lines.extend(f'  {note}' for movie in movies for note in movie.get('shape_notes', ()))
+    # The pre-selected format setting the app sent.
+    if job.get('audioPreselect'):
+        # Plain wording of the three values.
+        lines.append('  Setting "When joined audio must be converted, pre-select": ' + {
+            'majority': 'the format of the longest clip', 'flac': 'lossless FLAC', 'pcm': 'lossless PCM'}.get(job['audioPreselect'], str(job['audioPreselect'])))
+    # Other yes/no choices that change what is written.
+    lines.append('  Other: ' + ', '.join(f'{label} {"on" if job.get(key) else "off"}' for key, label in (
+        ('quickCheck', 'quick check'), ('allowPlainChapters', 'plain chapters'), ('acceptDetailLoss', 'details loss agreed'))))
+    # The block.
+    return lines
 
 
 # join_audio_request: what the job says to convert (D-494). A saved job has either `convertAudioTo` (one answer for the whole join, a
@@ -28982,9 +29260,14 @@ def check_join_clips(sources, movies, durations, speakers='keep', container='.mk
         # dict(movie, streams=...) copies the dict with a new stream list.
         return dict(movie, streams=[t for t in movie['streams'] if t['codec_type'] != 'audio'])
 
-    # Blocking differences that are not about audio, because audio conversion cannot fix them.
-    other_blocks = [line for source, movie in zip(sources, movies)
-                    for line in compare_join_clip(source, without_audio(movie), without_audio(movies[majority]))[1]]
+    # Blocking differences that are not about audio, because audio conversion cannot fix them. A per-track menu judges one
+    # sound track only, so it never repeats them (D-512).
+    other_blocks = [] if only is not None else [
+        line for source, movie in zip(sources, movies)
+        for line in compare_join_clip(source, without_audio(movie), without_audio(movies[majority]))[1]]
+    # The reasons that stop the longest clip's format from being offered (the reference chosen first, D-492), each once. The
+    # lines of the other clips' formats ("the other direction") are not repeated in what the person reads.
+    why = []
     # Lines to show, conversion options, and keys already offered.
     differences, matches, seen = [], [], set()
     # The matrix-encoded stereo tracks that any choice would give more speakers, for the speaker question (D-488).
@@ -29006,6 +29289,10 @@ def check_join_clips(sources, movies, durations, speakers='keep', container='.mk
             changes.extend((i, track, target) for track, target in conversions)
         # If anything is refused, this reference cannot be offered.
         if blocked:
+            # The longest clip's own reasons, each once.
+            if reference == majority:
+                # Add only the lines not already given.
+                why.extend(line for line in dict.fromkeys(blocked) if line not in why)
             # Remember the lines once.
             differences.extend(line for line in blocked if line not in differences)
             # Next reference.
@@ -29037,6 +29324,10 @@ def check_join_clips(sources, movies, durations, speakers='keep', container='.mk
             phrases.extend((phrase, sources[i].name) for phrase in lost)
         # A choice that cannot be made safely is not offered.
         if refusals:
+            # The longest clip's own reasons, each once.
+            if reference == majority:
+                # Add only the lines not already given.
+                why.extend(line for line in dict.fromkeys(refusals) if line not in why)
             # Say why, once for each line.
             differences.extend(line for line in refusals if line not in differences)
             # Next reference.
@@ -29176,6 +29467,9 @@ def check_join_clips(sources, movies, durations, speakers='keep', container='.mk
         if not any(plans) or blocked:
             # Remember why, once for each line.
             lossless_refusals.extend(line for line in blocked if line not in lossless_refusals)
+            # The lossless choices are judged against the longest clip, so their reasons belong to what is read.
+            why.extend(line for line in dict.fromkeys(blocked) if line not in why and not any(
+                known.endswith(f': {line}') for known in why))
             # Next format.
             continue
         # Lines, the extra bytes needed and the labels each converted track would lose.
@@ -29258,11 +29552,15 @@ def check_join_clips(sources, movies, durations, speakers='keep', container='.mk
         differences = (best or options[0])['detail'].split('\n') + left_out
     # The result: not ready, with lines, options and whether the person must choose a speaker mode.
     result = {'ready': False, 'differences': differences, 'options': options,
-              'askSpeakers': speakers_differ(movies), 'matrixStereo': matrix_found}
+              'askSpeakers': speakers_differ(movies), 'matrixStereo': matrix_found,
+              # What blocks each answer, grouped and without repeats (the picture's lines first), for the menus and the run log.
+              'why': list(dict.fromkeys(other_blocks)) + why}
     # The whole-join question also carries one menu for each output track that differs (D-494); a per-track call does not.
     if only is None:
         # Add the menus (and the matrix lines they found, for the speaker question).
         result['tracks'] = join_track_menus(sources, movies, durations, speakers, container, result, limit, trims)
+        # The plain words for a join that cannot be made, grouped (picture, then each sound track) with no repeats (D-512).
+        result['refusal'] = join_refusal_words(result, container)
     # The result.
     return result
 
@@ -32102,6 +32400,13 @@ def append_join_clips(sources, output, mkvmerge, movies, recorded=None, video_sy
             options = [option for track, shift in sorted(moves.items()) if shift for option in ('--sync', f'{track}:{shift}')]
             # And the frame length of its pictures, where they are evenly spaced (#520).
             options += timed[number]
+            # The first clip's wrapper may state a shape its video contradicts: the joined file declares the video's (D-512).
+            if number == 0 and JOIN_OWN_SHAPE['display']:
+                # Matroska keeps one display shape per track, taken from the first file; MKVToolNix numbers the video its own way.
+                first_video = next(track['id'] for track in json.loads(run(mkvmerge, '-J', str(source)))['tracks']
+                                   if track['type'] == 'video')
+                # mkvmerge writes 'track:n/d' for an aspect ratio.
+                options += ['--aspect-ratio', f'{first_video}:{JOIN_OWN_SHAPE["display"].replace(":", "/")}']
             # Any shifts to apply?
             if options:
                 # Later clips are introduced by '+' (append to the previous file), then the options, then the file name.
@@ -32213,11 +32518,14 @@ def append_join_clips(sources, output, mkvmerge, movies, recorded=None, video_sy
         flags = '+'.join(key for key, value in track.get('disposition', {}).items() if value)
         # '0' clears the flags when none is set, so the muxer does not guess.
         dispositions.extend((f'-disposition:{index}', flags or '0'))
+    # The first clip's wrapper may state a shape its video contradicts: the joined file declares the video's (D-512).
+    own_shape = (('-aspect:v:0', JOIN_OWN_SHAPE['display']),) if JOIN_OWN_SHAPE['display'] else ()
+    own_shape = tuple(item for pair in own_shape for item in pair)
     # Concatenate: -f concat reads the list, -safe 1 accepts only plain relative names, -auto_convert 0 stops FFmpeg
     # inserting conversions, and -c copy keeps the packets unchanged.
     run(ffmpeg, '-v', 'error', '-nostdin', '-n', '-f', 'concat', '-safe', '1',
         '-auto_convert', '0', '-i', str(concat_list), '-map', '0', '-c', 'copy',
-        *dispositions, *stale_tags, *dating, str(output))
+        *dispositions, *stale_tags, *dating, *own_shape, str(output))
     # FFmpeg's own clip copies only feed the append. The joined file is checked against the parts they came from.
     # Remove each temporary clip copy now that the append is done.
     for filename in filenames:
@@ -33909,6 +34217,12 @@ def read_join_inputs(sources, trimming=False):
     refuse_mixed_placement(sources, movies)
     # All clips must have the same 3D layout (or all be flat).
     refuse_mixed_stereo(sources, movies)
+    # A clip whose wrapper contradicts its own video is treated as its video says, and the person is told (D-512).
+    if len(sources) > 1:
+        # Each note is shown once, in the run log.
+        for note in trust_video_own_shapes(sources, movies):
+            # Say it plainly.
+            progress(note)
     # The probe results, in order, for the later steps.
     return movies
 
@@ -36837,6 +37151,19 @@ def run_join_job(job, nested=False, staged=False, batch=False):
             LOG.info(note)
         # Probe every clip and run the basic join refusals.
         movies = read_join_inputs(sources, trimming=len(sources) == 1)
+        # The choices made for this run, at the start of the log (D-514); a failure here never stops the join.
+        try:
+            # One line each.
+            for line in join_choices_lines(job, sources, movies):
+                # Into the run log.
+                progress(line)
+        # The block is only help for diagnosis.
+        except Exception as error:
+            # Say so and go on.
+            progress(f'Choices for this join could not be listed: {error}')
+        # The first clip's wrapper may contradict its own video; the joined MKV then declares the video's shape (D-512).
+        JOIN_OWN_SHAPE['display'] = next((track['own_shape']['video'] for track in movies[0]['streams']
+                                          if track.get('own_shape')), None)
         # Keep the first clip's description for the approval checks that run later.
         detail_approval['movie'] = movies[0]
         # Show the approved loss items for the first clip, one line each; with no shown ids there is nothing to list.

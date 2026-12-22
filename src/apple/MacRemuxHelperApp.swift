@@ -1912,6 +1912,13 @@ private struct JoinCheck: Decodable {
     let tracks: Lenient<[TrackChoice]>?
     /// The stereo tracks that hold folded-in surround and would get more speakers (clip, track and kind), for the speaker question (D-488).
     let matrixStereo: [String]?
+    /// The plain words for a join that cannot be made, grouped so each reason is said once: a short `summary` for the status line and the
+    /// `report` lines for the Run Log (D-512). Absent from an older worker, which gets the earlier flat list.
+    struct Refusal: Decodable {
+        let summary: String
+        let report: [String]
+    }
+    let refusal: Lenient<Refusal>?
     /// What one clip's chosen start will do. The join reads the whole video and has the last word.
     struct Start: Decodable {
         let clip: Int
@@ -8452,6 +8459,8 @@ final class Workflow: ObservableObject {
         // exact-start settings and the Auro-3D bookkeeping (what the user ticked, what was detected, what could not
         // be checked, what was never examined) so the worker never treats an Auro-3D track as less protected.
         var options: [String: Any] = ["sources": sources.map(\.path), "destination": output.path, "trims": trims,
+                                      // The Setting "When joined audio must be converted, pre-select", so the Run Log can show it (D-514).
+                                      "audioPreselect": JoinAudioChoice.setting(stored: audioPreselect),
                                       // Make a picture for each chapter without one when the output is an MP4 or MOV (D-370, Settings, Chapters).
                                       "chapterPictures": ChapterPictureSettings.automatic,
                                       // Whether starts must be frame-exact for each container, taken from the saved Start setting for that extension.
@@ -8579,6 +8588,13 @@ final class Workflow: ObservableObject {
             // Not ready and no way to fix it by converting (a track with no answer at all cannot be joined): list the differences and stop.
             if !check.ready && (menus.isEmpty ? check.options.isEmpty : menus.contains { $0.options.isEmpty }) {
                 // Show the exact differences in the Run Log, one per line, with each track's reasons.
+                // A worker that groups the reasons (D-512) gives each once, the picture first and then each sound track.
+                if let refusal = check.refusal?.value {
+                    // The grouped lines go to the Run Log.
+                    joinLog(refusal.report.joined(separator: "\n"))
+                    // A short plain summary on the status line; details are in the Run Log.
+                    return stopJoin(refusal.summary)
+                }
                 joinLog("These clips cannot be joined:\n" + (check.differences + menus.flatMap { track in
                     JoinAudioChoice.notOffered(from: track.notOffered ?? []).map { "\(track.label): \($0)" } }).joined(separator: "\n"))
                 // Short status line; details are in the Run Log.
