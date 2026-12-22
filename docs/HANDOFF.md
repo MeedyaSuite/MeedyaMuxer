@@ -2,7 +2,7 @@
 
 ## Where the work is
 - Branch `b92-test-build` (also merged from `b95-test-failures`), HEAD `db3b4eda`. Not yet reviewed.
-- **Build 95 (version 0.38.0)** is made and notarised, normal app and the private Plus copy, in the main checkout's `build/test/` (build 93 is kept in `build/test/build93`). Build 94 was never made.
+- **Build 96 (version 0.38.0)** is being made as a notarised internal test build, normal app and the private Plus copy, in the main checkout's `build/test/`, NOT YET VERIFIED (build 95 is kept in `build/test/build95`, build 93 in `build/test/build93`). Build 94 was never made.
 - Full test suite on the full Plus FFmpeg: 4980 tests OK, 4 skipped (2 need the zscale mirror, 2 need `MEEDYA_3D_SAMPLE`).
 
 ## Decisions landed (D-499 to D-511)
