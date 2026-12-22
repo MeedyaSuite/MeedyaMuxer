@@ -1332,10 +1332,21 @@ class OpenGopTests(unittest.TestCase):
     def test_leading_pictures_that_can_be_decoded_still_count(self):
         """HEVC may store pictures before a keyframe that need nothing earlier (RADL). A cut that hides them would
         have them shown in MKV."""
-        # x265 settings: closed GOP of 24, no scene cuts, 3 B-frames and 3 RADL pictures per keyframe.
+        # x265 settings: closed GOP of 24, no scene cuts, 3 B-frames and 3 RADL pictures per keyframe. x265 4.4
+        # only writes the RADL pictures when it runs at a set bitrate with a rate buffer (in constant-quality mode
+        # it labels the keyframe "with RADL" but writes none), so the bitrate and buffer settings are needed.
         whole = self.ffmpeg('radl.mp4', '-f', 'lavfi', '-i', 'testsrc2=s=320x180:r=24000/1001:d=4', '-pix_fmt',
                             'yuv420p', '-c:v', 'libx265', '-tag:v', 'hvc1', '-x265-params',
-                            'log-level=none:keyint=24:min-keyint=24:scenecut=0:bframes=3:open-gop=0:radl=3')
+                            'log-level=none:keyint=24:min-keyint=24:scenecut=0:bframes=3:open-gop=0:radl=3:'
+                            'bitrate=500:vbv-bufsize=500:vbv-maxrate=500')
+        # Check the clip really holds RADL pictures (HEVC picture types 6 and 7), so a future encoder that stops
+        # writing them fails here with a clear reason instead of as "0 hidden pictures".
+        trace = subprocess.run(('ffmpeg', '-hide_banner', '-i', str(whole), '-c', 'copy', '-bsf:v', 'trace_headers', '-f',
+                                'null', '-'), capture_output=True, text=True).stderr
+        # Picture types listed in the trace.
+        kinds = {line.rsplit('= ', 1)[-1].strip() for line in trace.splitlines() if 'nal_unit_type ' in line}
+        # RADL types present.
+        self.assertTrue({'6', '7'} & kinds, 'the test clip contains no RADL pictures: the encoder did not write them')
         # Cut at 1.001 s.
         source = self.ffmpeg('radl-cut.mp4', '-ss', '1.001', '-i', whole, '-c', 'copy')
         # Three pictures hidden.
