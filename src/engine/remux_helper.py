@@ -27187,7 +27187,9 @@ def join_gate(source, track, target, reference_source=None, reference_track=None
                     'The converted track gets the downmix levels the matched file carries, which this track does not '
                     'state in the same way. They are the encoder\'s default values.')})
         # A shorter clip may lose a label (dialogue level, service type, mixing level, room type, copyright) when agreed (D-515).
-        elif shorter and feature in reencode.AGREEABLE_LABELS:
+        # (A dialogue level the matched file states and the clip does not is never agreeable: it would change how loud the clip plays.)
+        elif shorter and feature in reencode.AGREEABLE_LABELS and not (
+                feature == 'dialnorm' and 'dialnorm' not in reencode.unique_features(join_track_settings(source, track))):
             # One loss for each differing label, with its value in the heading.
             answer['losses'].extend(join_copy_label_losses(join_track_settings(source, track),
                                                             join_track_settings(reference_source, reference_track),
