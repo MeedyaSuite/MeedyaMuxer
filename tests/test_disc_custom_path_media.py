@@ -94,7 +94,14 @@ class DiscCustomPathMediaTests(unittest.TestCase):
 
     @classmethod
     def tearDownClass(cls):
-        """Remove the discs."""
+        """Detach our own test image if a failing test left it attached (only this class's image, never anyone else's), then remove the discs."""
+        raw = subprocess.run(["/usr/bin/hdiutil", "info", "-plist"], stdout=subprocess.PIPE).stdout
+        for image in plistlib.loads(raw).get("images", []):
+            if os.path.realpath(image.get("image-path", "")) == os.path.realpath(cls.iso):
+                for entity in image.get("system-entities", []):
+                    if entity.get("dev-entry"):
+                        subprocess.run(["/usr/bin/hdiutil", "detach", "-force", entity["dev-entry"]], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                        break
         shutil.rmtree(cls.base, True)
 
     def setUp(self):
@@ -210,7 +217,8 @@ class DiscCustomPathMediaTests(unittest.TestCase):
         result = self.save(spec, "title01", self.picks(spec, [("vts01-vob1-cell1", 1), ("vts01-vob1-cell5", 1)]))
         self.assertIsNone(result.failed, result.failed)
         self.assertNotIn(os.path.realpath(self.iso), attached())
-        self.assertEqual(subprocess.run("hdiutil info | grep -c discsave-media", shell=True, stdout=subprocess.PIPE).stdout.strip(), b"0")
+        # Only this run's own image counts: another run's (or an earlier killed run's) image with a similar folder name is not ours.
+        self.assertEqual([p for p in attached() if p.startswith(os.path.realpath(self.base) + os.sep)], [])
         self.assertEqual(tree(self.base), before)
 
     def test_a_job_without_scenes_is_unchanged(self):
