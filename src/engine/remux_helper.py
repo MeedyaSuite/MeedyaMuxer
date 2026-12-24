@@ -203,6 +203,8 @@ import remux_trim
 import lossless
 # hdr_metadata: inspects HDR and edits HEVC HDR metadata without re-encoding the picture.
 import hdr_metadata
+# hdr_measure: measures the brightness of each scene (for HDR10+ and Dolby Vision 8.1 made by MeedyaMuxer itself).
+import hdr_measure
 # job_control: stops a running job on request without leaving part-written or half-published files.
 import job_control
 # library_metadata, imported under the short name `library`: reads and writes native library tags and publishes verified
@@ -7409,7 +7411,7 @@ def reencode_report(source, original, target, size, report):
 def drop_level5_that_cannot_run(source, destination, before, planned, hdr_conversions, hdr_analysis, report):
     # Requests that are only Level 5.
     only = [i for i, ops in hdr_conversions.items() if ops.get('level5') and not (
-        ops['generate'] or ops['strip_dolby_vision'] or ops['strip_hdr10plus'] or ops.get('to81'))]
+        ops['generate'] or ops['strip_dolby_vision'] or ops['strip_hdr10plus'] or ops.get('to81') or ops.get('add_plus'))]
     # None: nothing to check.
     if not only:
         # Done.
@@ -8045,7 +8047,7 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
     if cea_companions and extension == '.mkv':
         # Requests that are only Level 5.
         for index in [i for i, ops in hdr_conversions.items() if ops.get('level5') and not (
-                ops['generate'] or ops['strip_dolby_vision'] or ops['strip_hdr10plus'] or ops.get('to81'))]:
+                ops['generate'] or ops['strip_dolby_vision'] or ops['strip_hdr10plus'] or ops.get('to81') or ops.get('add_plus'))]:
             # Say why and drop it.
             report('Dolby Vision Level 5 was not added: embedded MKV captions cannot be combined with the Dolby Vision rewrite yet.')
             # Gone.
@@ -8897,7 +8899,7 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
             request = (hdr_conversions or {}).get(stream['index']) or {}
             # Only Level 5: the source's own title (or the automatic one) is kept (#620).
             only_level5 = bool(request.get('level5')) and not (request.get('generate') or request.get('strip_dolby_vision')
-                                                               or request.get('strip_hdr10plus') or request.get('to81'))
+                                                               or request.get('strip_hdr10plus') or request.get('to81') or request.get('add_plus'))
             # A converted HDR video.
             if stream['index'] in hdr_staged and hdr_staged[stream['index']]['result'] is not None and not only_level5:
                 # Converted video is always named after what it now carries, with format names only.
@@ -20293,7 +20295,7 @@ def edit_rpus_level5(split, layout, count, runs, frame_times, dovi_tool, folder,
 # Walks two MP4 video tracks sample by sample and proves that only the intended HDR metadata changed.
 # Input: split (original staging file), converted (rewritten file), ops (what was requested), rpus (generated Dolby Vision RPU data per picture), ranks (maps decode order to display order), length_size (bytes in each NAL length prefix).
 # Output: number of samples checked. Errors: RuntimeError if sample counts differ, if anything outside the HDR metadata changed, or if Dolby Vision or HDR10+ data is not exactly what was requested. Reads both files fully.
-def verify_converted_samples(split, converted, ops, rpus, ranks, length_size):
+def verify_converted_samples(split, converted, ops, rpus, ranks, length_size, plus=None, plus_ranks=None):
     """Walk both files sample by sample and check exactly what changed."""
     # Read the sample layout (offsets, sizes) of the video track in each file.
     old_layout, new_layout = hdr_metadata.read_video_track(split), hdr_metadata.read_video_track(converted)
@@ -20340,8 +20342,12 @@ def verify_converted_samples(split, converted, ops, rpus, ranks, length_size):
             if after != wanted:
                 # Stop with a plain-English error shown to the user, naming the sample (counted from 1).
                 raise RuntimeError(f'Video sample {k + 1} has unexpected Dolby Vision data.')
-        # HDR10+ payloads expected afterwards: none if stripping, else the same as before.
-        wanted_plus = [] if ops['strip_hdr10plus'] else hdr_metadata.hdr10plus_payloads(old_nals)
+        # HDR10+ payloads expected afterwards: none if stripping, exactly our measured message for this picture (by display order)
+        # when adding it, else the same as before.
+        if ops.get('add_plus'):
+            wanted_plus = [plus[plus_ranks[k]]]
+        else:
+            wanted_plus = [] if ops['strip_hdr10plus'] else hdr_metadata.hdr10plus_payloads(old_nals)
         # Compare with what is really there.
         if hdr_metadata.hdr10plus_payloads(new_nals) != wanted_plus:
             # Stop with a plain-English error shown to the user, naming the sample (counted from 1).
@@ -20582,6 +20588,74 @@ def hlg_dolby_vision_rpus(split, folder, count, analysis, dovi_tool, report):
     return hdr_metadata.generated_rpu_nals((folder / 'rpu.bin').read_bytes(), count), 'fixed'
 
 
+# Measures the brightness of every scene of the staged video (for HDR10+ and for Dolby Vision 8.1 made from measured data) and says so in the Run Log.
+# Input: split (the staged MP4), stream (ffprobe video stream), analysis (HDR analysis), count (pictures), folder (the staging folder), tools (paths of
+# dovi_tool and hdr10plus_tool), report (message callback), update (progress callback taking 0 to 1).
+# Output: the dict from hdr_measure.measure. Errors: RuntimeError when the helper program is missing or cannot be built, the video cannot be read
+# one picture at a time, or the numbers are impossible. A stop request passes through and both programs are ended. Side effects: compiles a program
+# and writes scratch files in folder.
+def measure_hdr_video(split, stream, analysis, count, folder, tools, report, update):
+    """Measure every scene of a staged HDR10 video."""
+    # The measuring program's source sits beside this file (in the app's resources, or in src/engine when run from the repository).
+    source = Path(__file__).with_name('hdr_measure.c')
+    # No source, no measuring: say so plainly.
+    if not source.exists():
+        raise RuntimeError('The brightness measuring program is missing, so HDR10+ and measured Dolby Vision cannot be made. Nothing was saved.')
+    # Compile it into the staging folder (clang comes with Apple's developer tools).
+    try:
+        program = hdr_measure.compile_helper(source, folder / 'hdr_measure')
+    # No compiler, or a compile fault.
+    except (OSError, subprocess.SubprocessError) as error:
+        raise RuntimeError(f'The brightness measuring program could not be built ({type(error).__name__}), so HDR10+ and measured Dolby Vision '
+                           'cannot be made. Nothing was saved.') from error
+    # The picture size comes from the staged video itself.
+    width, height = int(analysis.get('width') or stream.get('width') or 0), int(analysis.get('height') or stream.get('height') or 0)
+    # The measuring reads pictures two rows and two columns at a time.
+    if width < 2 or height < 2 or width % 2 or height % 2:
+        raise RuntimeError(f'The picture size {width} x {height} cannot be measured. Nothing was saved.')
+    # Where the scene starts come from: the film-maker's own Dolby Vision data when the video has some, else detected from the pictures.
+    cuts = None
+    # Only when there is Dolby Vision data to read and the tool to read it.
+    if analysis.get('dolby_vision') and tools.get('dovi_tool'):
+        # Either the list of scene starts or None (fewer than two scenes, or unreadable).
+        cuts = hdr_measure.cuts_from_rpu(tools['dovi_tool'], tool('ffmpeg'), split, folder, count)
+    # Progress covers the whole measuring (about 70 percent of the stage).
+    report(f'Measuring the brightness of {count} pictures scene by scene…')
+    # Measure.
+    found = hdr_measure.measure(program, tool('ffmpeg'), split, width, height, count, limited=not hdr_metadata.is_full_range(analysis),
+                                cuts=cuts, folder=folder, on_progress=lambda value: update(0.25 + 0.45 * value), report=report)
+    # What was found, in plain words.
+    where = 'taken from the Dolby Vision data already in the file' if found['cuts'] == 'source' else 'found by comparing the pictures'
+    report(f'Measured {found["pictures"]} pictures in {len(found["scenes"])} scenes (scene changes {where}); the brightest scene reaches '
+           f'{found["brightest"]:g} nits; {found["decode"]} decoding; {found["seconds"]:.0f} seconds. Measured by MeedyaMuxer, not the film-maker\'s own data.')
+    # Progress: measuring is done.
+    update(0.70)
+    return found
+
+
+# Checks the HDR10+ messages in a converted video with the independent tool hdr10plus_tool: it must read back, for every picture in display order,
+# exactly the numbers we wrote. Input: converted (MP4), hdr10plus_tool (path), found (the dict from measure_hdr_video), folder (scratch), count.
+# Output: none. Errors: RuntimeError when the tool cannot read them or any picture's numbers differ. Side effects: writes a JSON file in folder.
+def check_hdr10plus_with_tool(converted, hdr10plus_tool, found, folder, count):
+    """Read the written HDR10+ back with hdr10plus_tool and compare it with what was measured."""
+    # Where the tool writes what it read.
+    extracted = folder / 'hdr10plus-readback.json'
+    # FFmpeg copies the video out as a raw HEVC stream; the tool reads it from the pipe.
+    run_pipeline([tool('ffmpeg'), '-v', 'error', '-nostdin', '-i', str(converted), '-map', '0:v:0', '-c:v', 'copy',
+                  '-bsf:v', 'hevc_mp4toannexb', '-f', 'hevc', '-'], [hdr10plus_tool, 'extract', '-o', str(extracted), '-'])
+    # What it read, one entry per picture in display order.
+    entries = json.loads(extracted.read_text(encoding='utf-8')).get('SceneInfo', [])
+    # What we meant, in the same order.
+    wanted = [stats['luminance'] for scene, stats in zip(found['scenes'], found['stats']) for _ in range(scene['pictures'])]
+    # The counts must agree.
+    if len(entries) != count or len(wanted) != count:
+        raise RuntimeError(f'hdr10plus_tool read {len(entries)} HDR10+ messages from the converted video, but it has {count} pictures.')
+    # Every picture's numbers must be the ones we wrote.
+    for k, (entry, numbers) in enumerate(zip(entries, wanted)):
+        if entry.get('LuminanceParameters') != numbers:
+            raise RuntimeError(f'hdr10plus_tool read different HDR10+ numbers for picture {k + 1} than were written.')
+
+
 # Creates a video-only MP4 whose HEVC samples carry the requested HDR metadata (add, convert or remove Dolby Vision and HDR10+), then verifies it.
 # Input: source (file), stream (ffprobe video stream), analysis (HDR analysis of the video), ops (requested changes), folder (new working folder), tools (paths of dovi_tool and hdr10plus_tool), report (message callback), update (progress callback taking 0 to 1).
 # Output: dict with path, digest, source_times, side_data_list, result and record. Errors: RuntimeError on any mismatch or tool failure. Side effects: creates files in folder, runs ffmpeg and the HDR tools.
@@ -20644,6 +20718,14 @@ def stage_hdr_video(source, stream, analysis, ops, folder, tools, report, update
     # Report 25 percent done.
     update(0.25)
 
+    # Measured routes (H5, H6): HDR10+ made by measuring each scene, and Dolby Vision 8.1 from the same measurement. The measuring takes
+    # about 70 percent of this stage, so the later steps' progress is moved up when it ran.
+    measured = None
+    # Either route needs the measurement.
+    if ops['generate'] == 'measured' or ops.get('add_plus'):
+        # Measure every scene of the staged video.
+        measured = measure_hdr_video(split, stream, analysis, count, folder, tools, report, update)
+
     # Generated Dolby Vision RPU units, filled below when generating.
     rpus = []
     # The Dolby Vision level, chosen below when generating.
@@ -20671,6 +20753,8 @@ def stage_hdr_video(source, stream, analysis, ops, folder, tools, report, update
             raise RuntimeError(f'Could not choose a Dolby Vision level for video track {track}. {error}') from error
         # Command to make an RPU file from a generator JSON, with output to rpu.bin.
         command = [dovi_tool, 'generate', '-j', str(folder / 'generate.json'), '-o', str(folder / 'rpu.bin')]
+        # Measured Dolby Vision 8.1 (H6): one shot per measured scene with our own Level 1 numbers (dovi_tool's own HDR10+ route is not used).
+        shots = hdr_measure.level1_shots(measured['scenes'], measured['stats']) if ops['generate'] == 'measured' else None
         # HDR10+ to Dolby Vision conversion also needs the HDR10+ scene data.
         if ops['generate'] == 'hdr10plus':
             # Where the HDR10+ JSON will be written.
@@ -20689,7 +20773,7 @@ def stage_hdr_video(source, stream, analysis, ops, folder, tools, report, update
             command.extend(('--hdr10plus-json', str(plus_json)))
         # Write the generator settings (derived from the analysis and frame count) as JSON.
         (folder / 'generate.json').write_text(
-            json.dumps(hdr_metadata.generator_config(analysis, count, ops['generate']), indent=2),
+            json.dumps(hdr_metadata.generator_config(analysis, count, ops['generate'], shots=shots), indent=2),
             encoding='utf-8')
         # Run dovi_tool to create the RPU file.
         run(*command)
@@ -20742,8 +20826,10 @@ def stage_hdr_video(source, stream, analysis, ops, folder, tools, report, update
     # Only when changing Dolby Vision 7 to 8.1: convert the per-picture data with dovi_tool (#582, D-429).
     if ops.get('to81') and level5_expected is None:
         rpus, level = convert_rpus_to_81(split, layout, count, ops, analysis, source_record, tools['dovi_tool'], folder, report)
-    # Report 40 percent done.
-    update(0.40)
+    # Report 40 percent done (after measuring, the rewrite takes the stretch from 72 to 90 percent instead).
+    update(0.72 if measured else 0.40)
+    # Where the rewrite's own progress runs from and to.
+    rewrite_from, rewrite_span = (0.72, 0.18) if measured else (0.40, 0.40)
 
     # Decide the Dolby Vision record the output should carry.
     if ops.get('to81'):
@@ -20762,6 +20848,18 @@ def stage_hdr_video(source, stream, analysis, ops, folder, tools, report, update
         record = hdr_metadata.record_from_side_data(source_record) if source_record else None
     # Display-order ranks of each packet (from presentation times), needed because RPUs are generated in display order.
     ranks = hdr_metadata.presentation_ranks([packet[0] for packet in split_times[1]]) if ops['generate'] else []
+    # Measured HDR10+ (H5): the numbers are in display order, like generated RPUs, so each sample finds its message through its display
+    # rank. This is kept apart from `ranks`, which a converted or edited RPU list replaces with plain sample numbers just below.
+    plus_ranks, plus_messages = None, None
+    if ops.get('add_plus'):
+        # Display rank of each sample.
+        plus_ranks = hdr_metadata.presentation_ranks([packet[0] for packet in split_times[1]])
+        # One message per picture in display order (the pictures of a scene share its numbers, so each scene's bytes are made once).
+        plus_messages = [hdr_measure.t35_payload(stats['luminance']) for scene, stats in zip(measured['scenes'], measured['stats'])
+                         for _ in range(scene['pictures'])]
+        # The messages must cover every picture exactly once.
+        if len(plus_messages) != count:
+            raise RuntimeError(f'The measured HDR10+ data covers {len(plus_messages)} pictures, but the video has {count}.')
     # A converted or edited RPU list is already in decode order, so each sample uses its own number.
     if ops.get('to81') or ops.get('level5'):
         ranks = list(range(count))
@@ -20775,21 +20873,23 @@ def stage_hdr_video(source, stream, analysis, ops, folder, tools, report, update
     # Applies the requested HDR edits to one sample and counts what was removed.
     # Input: k (sample number), sample (bytes). Output: the new sample bytes. Errors: RuntimeError when HDR10+ or Dolby Vision data turns up where it was not found during analysis. Side effect: adds to the totals dict.
     def transform(k, sample):
-        # Only when generating Dolby Vision: this is the only case that adds new data to each picture.
-        if ops['generate']:
+        # Only when generating Dolby Vision or adding HDR10+: these are the cases that add new data to each picture.
+        if ops['generate'] or ops.get('add_plus'):
             # Split the sample into NAL units.
             nals = hdr_metadata.split_nals(sample, length_size)
-            # Converting plain HDR10 must not meet HDR10+ data later in the stream.
-            if ops['generate'] == 'hdr10' and hdr_metadata.hdr10plus_payloads(nals):
+            # Converting plain HDR10 (or adding HDR10+) must not meet HDR10+ data later in the stream.
+            if (ops['generate'] in ('hdr10', 'measured') or ops.get('add_plus')) and hdr_metadata.hdr10plus_payloads(nals):
                 # Stop with a plain-English error shown to the user: the analysis only saw HDR10+ in the first frames, so the plan would be wrong.
-                raise RuntimeError('HDR10+ metadata appears later in the stream. Use HDR10+ to Dolby Vision.')
-            # Existing RPU data would be duplicated.
-            if any(hdr_metadata.nal_type(nal) == hdr_metadata.RPU_NAL for nal in nals):
+                raise RuntimeError('HDR10+ metadata appears later in the stream. Use HDR10+ to Dolby Vision.' if ops['generate'] == 'hdr10'
+                                   else 'HDR10+ metadata appears later in the stream, so more was not added. Re-inspect the file.')
+            # Existing RPU data would be duplicated (only when this job makes RPUs).
+            if ops['generate'] and any(hdr_metadata.nal_type(nal) == hdr_metadata.RPU_NAL for nal in nals):
                 # Stop with a plain-English error shown to the user: adding a second RPU would double up the Dolby Vision data.
                 raise RuntimeError('Dolby Vision RPU data appears after the sampled frames. Re-inspect the file.')
         # Apply the strip and insert operations, adding the generated RPU for this picture when generating.
         new, stats = hdr_metadata.transform_sample(sample, length_size, transform_ops,
-                                                   rpus[ranks[k]] if ops['generate'] or ops.get('to81') or ops.get('level5') else None)
+                                                   rpus[ranks[k]] if ops['generate'] or ops.get('to81') or ops.get('level5') else None,
+                                                   plus=plus_messages[plus_ranks[k]] if plus_messages is not None else None)
         # Add each count to the running totals.
         for key, value in stats.items():
             # Add this sample's count to the running total used for the final report and checks.
@@ -20799,7 +20899,7 @@ def stage_hdr_video(source, stream, analysis, ops, folder, tools, report, update
 
     # Rewrite the MP4 sample by sample through transform; also gives the number of samples written and a hash of the output packets. The lambda scales progress between 40 and 80 percent.
     written, digest = hdr_metadata.rewrite_mp4_samples(
-        split, converted, transform, record, lambda value: update(0.40 + 0.40 * value))
+        split, converted, transform, record, lambda value: update(rewrite_from + rewrite_span * value))
     # Sample count must be unchanged.
     if written != count:
         # Stop with a plain-English error shown to the user: the number of frames must not change.
@@ -20808,8 +20908,8 @@ def stage_hdr_video(source, stream, analysis, ops, folder, tools, report, update
     if ops['strip_hdr10plus'] and not totals['hdr10plus_removed']:
         # Stop with a plain-English error shown to the user: the user asked to remove HDR10+ but none was present.
         raise RuntimeError(f'No HDR10+ metadata was found in video track {track} to remove.')
-    # Report 80 percent done.
-    update(0.80)
+    # Report 80 percent done (90 after measuring).
+    update(rewrite_from + rewrite_span)
 
     # The Dolby Vision fields expected in the output.
     expected_record = hdr_metadata.record_fields(record) if record is not None else None
@@ -20835,7 +20935,12 @@ def stage_hdr_video(source, stream, analysis, ops, folder, tools, report, update
         # Stop with a plain-English error shown to the user: packet timing must be unchanged by the rewrite.
         raise RuntimeError(f'The converted HDR file for video track {track} changed packet timing.')
     # Full sample-by-sample check of what changed.
-    verify_converted_samples(split, converted, ops, rpus, ranks, length_size)
+    verify_converted_samples(split, converted, ops, rpus, ranks, length_size, plus=plus_messages, plus_ranks=plus_ranks)
+    # Measured HDR10+: the independent tool must read back exactly the numbers that were written, picture by picture.
+    if ops.get('add_plus'):
+        check_hdr10plus_with_tool(converted, tools['hdr10plus_tool'], measured, folder, count)
+        # Say what was added.
+        report(f'HDR10+ added to {count} pictures in {len(measured["scenes"])} scenes, and read back correctly with hdr10plus_tool.')
     # Delete the plain staging copy; it is no longer needed.
     split.unlink()
     # Report done.
