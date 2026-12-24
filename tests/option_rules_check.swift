@@ -76,6 +76,7 @@ struct OptionRulesCheck {
             let state: String
             switch answer {
             case .applies: state = "applies"
+            case .appliesWithNote: state = "applies"
             case .unknown: state = "unknown"
             case .doesNotApply: state = "doesNotApply"
             }
@@ -331,6 +332,31 @@ struct OptionRulesCheck {
         let noPlan = facts(#"{"capabilities":["audio","companion-alac"]}"#)
         // Without a plan both options fall back to "unknown": enabled, no note.
         expect(judge(.alac, noPlan, alacOn) == .unknown("") && judge(.speakerFallback, noPlan, alacOn) == .unknown(""), "no plan: fall back to the capability")
+        // D-517: a copy that only renames the side surrounds is offered, enabled, with the worker's note under the option.
+        let sideNote = "Speaker labels: 5.1(side) → 5.1. Every channel is kept."
+        // A plan whose ALAC copy carries that note (the same plan for every setting).
+        let sideFacts = facts("""
+        {"capabilities":["audio","companion-alac"],"container":"MKV",
+         "companionPlans":{"MP4":{"alac":{"flac-and-alac-wide":[{"track":2,"source":"x","adds":[{"codec":"alac","layout":"5.1","title":"t","encoder":"e","upToBytes":1,"changes":["Speaker labels: 5.1(side) → 5.1. Every channel is kept."]}],"skipped":[]}]},"flac":[]}}}
+        """)
+        // Enabled, and the note is the answer's text.
+        expect(judge(.alac, sideFacts, alacOn) == .appliesWithNote(sideNote), "ALAC: enabled with the speaker-label note")
+        // It is enabled and says the note.
+        expect(judge(.alac, sideFacts, alacOn).isEnabled && judge(.alac, sideFacts, alacOn).text == sideNote, "ALAC note is shown and the box is usable")
+        // An older worker sends no changes: the plain answer, no note.
+        let oldWorker = facts(#"{"capabilities":["audio","companion-alac"],"companionPlans":{"MP4":{"alac":{"flac-and-alac-wide":[{"track":2,"source":"x","adds":[{"codec":"alac","layout":"5.1","title":"t","encoder":"e","upToBytes":1}],"skipped":[]}]},"flac":[]}}}"#)
+        // No note, still enabled.
+        expect(judge(.alac, oldWorker, alacOn) == .applies, "an older worker (no changes) still applies, no note")
+        // Batch: every file with the same note shows it; a file without the note hides it; the option stays enabled.
+        expect(OptionRules.batch([("a", .appliesWithNote(sideNote)), ("b", .appliesWithNote(sideNote))]).caption == sideNote, "batch: a shared note is shown")
+        // Mixed notes: nothing is shown, but the option is enabled.
+        let mixedNote = OptionRules.batch([("a", .appliesWithNote(sideNote)), ("b", .applies)])
+        // Enabled and silent.
+        expect(mixedNote.enabled && mixedNote.caption == nil, "batch: a note not shared by every file is not shown")
+        // The worker's rows: the detail line names the codec and the note.
+        let outcomes = CompanionRows.outcomes(try! JSONDecoder().decode(CompanionContainerPlans.self, from: Data(#"{"alac":{"x":[{"track":2,"source":"x","adds":[{"codec":"alac","layout":"5.1","title":"t","encoder":"e","upToBytes":1,"changes":["Speaker labels: 5.1(side) → 5.1. Every channel is kept."]}],"skipped":[]}]},"flac":[]}"#.utf8)), wantALAC: true, wantFLAC: false, fallback: "x")
+        // The Edit Options lines carry the note.
+        expect((outcomes ?? []).flatMap(CompanionRows.detailLines).contains("ALAC copy: " + sideNote), "Edit Options shows the note")
         // With no lossless track at all, ALAC is disabled.
         expect(!judge(.alac, mkvNoSub, alacOn).isEnabled, "no lossless track at all")
 

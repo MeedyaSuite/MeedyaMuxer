@@ -517,3 +517,4 @@ machine-detectable:
 | [D-514](514-the-run-log-starts-with-a-short-block-of-the-choices-made-for-the-join.md) | 2026-12-22 | The run log starts with a short block of the choices made for the join | in force |
 | [D-515](515-a-shorter-clip-may-lose-its-sound-labels-when-the-person-agrees.md) | 2026-12-22 | A shorter clip may lose its sound labels when the person agrees | in force |
 | [D-516](516-the-own-shape-rule-of-d-512-applies-to-mpeg-2-video-only.md) | 2026-12-22 | The own-shape rule of D-512 applies to MPEG-2 video only | in force |
+| [D-517](517-an-alac-copy-that-only-renames-the-side-surrounds-is-made-when-the-option-is-ticked-with-a-note.md) | 2026-12-24 | An ALAC copy that only renames the side surrounds is made when the option is ticked, with a note | in force |

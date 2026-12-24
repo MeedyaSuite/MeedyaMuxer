@@ -438,10 +438,13 @@ enum Applicability: Equatable {
     case applies // no payload: nothing needs saying
     /// The app cannot tell; the option stays enabled. The note says why, or is empty when there is nothing worth saying.
     case unknown(String) // the String is the note shown to the person (empty means silent)
+    /// The option can change something and the worker has a plain note to show under it (D-517: a copy that only renames
+    /// speaker labels, for example "Speaker labels: 5.1(side) → 5.1. Every channel is kept."). Enabled; the note is shown.
+    case appliesWithNote(String) // the String is the note shown under the option
     /// The option cannot change anything; the text is the reason shown under it and in its tooltip.
     case doesNotApply(String) // the String is the reason shown under the option and in its tooltip
 
-    /// True for `.applies` and `.unknown`: the option stays enabled.
+    /// True for `.applies`, `.appliesWithNote` and `.unknown`: the option stays enabled.
     var isEnabled: Bool {
         if case .doesNotApply = self { return false } // only the third case disables
         return true // applies and unknown both leave the option usable
@@ -452,6 +455,7 @@ enum Applicability: Equatable {
         switch self { // exhaustive switch: the compiler forces every case to be handled
         case .applies: return nil // nothing to explain
         case .unknown(let note): return note.isEmpty ? nil : note // an empty note is silent
+        case .appliesWithNote(let note): return note.isEmpty ? nil : note // the worker's note about the change
         case .doesNotApply(let reason): return reason // always explained
         }
     }
@@ -843,7 +847,14 @@ enum OptionRules {
             return facts.capabilities.contains("companion-\(codec)") ? .unknown("") : .doesNotApply(none)
         }
         let outcomes = codec == "alac" ? (plans.alac[choice.speakerFallback] ?? []) : plans.flac // the plan to read
-        if outcomes.contains(where: { !$0.adds.isEmpty }) { return .applies } // a copy would be made
+        let added = outcomes.flatMap(\.adds).filter { $0.codec == codec } // the copies of this codec that would be made
+        if !added.isEmpty {
+            // D-517: say in plain words what a copy changes (an older worker sends none): each distinct note once, in order.
+            var notes: [String] = []
+            for note in added.flatMap({ $0.changes ?? [] }) where !notes.contains(note) { notes.append(note) }
+            return notes.isEmpty ? .applies : .appliesWithNote(notes.joined(separator: " ")) // enabled; the note shows
+        }
+        if outcomes.contains(where: { !$0.adds.isEmpty }) { return .applies } // a copy of another codec in the plan
         // Nothing is added. Use the plan's single reason when every skipped copy gives the same one.
         let reasons = Set(outcomes.flatMap(\.skipped).filter { $0.codec == codec }.map(\.reason)) // distinct reasons
         if reasons.count == 1, let only = reasons.first { return .doesNotApply(only) } // everyone agrees

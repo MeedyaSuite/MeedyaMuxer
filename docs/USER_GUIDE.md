@@ -90,6 +90,8 @@ An option is available only when it can change something for the file. When it c
 - **Allow AAC Parameter Changes** permits a lower sample rate, reduced precision or relabelled speakers.
 - **Add ALAC Companions** and **Add FLAC Companions** add a lossless copy of a lossless track. FLAC companions are offered for MKV and MP4. MOV cannot hold FLAC, so the choice is shown switched off there, with the reason. FLAC in MP4 can record only one speaker layout for each number of channels, so a track whose layout is another one (plain 5.1, for example, which MP4 would read back as 5.1 side) gets no FLAC copy in MP4, and Edit Options says why; MKV has no such limit.
 
+A track whose only change is a speaker-label rename, such as 5.1(side) to 5.1 or 5.0(side) to 5.0, gets its ALAC copy as soon as you tick **Add ALAC Companions**; no approval in **Advanced…** is needed. ALAC has no "(side)" layouts, so the copy is labelled 5.1 or 5.0, but every channel is kept and the original stays beside it. The note "Speaker labels: 5.1(side) → 5.1. Every channel is kept." is shown under the option, in **Edit Options…** and in the Run Log. A lower bit depth or a mix-down still needs your agreement (see below).
+
 AAC loses some detail. ALAC and FLAC are checked against the sound they were made from.
 
 - **Settings, Audio, AAC quality:** one choice, 1 (smallest) to 5 (best), 3 by default, sets how much data each AAC copy uses, whichever encoder makes it. With Fraunhofer FDK AAC on the Mac (only in the private MeedyaMuxer Plus copy; no published build contains it) the copy is made at that FDK level in true variable bit rate. Without it, Apple's AAC encoder is used at the level of its own scale that gave the closest bit rate per channel to that FDK level when measured: level 1 uses Apple level 10, 2 uses 8, 3 uses 4, 4 uses 3 and 5 uses 1. FDK's own rates per channel are taken from its published figures, not measured here. The Run Log says which encoder and level were used, for example "AAC copy: Apple AAC at its level 4, matching FDK level 3".
@@ -106,7 +108,7 @@ When a queued job adds ALAC companions to a 7.1 track, it keeps every channel an
 
 Apple players play the two side surrounds of the 7.1 wide copy from the front. The way Apple's decoder lays out the channels was checked on generated files; a real Apple speaker system was not tried. The track names say what each copy is, for example **English · FLAC 7.1** and **English · ALAC 7.1 wide (side surrounds play from the front on Apple players)**. A copy of an Atmos or DTS:X track says **Atmos bed, no Atmos** (or **DTS:X bed, no DTS:X**), because the copy holds the speaker channels only and none of the extra sound objects.
 
-The Run Log names the encoder and the check for each copy, for example "Track 2 → ALAC companion, 7.1 wide, 48 kHz, 24-bit. Encoder: FFmpeg ALAC. Decoded samples match the source through the same relabelling."
+The Run Log names the encoder and the check for each copy, for example "Track 2 → ALAC companion, 7.1 wide, 48 kHz, 24-bit. Encoder: FFmpeg ALAC. Decoded samples match the source through the same relabelling." A copy that renames its speakers also gets one line before the run, for example "Track 2: ALAC copy. Speaker labels: 5.1(side) → 5.1. Every channel is kept."
 
 Before anything is written, the app checks that the folder has room for the file plus the most the lossless copies can take, plus 5%. If it has not, the job stops and says how much is needed and how much is free.
 

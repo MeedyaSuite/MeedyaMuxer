@@ -28,6 +28,9 @@ struct CompanionAdd: Decodable {
     /// The most the new track can take, in bytes.
     // Int64 because a lossless copy of a long film can exceed the range of a 32-bit integer.
     let upToBytes: Int64
+    /// Plain-English notes on what the copy changes, such as "Speaker labels: 5.1(side) → 5.1. Every channel is kept."
+    /// (D-517). Nil when an older worker sends none; empty or absent means the copy changes nothing.
+    var changes: [String]? = nil
 }
 
 /// A companion that will not be made, and why.
@@ -269,6 +272,11 @@ enum CompanionRows {
             lines.append("Track \(outcome.track) (\(outcome.source)) gets " + outcome.adds.map {
                 "\(addWords($0)) (\(sizeWords($0.upToBytes)))"
             }.joined(separator: " and ") + ".")
+            // D-517: what each copy changes, in the worker's own words (an older worker sends none).
+            for add in outcome.adds {
+                // One line per note, starting with the codec so it is clear which copy it is about.
+                for note in add.changes ?? [] { lines.append("\(add.codec.uppercased()) copy: \(note)") }
+            }
         // No companion, and at least one reason that is worth explaining.
         } else if outcome.skipped.contains(where: { !isCovered($0.reason) }) {
             // Say the track gets no lossless copy.
