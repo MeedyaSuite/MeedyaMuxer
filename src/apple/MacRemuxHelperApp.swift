@@ -5211,7 +5211,7 @@ final class Workflow: ObservableObject {
         // Wait for inspection to finish.
         guard !inspecting else { return }
         // Do the removal.
-        removeSources([source])
+        removeSources([source], discarding: true)
         // Status only when idle.
         if !running {
             // List empty.
@@ -5237,8 +5237,10 @@ final class Workflow: ObservableObject {
     }
 
     /// Discard staging and inspection data belonging to removed inputs.
-    /// Shared by single removal and clearing; each dictionary is keyed by source URL.
-    private func removeSources(_ removed: Set<URL>) {
+    /// Shared by single removal and queueing; each dictionary is keyed by source URL.
+    /// `discarding` is true only when the person throws the file away (the x button): then its edited chapters, picture choice and picture folder are forgotten too.
+    /// Queueing passes false, because the new job owns the chapters and their picture folder until it finishes.
+    private func removeSources(_ removed: Set<URL>, discarding: Bool = false) {
         // removeAll(where:) with a closure.
         sources.removeAll { removed.contains($0) }
         // Withdraw them from other tabs' hand-offs (pending Properties and Metadata).
@@ -5257,12 +5259,15 @@ final class Workflow: ObservableObject {
             customNames.removeValue(forKey: source)
             // Trim range.
             remuxRanges.removeValue(forKey: source)
-            // Edited chapters and the picture choice: forgotten as Clear Input Files forgets them, so both ways agree (their picture folder goes unless a queued job uses it).
-            let forgotten = editedChapters.removeValue(forKey: source)
-            // The per-file picture choice.
-            chapterPictureChoice.removeValue(forKey: source)
-            // Release the picture folder of the forgotten edit.
-            releaseChapterFolder(of: forgotten)
+            // Only when discarding: edited chapters and the picture choice are forgotten as Clear Input Files forgets them.
+            if discarding {
+                // The edit being forgotten.
+                let forgotten = editedChapters.removeValue(forKey: source)
+                // The per-file picture choice.
+                chapterPictureChoice.removeValue(forKey: source)
+                // Release the picture folder of the forgotten edit (unless a queued job uses it).
+                releaseChapterFolder(of: forgotten)
+            }
         }
         // Stop Auro-3D checks.
         releaseAuroChecks(removed)
@@ -6288,7 +6293,7 @@ final class Workflow: ObservableObject {
                                               from: Data($0.dropFirst("MEEDYA_METADATA=".count).utf8))
                 }
                 let success = result.succeeded && document != nil
-                metadataStatus = success ? message : "Could not read metadata. The tags could not be read."
+                metadataStatus = success ? message : "Could not read metadata. The tags could not be read. See the Run Log."
                 metadataDraft = MetadataDraft()
                 metadataDocument = success ? document : nil
                 metadataReading = false

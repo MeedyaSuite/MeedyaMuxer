@@ -78,10 +78,20 @@ class Faults(unittest.TestCase):
         clear = body(APP, 'func clear() {')
         for needed in ('customNames.removeAll()', 'remuxRanges.removeAll()', 'editedChapters.removeAll()', 'alacOverrides.removeAll()'):
             self.assertIn(needed, clear)
-        remove = body(APP, 'private func removeSources(_ removed: Set<URL>) {')
+        remove = body(APP, 'private func removeSources(_ removed: Set<URL>, discarding: Bool = false) {')
         for needed in ('customNames.removeValue', 'remuxRanges.removeValue', 'editedChapters.removeValue',
                        'chapterPictureChoice.removeValue', 'releaseChapterFolder(of: forgotten)'):
             self.assertIn(needed, remove)
+        # The chapter forgetting sits behind the discarding flag, which only the x button sets.
+        self.assertLess(remove.index('if discarding'), remove.index('editedChapters.removeValue'))
+        self.assertIn('removeSources([source], discarding: true)', APP)
+
+    # The queueing route must never forget chapters or release their picture folder: the new job owns it.
+    def test_queueing_never_releases_the_chapter_folder(self):
+        self.assertIn('removeSources(Set(jobs.map(\\.source)))', APP)
+        self.assertNotIn('discarding: true)', APP.split('removeSources(Set(jobs.map(\\.source)))')[1].split('\n')[0])
+        prepare = body(APP, 'private func prepareJobs(')
+        self.assertNotIn('releaseChapterFolder', prepare)
 
     # F5: a refused file's reason is kept beside "Queue ready.".
     def test_refusal_is_not_overwritten(self):
