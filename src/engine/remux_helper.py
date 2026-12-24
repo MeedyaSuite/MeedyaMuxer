@@ -8651,7 +8651,9 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
                 # One item for this track.
                 ambient_writes[index] = [hdr_metadata.ambient_item(stream.get('side_data_list'))]
                 # The expected result states it too (added to the predicted side data).
-                predicted['side_data_list'] = [*predicted.get('side_data_list', []), *deepcopy(ambient_writes[index])]
+                # (A source that already had one lists it in the staged file too, so drop it first to avoid two.)
+                predicted['side_data_list'] = [*[item for item in predicted.get('side_data_list', []) if item.get('side_data_type') != 'Ambient viewing environment'],
+                                               *deepcopy(ambient_writes[index])]
             # A copied video whose HDR10 details are inside the video only.
             if codec is None and not hdr_converted and (found := in_stream_hdr(source, stream)):
                 # MKV needs mkvpropedit.

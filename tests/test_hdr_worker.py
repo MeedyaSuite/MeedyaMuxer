@@ -8,6 +8,7 @@
 
 """Tests for the HDR staging helpers in remux_helper that need no FFmpeg or HDR tools."""
 # Standard-library imports: path setup, temporary folders, unittest and exact fractions for time bases.
+import shutil  # copies the sample clip
 import sys  # sys.path is extended below so src/ can be imported
 # tempfile gives each test a scratch folder.
 import tempfile
@@ -330,6 +331,25 @@ class HlgDolbyVisionTests(unittest.TestCase):
             output = self.convert(self.source, 'fixed.mp4', generate_dolby_vision='hlg')
         self.assertEqual(picture_hash(output), picture_hash(self.source))
         self.assertEqual(worker.dovi_side_data(first_video(output))['dv_bl_signal_compatibility_id'], 4)
+
+    # Scenario (build 99 review S1): an HLG MP4 that already has an ambient viewing environment box gets 8.4 added to MP4 and MOV.
+    # Before the fix the expected side data listed the box twice and the check failed with "changed its side data list".
+    # The round trip (add 8.4, remove it, add it again) must also work.
+    def test_hlg_with_existing_amve_adds_84(self):
+        src = self.out / 'amve.mp4'
+        shutil.copy(self.source, src)
+        track = int(first_video(src)['id'], 0)
+        hdr.set_mp4_hdr_boxes(src, {track: [{'side_data_type': 'Ambient viewing environment', 'ambient_illuminance': '3140000/10000',
+                                              'ambient_light_x': '15635/50000', 'ambient_light_y': '16450/50000'}]})
+        self.assertIn(b'amve', src.read_bytes())
+        for extension in ('mp4', 'mov'):
+            with self.subTest(extension=extension):
+                output = self.convert(src, f'amve84.{extension}', generate_dolby_vision='hlg')
+                self.assertEqual(worker.dovi_side_data(first_video(output))['dv_bl_signal_compatibility_id'], 4)
+        added = self.convert(src, 'round1.mp4', generate_dolby_vision='hlg')
+        stripped = self.convert(added, 'round2.mp4', strip_dolby_vision=True)
+        again = self.convert(stripped, 'round3.mp4', generate_dolby_vision='hlg')
+        self.assertEqual(worker.dovi_side_data(first_video(again))['dv_bl_signal_compatibility_id'], 4)
 
     # Scenario: remove Dolby Vision 8.4 again. The decoded pictures are identical, no record remains and the video is still HLG.
     def test_remove_dolby_vision_84_keeps_hlg(self):
