@@ -83,7 +83,7 @@ class UndoWiring(unittest.TestCase):
         self.assertIn('queueLocked: !canChangeWaitingJobs', undo)
         item = CHAPTERS[CHAPTERS.index('// The replacement Undo item.'):][:1100]
         self.assertLess(item.index('if let actions, !textFieldCanUndo(redo: false) { actions.undo() }'), item.index('workflow.undoList()'))
-        self.assertIn('else if actions == nil, !textFieldCanUndo(redo: false), workflow.listUndo.canUndo', item)
+        self.assertIn('else if actions == nil, !textFieldCanUndo(redo: false), workflow.listCanUndo', item)
         self.assertIn('ChapterCommands(workflow: workflow)', APP)
 
     # Scenario: a job comes back with the checks of Put Back, and the saved facts of its inputs are compared.
