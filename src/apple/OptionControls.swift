@@ -1,0 +1,316 @@
+// The shared option controls used by the batch defaults and the per-file editor.
+// Copyright © 2026 MWBM Partners. All rights reserved.
+
+// Moved out of MacRemuxHelperApp.swift with no change in behaviour (plan step S1); `private` became internal where other files use it.
+// AppKit, SwiftUI and UniformTypeIdentifiers: the same frameworks the main app file uses.
+import AppKit
+import SwiftUI
+import UniformTypeIdentifiers
+
+/// The words of the Advanced… button's tooltip, kept in one place so the row and the right-click menu agree (and tests can read them).
+enum AdvancedHelp {
+    /// What Advanced does, in plain words.
+    static let tooltip = "Goes through every choice for this file only, one question at a time, then starts straight away. It does not use the options here and cannot be queued."
+}
+
+/// The per-file judge for the option rules: what the panel shows for one option of one file (#388). A caption and a tooltip
+/// are given only when the rules have text for them; a note shows only when `Applicability.text` is non-nil.
+func fileJudge(_ options: QueueOptions, _ facts: OptionFacts) -> (RemuxOption) -> BatchApplicability {
+    let choice = options.choice() // the stored choices, read once; the rules never change them
+    // A closure the panel calls once per option.
+    return { option in
+        let answer = OptionRules.applicability(of: option, facts: facts, choice: choice) // applies, cannot tell or not
+        // The rule's text doubles as caption and tooltip.
+        return BatchApplicability(enabled: answer.isEnabled, caption: answer.text, tooltip: answer.text)
+    }
+}
+
+/// Shares the remux options between batch defaults and the per-file editor.
+///
+/// Every option asks `judge` (the pure rules in OptionApplicability.swift, #388) whether it can change anything. An option
+/// that cannot is DISABLED with its reason as a caption and tooltip, and shown unticked; the stored choice is never
+/// changed, so it comes back for a file or format where it applies.
+struct QueueOptionControls: View {
+    // Options being edited (batch defaults or one file's).
+    @Binding var options: QueueOptions
+    /// The capability words of the file or files, used only for the missing-tools note.
+    let mediaTypes: Set<String>
+    /// What the panel shows for one option: enabled or not, the caption, and the tooltip.
+    let judge: (RemuxOption) -> BatchApplicability
+    /// The formats the file or files in question can have.
+    let formats: [String]
+    /// The chosen format is a complete copy, so no track options apply.
+    var copiesWhole = false
+    // Text explaining the whole copy.
+    var copyNote = ""
+    // Whether to show the HDR section.
+    var showsHDR = true
+    // Videos for the HDR toggles.
+    var hdrVideos: [VideoHDRInspection] = []
+    /// The "Add Dolby Vision to" picker of the Batch Defaults panel: nil hides it (no file has two video tracks).
+    var addScopeOffer: BatchApplicability? = nil
+    // The Settings choice, read through the saved setting so this view redraws when Settings changes it (#546 item 5).
+    @AppStorage(HDRAddScope.key) private var settingScope = HDRAddScope.main
+
+    /// True when a requested Dolby Vision conversion needs dovi_tool (and hdr10plus_tool for the HDR10+ route) and one is not installed; drives the missing-tools note.
+    private var hdrToolsMissing: Bool {
+        // HDR10+ route: needs both tools.
+        (mediaTypes.contains("hdr-dv-from-hdr10plus")
+            && !(mediaTypes.contains("tool-dovi_tool") && mediaTypes.contains("tool-hdr10plus_tool")))
+            // HDR10 route: needs dovi_tool only.
+            || (mediaTypes.contains("hdr-dv-from-hdr10") && !mediaTypes.contains("tool-dovi_tool"))
+            // Changing 7 to 8.1 needs dovi_tool only.
+            || (mediaTypes.contains("hdr-dv-to-81") && !mediaTypes.contains("tool-dovi_tool"))
+    }
+
+    /// A checkbox bound to one on/off choice, disabled and unticked (but never changed) when the rules say it cannot apply.
+    /// The caption under it appears only when the rules have text for it.
+    @ViewBuilder private func option(_ title: String, _ key: WritableKeyPath<QueueOptions, Bool>, _ rule: RemuxOption,
+                                     help: String, indented: Bool = false) -> some View {
+        let answer = judge(rule) // what the rules say for this option
+        // Toggle plus optional caption.
+        VStack(alignment: .leading, spacing: 2) {
+            // Read: the stored choice, shown unticked while the option cannot apply. Write: only the person's own click.
+            Toggle(title, isOn: Binding(get: { options[keyPath: key] && answer.enabled },
+                                        set: { options[keyPath: key] = $0 }))
+                // The reason is the tooltip while the option is greyed; otherwise the ordinary help.
+                .help(answer.tooltip ?? help)
+                // Greyed when the rules say nothing can change; the stored choice is not touched.
+                .disabled(!answer.enabled)
+            // A caption appears only when the rules have text for it (a reason, or a note when the app cannot tell).
+            if let text = answer.caption {
+                Text(text).font(.caption).foregroundStyle(.secondary)
+                    // Wrap long reasons instead of cutting them off; line the text up under the checkbox label.
+                    .fixedSize(horizontal: false, vertical: true).padding(.leading, 20)
+            }
+        }
+        // The dependent options (AAC changes, artwork, previews) sit slightly in from their parent.
+        .padding(.leading, indented ? 16 : 0)
+    }
+
+    /// The caption lines for the two CEA checkboxes: one line when both say the same, else one line each, named.
+    private var ceaCaptions: [String] {
+        let first = judge(.cea608).caption, second = judge(.cea708).caption // what each kind says
+        if first == second { return [first].compactMap { $0 } } // the same, or both silent
+        // Different texts: name the kind on each line (the two are judged separately, D-233); nil entries are dropped.
+        return [first.map { "CEA-608: " + $0 }, second.map { "CEA-708: " + $0 }].compactMap { $0 }
+    }
+
+    /// A segmented picker for the output format.
+    private var formatPicker: some View {
+        // Label and picker in a row.
+        HStack {
+            // Visible label (the picker's own label is hidden below).
+            Text("Format")
+            // Segmented format chooser bound straight to the options.
+            Picker("Format", selection: $options.format) {
+                // The current choice stays visible even when a file cannot have it, so the reason can be shown.
+                ForEach(MediaTypes.outputs.filter { formats.contains($0) || $0 == options.format }, id: \.self) {
+                    // Each segment's label equals its stored value.
+                    Text($0).tag($0)
+                }
+            }
+            // Hide the picker's own title (the Text above is used).
+            .labelsHidden()
+            // Segmented control look.
+            .pickerStyle(.segmented)
+            // Use the natural width.
+            .fixedSize()
+            // Tooltip: only formats that can hold the tracks without re-encoding are offered.
+            .help("Only formats that can hold these tracks without re-encoding are offered.")
+        }
+    }
+
+    /// Chooses the layout: whole-copy note, audio-only list, or the video controls.
+    var body: some View {
+        // A whole copy: no track options, so only the format picker and an explanation.
+        if copiesWhole {
+            VStack(alignment: .leading, spacing: 5) {
+                // Format chooser.
+                formatPicker
+                // Explanation that track options do not apply and the original is kept.
+                Text(copyNote + " Renaming, subtitle, companion, HDR and sidecar options do not apply. The "
+                     + "original file is always kept.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        } else if options.isAudio {
+            // Audio-only output: just the format and the music lookup option.
+            VStack(alignment: .leading, spacing: 5) {
+                // Format chooser.
+                formatPicker
+                // Explanation of what an audio export does.
+                Text("The audio is copied without re-encoding, with its tags. The picture and tracks this format "
+                     + "cannot hold are left out.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                // Music lookup checkbox (#391); only the artist, title and album are sent.
+                option("Look Up Music (MusicBrainz)", \.musicLookup, .musicLookup,
+                       help: "Search MusicBrainz for this song or album and add its tags and cover picture. Only the artist, title and album from the file's tags or its name are sent. A song that is not a clear match is left as it is.")
+                // A separate IAMF copy of the best surround track, when the file has one (D-309).
+                option("Also make an Eclipsa Audio (IAMF) copy", \.iamf, .iamf,
+                       help: "Also make a separate Eclipsa Audio (IAMF) copy of the best surround track, saved as the same name with _IAMF.mp4. The normal output is made as usual and the original is never changed. A copy that is not exact is shown to you first.")
+                // Reassurance line.
+                Text("The original file is always kept.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            // Show Toggles as checkboxes (macOS style) rather than switches.
+            .toggleStyle(.checkbox)
+        } else {
+            // Every other case: the full video controls.
+            videoControls
+        }
+    }
+
+    /// The two CEA checkboxes with their shared lines (embedded in MKV, separate tracks in MP4 and MOV).
+    @ViewBuilder private var captionControls: some View {
+        let mkv = options.format == "MKV" // MKV writes captions into the video; the others make separate tracks
+        let first = judge(.cea608), second = judge(.cea708) // each kind is judged on its own
+        // The two caption checkboxes side by side.
+        HStack(spacing: 12) {
+            // CEA-608: shown unticked and greyed when the rules say it cannot add anything for this file.
+            Toggle(mkv ? "Embed CEA-608" : "Add CEA-608 Track",
+                   isOn: Binding(get: { options.cea608 && first.enabled }, set: { options.cea608 = $0 }))
+                .disabled(!first.enabled)
+                .help(first.tooltip ?? (mkv
+                      ? "Generate captions from text subtitles and write them into the copied video. Existing captions are protected."
+                      : "Create separate MP4 or MOV caption tracks from eligible subtitles. Requires GStreamer."))
+            // CEA-708: judged on its own, so a file with English 608 only can still be offered 708.
+            Toggle(mkv ? "Embed CEA-708" : "Add CEA-708 Track",
+                   isOn: Binding(get: { options.cea708 && second.enabled }, set: { options.cea708 = $0 }))
+                .disabled(!second.enabled)
+                .help(second.tooltip ?? (mkv
+                      ? "Generate captions from text subtitles and write them into the copied video. Existing captions are protected."
+                      : "Create separate MP4 or MOV caption tracks from eligible subtitles. Requires GStreamer."))
+        }
+        .padding(.leading, 16)
+        // The shared reason or note lines, shown only when the rules have text.
+        ForEach(ceaCaptions, id: \.self) { text in
+            Text(text).font(.caption).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true).padding(.leading, 16)
+        }
+        // The MKV limits are worth saying only while at least one of the two can be used.
+        if mkv && (first.enabled || second.enabled) {
+            // Limits of embedding captions into MKV video.
+            Text("Up to 6 CEA-708 services and 2 CEA-608 channels. The full scan protects existing CEA.")
+                .font(.caption).foregroundStyle(.secondary).padding(.leading, 16)
+        }
+    }
+
+    /// The video layout: format and subtitle choices on the left, audio, HDR and sidecar choices on the right.
+    private var videoControls: some View {
+        // Two columns side by side: subtitles/names/HDR on the left, audio companions and packaging on the right.
+        HStack(alignment: .top, spacing: 24) {
+            // Left column.
+            VStack(alignment: .leading, spacing: 5) {
+                // Output format chooser at the top of the left column.
+                formatPicker
+                // Rename video tracks from resolution and HDR format.
+                option("Rename Video Tracks", \.renameVideo, .renameVideo,
+                       help: "Use resolution and detected HDR formats for video titles.")
+                // Rename main audio tracks; keeps contextual secondary titles.
+                option("Rename Audio Tracks", \.renameAudio, .renameAudio,
+                       help: "Name main audio tracks by language, codec and layout. Keep contextual secondary titles.")
+                // Rename subtitle and caption tracks from language, codec and role.
+                option("Rename Subtitle and Caption Tracks", \.renameSubtitles, .renameSubtitles,
+                       help: "Name subtitles and captions by language, codec and role.")
+                // Keep subtitle and caption tracks (text is converted for MP4/MOV; bitmap subtitles are kept as sidecars).
+                option("Keep Subtitles and Captions", \.includeSubtitles, .keepSubtitles,
+                       help: "Copy supported subtitle and caption tracks, convert text for MP4 or MOV and retain bitmap sidecars. Captions embedded in copied video stay with the video.")
+                // CEA-608 and CEA-708 caption checkboxes.
+                captionControls
+                // HDR section, hidden for callers that do not offer it.
+                if showsHDR {
+                    // Section heading: HDR changes never re-encode the picture.
+                    Text("Video HDR (copied video, no re-encode)")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .padding(.top, 4)
+                    // The four HDR toggles; each is judged by the same rules as the other options.
+                    HDRToggles(choices: $options.hdr,
+                               available: { judge(.hdr($0)).enabled },
+                               reason: { judge(.hdr($0)).tooltip }, videos: hdrVideos,
+                               showsApplicableChecksOnly: true,
+                               caption: { judge(.hdr($0)).caption })
+                    // Where "Add Dolby Vision" reaches; shown only when some file has two or more video tracks (D-362).
+                    if let offer = addScopeOffer {
+                        // Empty follows the Settings choice; a file's own options copy what is chosen here.
+                        Picker("Add Dolby Vision to", selection: Binding(
+                            get: { options.hdrAddScope ?? "setting" },
+                            set: { options.hdrAddScope = $0 == "setting" ? nil : $0 })) {
+                            Text("Use setting (\(HDRAddScope.title(HDRAddScope.all.contains(settingScope) ? settingScope : HDRAddScope.main)))").tag("setting")
+                            ForEach(HDRAddScope.all, id: \.self) { Text(HDRAddScope.title($0)).tag($0) }
+                        }
+                        .disabled(!offer.enabled)
+                        .help(offer.tooltip ?? "The main video is the first video track, the one players show. Removals are not affected. Each extra track makes the job longer.")
+                        // The reason when it is greyed.
+                        if let why = offer.caption {
+                            Text(why).font(.caption).foregroundStyle(.secondary).padding(.leading, 16)
+                        }
+                    }
+                    // Warn when a requested conversion needs a helper program that is not installed.
+                    if hdrToolsMissing {
+                        // Says the tools are offered for install on a single job and skipped in queued runs.
+                        Text("dovi_tool and hdr10plus_tool are offered for install when a job needs them; a queue asks once. A Dolby Vision 7 to 8.1 change whose tool is missing stops and saves nothing; other conversions are skipped.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+
+            // Right column.
+            VStack(alignment: .leading, spacing: 5) {
+                // Add an AAC copy of one compatible source per language and role; originals are kept.
+                option("Add AAC Companions When Needed", \.aac, .aac,
+                       help: "Pick one compatible AAC source per language and audio role. Prefer more channels, then lossless. Original tracks are kept.")
+                // Allow sample-rate reduction, reduced encoder input precision or speaker relabelling for the AAC copy; indented as a child of the AAC option.
+                option("Allow AAC Parameter Changes", \.audioChanges, .audioChanges,
+                       help: "Allow lower sample rate, reduced encoder input precision or speaker relabelling. Use Advanced to approve a downmix.",
+                       indented: true)
+                // Add an ALAC (Apple Lossless) copy of an eligible lossless track.
+                option("Add ALAC Companions", \.addALAC, .alac,
+                       help: "Add ALAC from eligible lossless audio and keep the original track.")
+                // FLAC row appears only for formats that can hold it, plus MOV when the worker advertises FLAC (shown greyed with the reason).
+                if options.format == "MKV" || options.format == "MP4" || (options.format == "MOV" && mediaTypes.contains("companion-flac")) {
+                    // MOV is shown greyed with the rules' reason (it cannot hold FLAC); other formats hide the row.
+                    option("Add FLAC Companions", \.addFLAC, .flac,
+                           help: "Add FLAC from eligible lossless audio and keep the original track.")
+                }
+                // A separate Eclipsa Audio (IAMF) copy of the best surround track (D-309); shown greyed with the reason when it cannot be made.
+                option("Also make an Eclipsa Audio (IAMF) copy", \.iamf, .iamf,
+                       help: "Also make a separate Eclipsa Audio (IAMF) copy of the best surround track, saved as the same name with _IAMF.mp4. The normal output is made as usual and the original is never changed. A copy that is not exact is shown to you first.")
+                // The IAMF sound inside the movie (D-309, #345): off by default, MP4 only, greyed with the reason for MKV and MOV.
+                option("Put the Eclipsa Audio (IAMF) sound inside the movie as an extra track", \.iamfInMovie, .iamfInMovie,
+                       help: "Add the Eclipsa Audio (IAMF) sound to the new MP4 as an extra track, after the normal sound and never the default, so players that cannot use it play the movie as usual. The separate IAMF copy above stays a separate file. The original is never changed, and a new file is always made. A copy that is not exact is shown to you first.")
+                // Replace the original: the output is verified first, then the old file goes to the Trash and the output takes its name.
+                option("Replace Same-Format Sources (Move Originals to Trash)", \.overwrite, .replaceSources,
+                       help: "Verify same-container output before moving the original to Trash and saving under the original name.")
+                // Trash the original after the output and sidecars are verified.
+                option("Move Source to Trash After Export", \.trashSourceAfterExport, .trashSource,
+                       help: "For new copies, move the original to Trash only after the output and any sidecars are verified and saved.")
+                // Package: native tags plus library sidecar files beside the output (MKV tagging needs MKVToolNix).
+                option("Save Tagged Media and Sidecars", \.package, .package,
+                       help: "Embed native tags and save library files beside the output. MKV tagging requires MKVToolNix.")
+                // Group of options that depend on the package, indented as a block.
+                VStack(alignment: .leading, spacing: 5) {
+                    // Search a provider and review its matches before applying one.
+                    option("Look Up Catalog Metadata", \.lookup, .lookup,
+                           help: "Search a provider and review its matches before applying one.")
+                    // Download artwork from the selected match.
+                    option("Download Catalog Artwork", \.catalogArtwork, .catalogArtwork,
+                           help: "Download available artwork from the selected catalog match.")
+                    // Create JPEG preview images used for seeking in Jellyfin (HDR is tone mapped).
+                    option("Generate Jellyfin Trickplay", \.trickplay, .trickplay,
+                           help: "Create SDR JPEG previews for seeking in Jellyfin, including tone mapping compatible HDR video.")
+                }
+                .padding(.leading, 16)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .toggleStyle(.checkbox)
+    }
+}
