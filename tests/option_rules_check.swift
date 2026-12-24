@@ -750,6 +750,21 @@ struct OptionRulesCheck {
         expect(!OptionRules.hdrPlan(facts: measuredOff.videoHdr[0], choices: measured).addHDR10Plus, "plan: Add HDR10+ is dropped when the worker lacks it")
         measured.set(\.removeHDR10Plus, to: true)
         expect(!measured.addHDR10Plus, "adding and removing HDR10+ turn each other off")
+        // S3 (build 99 review): Remove Dolby Vision and Add HDR10+ exclude each other in the screen, and a batch that combines them drops the add.
+        var stripThenAdd = HDRChoices(); stripThenAdd.set(\.removeDolbyVision, to: true); stripThenAdd.set(\.addHDR10Plus, to: true)
+        expect(stripThenAdd.addHDR10Plus && !stripThenAdd.removeDolbyVision, "S3: ticking Add HDR10+ turns Remove Dolby Vision off")
+        stripThenAdd.set(\.removeDolbyVision, to: true)
+        expect(!stripThenAdd.addHDR10Plus && stripThenAdd.removeDolbyVision, "S3: ticking Remove Dolby Vision turns Add HDR10+ off")
+        let dv81 = track(["dolby-vision", "hdr10"], dv: #"{"profile":8,"compatibility":1}"#, eligible: ["strip-dv", "add-hdr10plus"])
+        let combined = HDRChoices(removeDolbyVision: true, addHDR10Plus: true) // a batch can still hold both
+        expect(OptionRules.hdrPlan(facts: dv81, choices: combined).stripDolbyVision && !OptionRules.hdrPlan(facts: dv81, choices: combined).addHDR10Plus, "S3: plan drops the HDR10+ add when Dolby Vision is removed")
+        // S2: a profile 7 film in a batch with Add HDR10+ but without the 8.1 change gets no HDR10+ add; with the change it does.
+        let film7 = track(["dolby-vision", "hdr10"], dv: #"{"profile":7,"compatibility":6}"#, eligible: ["strip-dv", "dv-to-81", "add-hdr10plus"])
+        var plusOnly = HDRChoices(); plusOnly.set(\.addHDR10Plus, to: true)
+        expect(!OptionRules.hdrPlan(facts: film7, choices: plusOnly).addHDR10Plus, "S2: profile 7 without the 8.1 change gets no HDR10+ add")
+        expect(OptionRules.hdrPlan(facts: track(["hdr10"], eligible: ["add-hdr10plus"]), choices: plusOnly).addHDR10Plus, "S2: a plain HDR10 file in the same batch still gets it")
+        var plusAnd81 = plusOnly; plusAnd81.set(\.dolbyVision7To81, to: true)
+        expect(OptionRules.hdrPlan(facts: film7, choices: plusAnd81).addHDR10Plus && OptionRules.hdrPlan(facts: film7, choices: plusAnd81).convertTo81, "S2: profile 7 with the 8.1 change gets both")
         // The one add switch is judged by the picture's own kind.
         let hlgFile = facts(#"{"videoHdr":[{"stream":0,"track":1,"summary":"x","codec":"hevc","formats":["hlg"],"eligible":["dv84-from-hlg"],"reasons":{}}]}"#)
         expect(judge(.hdr(OptionRules.addDolbyVisionAction), hlgFile) == .applies, "the one add switch applies to an HLG file through its own action")

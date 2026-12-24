@@ -303,8 +303,10 @@ struct HDRChoices: Equatable {
             removeDolbyVision = false
         } else if key == \HDRChoices.addDolbyVision || key == \HDRChoices.removeDolbyVision {
             dolbyVision7To81 = false // one of those two turns the change off
+            if key == \HDRChoices.removeDolbyVision { addHDR10Plus = false } // removing Dolby Vision and adding HDR10+ always fail together (S3)
         } else if key == \HDRChoices.addHDR10Plus {
             removeHDR10Plus = false // adding and removing HDR10+ cannot both happen
+            removeDolbyVision = false // nor can Dolby Vision be removed in the same job (S3)
         } else if key == \HDRChoices.removeHDR10Plus {
             addHDR10Plus = false
         }
@@ -1021,7 +1023,10 @@ enum OptionRules {
             plan.stripDolbyVision = plan.generate == nil && choices.removeDolbyVision && facts.eligible.contains("strip-dv")
         }
         plan.stripHDR10Plus = choices.removeHDR10Plus && facts.eligible.contains("strip-hdr10plus")
-        plan.addHDR10Plus = choices.addHDR10Plus && !plan.stripHDR10Plus && facts.eligible.contains(addHDR10PlusAction) // measured HDR10+ (D-552)
+        // Measured HDR10+ (D-552). Not with Dolby Vision removal in the same job (the job would fail, S3), and not for a profile 7 film
+        // unless it is also being changed to 8.1 (the worker refuses it otherwise, S2).
+        plan.addHDR10Plus = choices.addHDR10Plus && !plan.stripHDR10Plus && !plan.stripDolbyVision
+            && (facts.dolbyVision?.profile != 7 || plan.convertTo81) && facts.eligible.contains(addHDR10PlusAction)
         // Removing Dolby Vision from a profile 7 film drops its second layer; a full (or unidentified) one is a loss.
         let fullLayerKept = plan.convertTo81 || (plan.stripDolbyVision && facts.dolbyVision?.profile == 7)
         plan.losesFullLayer = fullLayerKept && facts.elType != "MEL"
