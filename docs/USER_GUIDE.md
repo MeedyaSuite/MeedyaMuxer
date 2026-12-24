@@ -273,7 +273,7 @@ In **Settings**, under **Remuxing**, **When only cosmetic details would be lost*
 
 Originals are kept unless you choose otherwise:
 
-- **Replace Same-Format Sources** saves under the original name and moves the old file to the Trash.
+- **Replace Same-Format Sources** saves under the original name and moves the old file to the Trash. It is **off** unless you turn it on in **Settings**, under **Remuxing**, or for one file in **Edit Options…**; a file's own choice wins. Audio exports never replace the original.
 - **Move Source to Trash After Export** moves the source to the Trash once the new file has been checked and saved.
 
 Some jobs always keep the original, and say so.

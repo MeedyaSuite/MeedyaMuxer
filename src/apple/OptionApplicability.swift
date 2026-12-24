@@ -412,7 +412,7 @@ struct OptionChoice: Equatable {
     /// What to do when ALAC cannot hold the speakers (the effective setting: this file's own, or the global one).
     var speakerFallback = "flac-and-alac-wide" // raw setting value from the app's settings; "flac-and-alac-wide" is the default fallback
     /// Replace Same-Format Sources.
-    var overwrite = true // default on: a same-format result replaces the source
+    var overwrite = false // default off (D-519): a same-format result gets a new name unless Settings or the file turns replacing on
     /// Move Source to Trash After Export.
     var trashSource = false // default off: the Trash step is opt-in
     /// Save Tagged Media and Sidecars.

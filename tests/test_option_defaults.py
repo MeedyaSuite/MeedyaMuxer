@@ -65,3 +65,41 @@ class AppUsesTheDefaults(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class SettingsAreFrozenWithTheJob(unittest.TestCase):
+    # Scenario: a job copies the Settings the worker reads when it is added and gives that copy back when it runs, so a Settings
+    # change cannot alter a waiting job (D-518). A failure means a waiting job could change under the person.
+    def test_a_job_freezes_and_replays_the_settings(self):
+        self.assertIn('var frozenSettings: [String: String]? = Workflow.settingsEnvironment()', APP)
+        self.assertIn('audio: job.frozenAudio, frozen: job.frozenSettings)', APP)
+        self.assertIn('environment.merge(frozen ?? Self.settingsEnvironment())', APP)
+        self.assertIn('frozenEnvironment: frozenSettings)', APP)
+        self.assertIn('frozenSettings: record.frozenEnvironment', APP)
+
+    # Scenario: the worker's Settings switches are all in the one frozen list, not read again when the job runs.
+    def test_no_settings_switch_is_read_outside_the_frozen_list(self):
+        start = APP.index('func workerEnvironment(protectUnchecked')
+        body = APP[start:APP.index('\n    }\n', start)]
+        for name in ('MEEDYA_WEB_OPTIMISED', 'MEEDYA_CEA_DEFAULTS', 'MEEDYA_TITLE_DEFAULTS', 'MEEDYA_FDK_VBR'):
+            self.assertNotIn(name, body)
+            self.assertIn(name, APP[APP.index('static func settingsEnvironment()'):start])
+
+
+class ReplaceSameFormatSetting(unittest.TestCase):
+    # Scenario: Settings, Remuxing has a switch for replacing same-format sources, off until turned on (D-519).
+    def test_settings_toggle_exists_and_defaults_off(self):
+        self.assertIn('@AppStorage(OptionDefaults.replaceSameFormatKey) private var replaceSameFormat = false', APP)
+        self.assertIn('Toggle("Replace Same-Format Sources (Move Originals to Trash)", isOn: $replaceSameFormat)', APP)
+
+    # Scenario: the rules' own default matches, and an audio output still never trashes its original (D-030).
+    def test_rules_default_and_audio_exclusion(self):
+        rules = (ROOT / 'src' / 'apple' / 'OptionApplicability.swift').read_text(encoding='utf-8')
+        self.assertIn('var overwrite = false // default off (D-519)', rules)
+        self.assertIn('if isAudio || facts.copiesWhole(choice.format)', rules)
+
+    # Scenario: MusicBrainz is a limit (D-548): the job sends a music lookup only while the Settings tick is on.
+    def test_music_lookup_is_limited_by_the_settings_tick(self):
+        self.assertIn('selected.isAudio ? selected.musicLookup && CatalogChoices.musicBrainzOn(in: UserDefaults.standard)', APP)
+        rules = (ROOT / 'src' / 'apple' / 'OptionApplicability.swift').read_text(encoding='utf-8')
+        self.assertIn('if !facts.musicBrainzOn { return .doesNotApply(musicLookupOff) }', rules)

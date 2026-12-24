@@ -182,6 +182,16 @@ struct QueueStoreCheck {
         check(try versionWritten(waiting: [one]) == 1, "a queue with none of them stays version 1")
         try Data("{\"version\":2,\"waiting\":[]}".utf8).write(to: store.file)
         if case .loaded = store.load() {} else { check(false, "version 2 is read") }
+        // D-518: a job that holds its frozen Settings makes version 3; versions 1 and 2 are still read, and the values come back whole.
+        var frozenJob = one
+        frozenJob.frozenEnvironment = ["MEEDYA_WEB_OPTIMISED": "1", "MEEDYA_TITLE_DEFAULTS": "video"]
+        check(try versionWritten(waiting: [frozenJob]) == 3, "a job with frozen Settings makes version 3")
+        if case .loaded(let queue) = store.load() {
+            check(queue.waiting.first?.frozenEnvironment == ["MEEDYA_WEB_OPTIMISED": "1", "MEEDYA_TITLE_DEFAULTS": "video"], "the frozen Settings read back unchanged")
+        } else { check(false, "a version 3 file is read") }
+        check(try versionWritten(waiting: [one]) == 1 && QueueStore.currentVersion == 3, "a queue with no frozen Settings stays version 1")
+        try Data("{\"version\":1,\"waiting\":[]}".utf8).write(to: store.file)
+        if case .loaded = store.load() {} else { check(false, "version 1 is read") }
 
         // 10. D-400: a job restored beside jobs added during launch is checked against them.
         try Data("aaaa".utf8).write(to: a) // the file as the saved jobs saw it

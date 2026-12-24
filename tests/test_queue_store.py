@@ -158,8 +158,8 @@ class SavedQueueHardening(unittest.TestCase):
 
     def test_the_file_is_version_2_when_it_has_a_new_field(self):
         store = (ROOT / 'src' / 'apple' / 'QueueStore.swift').read_text(encoding='utf-8')
-        self.assertIn('static let currentVersion = 2', store)
-        self.assertIn('version: usesNew ? 2 : 1', store)
+        self.assertIn('static let currentVersion = 3', store)
+        self.assertIn('version: holdsSettings ? 3 : usesNew ? 2 : 1', store)
 
     def test_the_quit_question_does_not_over_promise(self):
         self.assertEqual(APP.count('QueueJobRules.waitingWords(waiting, kept: Workflow.shared.queueIsKept)'), 2)

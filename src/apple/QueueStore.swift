@@ -53,6 +53,9 @@ struct SavedJob: Codable, Equatable {
     var aacEncoder: String? = nil
     /// The AAC quality (1 to 5) as it was when the job was added (D-400). Absent: read when the job runs.
     var aacLevel: Int? = nil
+    /// Every Settings value the worker reads, as it was when the job was added (D-518). Absent in a queue saved by an older build:
+    /// the settings are then read when the job runs, as before.
+    var frozenEnvironment: [String: String]? = nil
 }
 
 /// The sound settings a job keeps from the moment it is added, so changing Settings while it waits does not change it (D-400).
@@ -132,8 +135,9 @@ enum QueueLoad: Equatable {
 struct QueueStore {
     /// The highest format number this program reads. A file that has any of the D-400 fields (review or put-back rows, or the
     /// sound settings of a job) is written as version 2, so a build that only knows version 1 sets it aside instead of
-    /// loading it and losing those fields; a file without them stays version 1, as before.
-    static let currentVersion = 2
+    /// loading it and losing those fields; a file without them stays version 1, as before. A job that holds its frozen Settings
+    /// (D-518) makes it version 3, the same way. Versions 1 and 2 are still read.
+    static let currentVersion = 3
     /// The file's name inside the folder.
     static let fileName = "queue.json"
 
@@ -158,7 +162,9 @@ struct QueueStore {
         let usesNew = !review.isEmpty || !putBack.isEmpty
             || everyJob.contains { $0.kind == QueueJobKind.lookupTag.rawValue || $0.kind == QueueJobKind.discSave.rawValue }
             || (waiting + [running].compactMap { $0 }).contains { $0.opusLevel != nil || $0.aacEncoder != nil || $0.aacLevel != nil }
-        let data = try encoder.encode(SavedQueue(version: usesNew ? 2 : 1, waiting: waiting, running: running,
+        // Version 3 when any job holds its frozen Settings (D-518).
+        let holdsSettings = (waiting + [running].compactMap { $0 }).contains { $0.frozenEnvironment != nil }
+        let data = try encoder.encode(SavedQueue(version: holdsSettings ? 3 : usesNew ? 2 : 1, waiting: waiting, running: running,
                                                  review: review.isEmpty ? nil : review, putBack: putBack.isEmpty ? nil : putBack))
         // .atomic writes to a temporary file and renames it over the old one.
         try data.write(to: file, options: .atomic)

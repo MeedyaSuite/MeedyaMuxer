@@ -473,6 +473,8 @@ struct RemuxSettings: View {
     @AppStorage(FFmpegChoiceSetting.key) private var ffmpegChoice = "automatic"
     // Trash-the-source default off so originals are never removed without opt-in.
     @AppStorage(Self.trashSourceKey) private var trashSource = false
+    // Replace-same-format-sources default off (D-519): an original is never replaced unless the person opts in here or for one file.
+    @AppStorage(OptionDefaults.replaceSameFormatKey) private var replaceSameFormat = false
     // Which picture shape an MKV declares when a recording switches between 4:3 and 16:9; "longest" is the default.
     @AppStorage(PictureShapeChoice.key) private var pictureShape = "longest"
     // Data sidecar default on: nothing is silently dropped.
@@ -507,6 +509,14 @@ struct RemuxSettings: View {
             // Says it applies only after a verified export.
             SettingNote(summary: "Applies to new batches. The source goes to the Trash after a verified export.",
                         detail: "Applies to new batches. The app moves the source to Trash after it publishes a verified export. Same-format replacement has its own option.")
+            // Replace-same-format-sources switch for new batches (D-519); a file's own Edit Options choice still wins (D-518).
+            Toggle("Replace Same-Format Sources (Move Originals to Trash)", isOn: $replaceSameFormat)
+            // Says when it applies and what it never touches.
+            SettingNote(summary: "Off unless you turn it on. Applies to new batches; a file's own Edit Options choice wins.",
+                        detail: "Off by default, so a copy in the same format gets a new name and your original stays where it is. "
+                        + "When on, a same-format copy takes the original's name and the original goes to the Trash after a verified "
+                        + "export. It applies to new batches; Edit Options for one file can still choose differently. Audio exports "
+                        + "never replace or trash the original, whatever this says.")
             // Where the batch-wide "Add Dolby Vision" reaches (D-362); a Binding guards against an unknown stored value.
             Picker("Add Dolby Vision to", selection: Binding(
                 // Read: only a known value is shown; anything else is the main video only.
@@ -2360,6 +2370,9 @@ struct QueuedRemux: Identifiable {
     /// The Opus quality and the AAC encoder and quality as they were when the job was added, so changing Settings while the
     /// job waits does not change it (D-400). Nil for a job read back from an older saved queue: it reads them when it runs.
     var frozenAudio: FrozenAudio? = AudioSettings.frozenNow
+    /// Every Settings value the worker reads, as it was when the job was added, so changing Settings while the job waits does
+    /// not change it (D-518). Nil for a job read back from a queue saved before this existed: it reads them when it runs.
+    var frozenSettings: [String: String]? = Workflow.settingsEnvironment()
     /// For a job read back from the saved queue: the metadata edits as the worker reads them (the set-up itself is not kept).
     var savedEdits: String? = nil
     /// For a job read back from the saved queue (D-315): the record it came from, with the file facts it was saved with. The
@@ -2408,7 +2421,7 @@ extension QueuedRemux {
                  settingsSummary: settingsSummary, arguments: arguments, agreedCount: agreedCount, outputName: outputName,
                  typedName: typedName, timeMachineAnswer: timeMachineAnswer?.rawValue, metadataEdits: workerEdits,
                  protectsUnchecked: protects, opusLevel: frozenAudio?.opusLevel, aacEncoder: frozenAudio?.aacEncoder,
-                 aacLevel: frozenAudio?.aacLevel)
+                 aacLevel: frozenAudio?.aacLevel, frozenEnvironment: frozenSettings)
     }
 
     /// The job read back from a saved record. It is marked `restored`, so it is checked again when it runs.
@@ -2421,7 +2434,7 @@ extension QueuedRemux {
                   replacesOriginal: record.replacesOriginal, outputName: record.outputName, typedName: record.typedName,
                   timeMachineAnswer: record.timeMachineAnswer.flatMap(TimeMachineAnswer.init(rawValue:)),
                   jobKind: kind, joinInputs: kind == .join ? urls : [], protectsUncheckedFrozen: record.protectsUnchecked,
-                  frozenAudio: FrozenAudio(record), savedEdits: record.metadataEdits, savedRecord: record)
+                  frozenAudio: FrozenAudio(record), frozenSettings: record.frozenEnvironment, savedEdits: record.metadataEdits, savedRecord: record)
         // The pictures its chapters use must survive: keep the folder on the job and tell the sweep it is in use.
         if let path = QueueRestore.pictureFolder(of: record) {
             restoredPictureFolder = URL(fileURLWithPath: path, isDirectory: true)
@@ -6810,7 +6823,7 @@ final class Workflow: ObservableObject {
                                // Speaker layout to fall back on when a channel layout is not known.
                                speaker_fallback: selected.effectiveSpeakerFallback,
                                // Catalog lookup for video, or the music lookup for audio exports (#391).
-                               lookup: selected.isAudio ? selected.musicLookup : selected.lookup, trickplay: selected.trickplay, catalog_artwork: selected.catalogArtwork,
+                               lookup: selected.isAudio ? selected.musicLookup && CatalogChoices.musicBrainzOn(in: UserDefaults.standard) : selected.lookup, trickplay: selected.trickplay, catalog_artwork: selected.catalogArtwork,
                                // Whether a stereo Dolby track is replaced (Settings).
                                replace_stereo_dolby: AudioSettings.replacesStereoDolby,
                                // HDR conversions chosen, then the Auro-3D facts: tracks detected, tracks not examined, and whether the whole file was unexamined.
@@ -8784,7 +8797,7 @@ final class Workflow: ObservableObject {
                                          now: ProcessInfo.processInfo.systemUptime)
                 // Collect the unagreed-details list sent by the worker.
                 }, metadataEdits: job.workerEdits, unagreed: { unagreedItems = $0 }, driftToAgree: { driftItems = $0 }, jobPosition: place,
-                protectUnchecked: job.protects, audio: job.frozenAudio) { fraction in
+                protectUnchecked: job.protects, audio: job.frozenAudio, frozen: job.frozenSettings) { fraction in
                     // Ignore progress values that are not finite numbers, or when progress tracking is gone.
                     guard fraction.isFinite, let progress = self.queueProgress else { return }
                     // Move forward only, capped at 1, so the bar never goes backwards.
@@ -8993,11 +9006,12 @@ final class Workflow: ObservableObject {
     /// The format of a join run alone, for its status line.
     private func joinSetupFormat(_ jobs: [QueuedRemux]) -> String { jobs.first?.joinSetup?.format.uppercased() ?? "file" }
 
-    /// The environment every worker process gets: this app's, plus the worker's switches. `protectUnchecked` is the value a
-    /// queued job froze when it was added; nil reads the setting now.
-    private func workerEnvironment(protectUnchecked: Bool?, audio: FrozenAudio? = nil) -> [String: String] {
-        // Start from the app's environment and add the worker's switches.
-        var environment = FFmpegChoiceSetting.workerBase()
+    /// Every worker switch that comes from Settings, read now. A job takes a copy of this when it is added and gives it back to the
+    /// worker when it runs, so changing Settings while the job waits does not change it (D-518). It leaves out the app's own version
+    /// text, the Auro-3D value (frozen separately, #506) and the sound settings (frozen separately, D-400).
+    nonisolated static func settingsEnvironment() -> [String: String] {
+        // Starts empty: only the Settings-derived switches below go in.
+        var environment: [String: String] = [:]
         // AAC encoder chosen in Settings, defaulting to the fdk-aac library.
         environment["MEEDYA_AAC_ENCODER"] = UserDefaults.standard.string(forKey: AudioSettings.encoderKey)
             ?? "libfdk_aac"
@@ -9009,11 +9023,6 @@ final class Workflow: ObservableObject {
         environment["MEEDYA_TITLE_DEFAULTS"] = TrackTitleDefaults.selected
         // Which closed-caption formats are on by default, as a comma-separated list.
         environment["MEEDYA_CEA_DEFAULTS"] = SubtitleDefaults.captionFormats.map(String.init).joined(separator: ",")
-        // App version text, for logs and tags the worker writes.
-        environment["MEEDYA_APP_VERSION"] = appVersionDetail
-        // Whether Auro-3D tracks that could not be examined are kept as they are.
-        // A queued job passes the value it froze when it was added; everything else reads the setting now.
-        environment["MEEDYA_PROTECT_UNCHECKED_AURO"] = (protectUnchecked ?? AudioSettings.protectsUnchecked) ? "1" : "0"
         // Whether MP4 output is arranged for web streaming (moov box first).
         environment["MEEDYA_WEB_OPTIMISED"] = RemuxSettings.makesWebOptimised ? "1" : "0"
         // The second-eye check switch (D-298): "1" on, "0" off.
@@ -9035,6 +9044,22 @@ final class Workflow: ObservableObject {
         environment.merge(PictureSettings.environment) { _, new in new }
         // The two IAMF choices from Settings, Audio (D-309).
         environment.merge(AudioSettings.iamfEnvironment) { _, new in new }
+        return environment
+    }
+
+    /// The environment every worker process gets: this app's, plus the worker's switches. `protectUnchecked` is the value a
+    /// queued job froze when it was added; nil reads the setting now. `frozen` is the Settings switches the job froze when it was
+    /// added (settingsEnvironment); nil reads them now.
+    private func workerEnvironment(protectUnchecked: Bool?, audio: FrozenAudio? = nil, frozen: [String: String]? = nil) -> [String: String] {
+        // Start from the app's environment and add the worker's switches.
+        var environment = FFmpegChoiceSetting.workerBase()
+        // The Settings switches: the job's own copy, or the ones in force now.
+        environment.merge(frozen ?? Self.settingsEnvironment()) { _, new in new }
+        // App version text, for logs and tags the worker writes.
+        environment["MEEDYA_APP_VERSION"] = appVersionDetail
+        // Whether Auro-3D tracks that could not be examined are kept as they are.
+        // A queued job passes the value it froze when it was added; everything else reads the setting now.
+        environment["MEEDYA_PROTECT_UNCHECKED_AURO"] = (protectUnchecked ?? AudioSettings.protectsUnchecked) ? "1" : "0"
         // A queued job's Opus quality and AAC encoder and quality are the ones it kept when it was added (D-400).
         if let audio { environment.merge(audio.environment) { _, new in new } }
         return environment
@@ -9056,6 +9081,7 @@ final class Workflow: ObservableObject {
                      jobPosition: (number: Int, of: Int)? = nil,
                      protectUnchecked: Bool? = nil,
                      audio: FrozenAudio? = nil,
+                     frozen: [String: String]? = nil,
                      update: (Double) -> Void) async -> Bool {
         // The worker is told this copy's number, launch ID and whether another copy is open (D-326).
         ThisCopy.exportEnvironment()
@@ -9071,7 +9097,7 @@ final class Workflow: ObservableObject {
         // A second pipe feeds the settings to the worker's standard input.
         let settingsPipe = Pipe()
         // The environment the worker gets: this app's, plus the worker's switches (also used by checks made beside a queue).
-        worker.environment = workerEnvironment(protectUnchecked: protectUnchecked, audio: audio)
+        worker.environment = workerEnvironment(protectUnchecked: protectUnchecked, audio: audio, frozen: frozen)
         // Run from the worker's own folder so relative imports work.
         worker.currentDirectoryURL = script.deletingLastPathComponent()
         // The settings pipe is the worker's standard input.

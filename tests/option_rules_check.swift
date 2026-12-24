@@ -59,6 +59,7 @@ struct OptionRulesCheck {
         var choice = OptionChoice() // default choices
         choice.format = format // in the requested output format
         if arguments.count > 4 { choice.audioChanges = arguments[4] == "audioChanges=on" } // optional: the AAC changes choice
+        choice.overwrite = true // replacing is off by default (D-519); these cases are for a person who ticked it
         choice.cea608 = true // ask for both caption kinds, as a person who ticked them
         choice.cea708 = true
         // Every option the "facts" mode reports, paired with the name the Python test uses for it.
@@ -378,7 +379,9 @@ struct OptionRulesCheck {
         // Nor make a package.
         expect(judge(.package, trimmed) == .doesNotApply(OptionRules.trimmedPackage), "trim blocks package")
         // When replacing, trashing is already implied.
-        expect(judge(.trashSource, sameMP4) == .doesNotApply(OptionRules.alreadyReplaced), "replacing already trashes")
+        var replaceOn = OptionChoice() // replacing is off by default (D-519), so this case ticks it
+        replaceOn.overwrite = true
+        expect(judge(.trashSource, sameMP4, replaceOn) == .doesNotApply(OptionRules.alreadyReplaced), "replacing already trashes")
         // A choice that keeps both files.
         var keepBoth = OptionChoice()
         // Turn overwrite off.
@@ -499,6 +502,15 @@ struct OptionRulesCheck {
         expect(judge(.iamfInMovie, iamfTrimmed) == .doesNotApply(OptionRules.iamfNotTrimmed), "a trimmed file gets no IAMF sound inside the movie")
         // Build 84 review: an MP4 source with the sound inside the movie and Replace Same-Format Sources on (the default) is a NEW file.
         let mp4Source = facts(#"{"container":"MP4","capabilities":["audio","iamf-create","iamf-check","iamf-opus"],"iamfPlan":{"available":true,"track":1,"kind":"exact","statement":"S","layout":"5.1","coding":"24-bit uncompressed audio","estimatedBytes":1000,"refusals":[],"checker":"own read-back"}}"#)
+        // D-519: Replace Same-Format Sources is off in a fresh choice, so an MKV source copied to MKV is a new file and the source is untouched.
+        let mkvSource = facts(#"{"container":"MKV","capabilities":["audio"]}"#)
+        var mkvCopy = OptionChoice()
+        mkvCopy.format = "MKV"
+        expect(!mkvCopy.overwrite, "Replace Same-Format Sources is off by default (D-519)")
+        expect(!OptionRules.replacesInPlace(facts: mkvSource, choice: mkvCopy, isAudio: false, reencodesSound: false), "MKV to MKV with Replace off is a new file, not a replacement")
+        mkvCopy.overwrite = true
+        expect(OptionRules.replacesInPlace(facts: mkvSource, choice: mkvCopy, isAudio: false, reencodesSound: false), "a file's own Replace tick still replaces")
+        expect(!OptionRules.replacesInPlace(facts: mkvSource, choice: mkvCopy, isAudio: true, reencodesSound: false), "an audio output never replaces its original (D-030)")
         var replaceMP4 = OptionChoice()
         replaceMP4.format = "MP4"
         replaceMP4.overwrite = true

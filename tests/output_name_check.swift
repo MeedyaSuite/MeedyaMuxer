@@ -146,6 +146,13 @@ struct OutputNameCheck {
         expect(tagged.name.hasSuffix(".3D.HSBS_remux.mkv") && tagged.canUse, "3D word survives a shortened name")
         expect(OutputNamer.defaultPlan(pattern: "{name}_remux", source: "Film", extension: "mkv", folder: folder.path,
                                        tag: ".3D.MVC", taken: { _ in false }).name == "Film.3D.MVC_remux.mkv", "3D word placed after the name")
+        // MKV to MKV with Replace Same-Format Sources off (D-519): the copy gets a new free name, so the source's own name is never taken.
+        let sourceTaken: (String) -> Bool = { $0 == "Film.mkv" }
+        let freshCopy = OutputNamer.defaultPlan(pattern: "{name}_remux", source: "Film", extension: "mkv", folder: folder.path, taken: sourceTaken)
+        expect(freshCopy.name == "Film_remux.mkv" && freshCopy.canUse, "a same-format copy is a new name beside the source")
+        let nextCopy = OutputNamer.defaultPlan(pattern: "{name}_remux", source: "Film", extension: "mkv", folder: folder.path,
+                                               taken: { $0 == "Film.mkv" || $0 == "Film_remux.mkv" })
+        expect(nextCopy.name != "Film.mkv" && nextCopy.name != "Film_remux.mkv" && nextCopy.canUse, "a taken copy name gets the next free name")
         // Same for a typed name.
         let exhausted = OutputNamer.typedPlan("x", extension: "mkv", folder: folder.path, taken: everything)
         // An unusable typed plan must also have no suggestion to offer.
