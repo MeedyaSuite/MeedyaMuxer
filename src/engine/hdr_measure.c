@@ -161,8 +161,13 @@ static long *read_cuts(const char *path, long *count) {
     long capacity = 256, used = 0, value;
     long *cuts = malloc(capacity * sizeof(long));
     while (cuts && fscanf(file, "%ld", &value) == 1) {
-        if (used == capacity) { capacity *= 2; cuts = realloc(cuts, capacity * sizeof(long)); }
-        if (cuts) cuts[used++] = value;
+        if (used == capacity) {
+            capacity *= 2;
+            long *grown = realloc(cuts, capacity * sizeof(long));
+            if (!grown) { fprintf(stderr, "out of memory reading the cuts file\n"); exit(3); }
+            cuts = grown;
+        }
+        cuts[used++] = value;
     }
     fclose(file);
     *count = used;
