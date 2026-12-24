@@ -329,3 +329,50 @@ struct QueueOptions {
             }
     }
 }
+
+/// The yes/no Batch Defaults choices as a plain value, for remembering them between launches (D-525, OptionGroups.swift).
+extension QueueOptions {
+    /// Every yes/no choice by field name. `aac` comes before `audioChanges`, because switching AAC on also switches audio changes
+    /// on (see the observer on `aac`) and the remembered audio-changes value must be applied last. tests/test_option_groups.py
+    /// checks that the names here are the names of `fields` and that every heading's members are listed.
+    static let flagPaths: [(name: String, path: WritableKeyPath<QueueOptions, Bool>)] = [
+        ("includeSubtitles", \.includeSubtitles), ("cea608", \.cea608), ("cea708", \.cea708), ("aac", \.aac),
+        ("audioChanges", \.audioChanges), ("addALAC", \.addALAC), ("addFLAC", \.addFLAC), ("iamf", \.iamf),
+        ("iamfInMovie", \.iamfInMovie), ("package", \.package), ("overwrite", \.overwrite),
+        ("trashSourceAfterExport", \.trashSourceAfterExport), ("lookup", \.lookup), ("trickplay", \.trickplay),
+        ("catalogArtwork", \.catalogArtwork), ("musicLookup", \.musicLookup), ("renameVideo", \.renameVideo),
+        ("renameAudio", \.renameAudio), ("renameSubtitles", \.renameSubtitles), ("measureEveryScene", \.measureEveryScene)
+    ]
+
+    /// These options as a BatchChoices value. An audio format is left out, because it is never carried to the next files.
+    var batchChoices: BatchChoices {
+        var choices = BatchChoices()
+        for entry in Self.flagPaths { choices.flags[entry.name] = self[keyPath: entry.path] }
+        choices.format = isAudio ? nil : format
+        return choices
+    }
+
+    /// Puts remembered choices over these options. A choice that trashes or replaces originals is never applied, and a format is
+    /// applied only when it is one of the video outputs.
+    mutating func apply(_ choices: BatchChoices) {
+        for entry in Self.flagPaths where !BatchMemory.neverRemembered.contains(entry.name) {
+            if let value = choices.flags[entry.name] { self[keyPath: entry.path] = value }
+        }
+        if let kept = choices.format, MediaTypes.outputs.contains(kept), !MediaTypes.audioOutputs.contains(kept) { format = kept }
+    }
+
+    /// The options a new session starts with: Settings and built-in values, with the remembered choices over them (D-518, D-525).
+    /// Replacing and trashing originals always start from their Settings values.
+    static func startingBatch(memory: BatchMemory = .live) -> QueueOptions {
+        var options = QueueOptions()
+        if let remembered = memory.startingChoices() { options.apply(remembered) }
+        return options
+    }
+
+    /// The options Reset returns to: My Defaults over Settings and built-in values; last time's choices are forgotten.
+    static func resetBatch(memory: BatchMemory = .live) -> QueueOptions {
+        var options = QueueOptions()
+        if let mine = memory.reset() { options.apply(mine) }
+        return options
+    }
+}

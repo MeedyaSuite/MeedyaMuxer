@@ -23,7 +23,10 @@ extension MacRemuxHelperApp {
                         // Name plus the Batch Defaults / Custom badge.
                         // Name line (its own function so the compiler can type-check each part in reasonable time).
                         inputNameLine(source)
-                        // One-line summary of the options this file will use.
+                        // The Ready / Needs attention badge with the full reason and the fix button (D-520).
+                        readinessLine(source)
+                        // One-line summary of the options this file will use, once it is ready (otherwise the reason above says it).
+                        if workflow.readiness(of: source) == .ready {
                         Text(workflow.queueSummary(for: source))
                             // Small caption-size text so the summary stays secondary to the file name.
                             .font(.caption)
@@ -35,6 +38,7 @@ extension MacRemuxHelperApp {
                             .truncationMode(.tail)
                             // Hover tooltip shows the whole summary that the one-line view had to cut.
                             .help(workflow.queueSummary(for: source))
+                        }
                         // Look up this file's planned output name in the dictionary built above; if-let skips the row when the file is not runnable yet (e.g. inspection pending or failed).
                         if let output = names[source] {
                             // Draws the planned output name (and any clash or rename warning) using the helper below.
@@ -45,8 +49,8 @@ extension MacRemuxHelperApp {
                     }
                     // Flexible gap pushing the buttons to the right edge.
                     Spacer()
-                    // The row's buttons (own function so the compiler can type-check each part in reasonable time).
-                    inputRowButtons(source)
+                    // The row's buttons (own function so the compiler can type-check each part in reasonable time). Locked until this file is read (D-526).
+                    inputRowButtons(source).disabled(workflow.isUnsettled(source))
                 }
                 // The ALAC source menus (own function so the compiler can type-check each part in reasonable time).
                 inputRowALACPickers(source)
@@ -61,6 +65,48 @@ extension MacRemuxHelperApp {
             .contextMenu { fileMenu(source) }
             // Reports the first row's measured height up to ThreePartColumn (custom modifier), only for the first source, so the list never shrinks below one whole row.
             .measured(\.firstRow, if: source == workflow.sources.first)
+        }
+    }
+
+    /// The badge of one row: an icon and a word (Reading, Ready, Needs attention or Failed), the full reason wrapped under it, and the
+    /// fix button when there is one (D-520). Colour is never the only signal.
+    @ViewBuilder func readinessLine(_ source: URL) -> some View {
+        let state = workflow.readiness(of: source)
+        // The colour that goes with the state (the icon and the word say the same).
+        let tint: Color = {
+            switch state {
+            case .ready: return .green
+            case .needsAttention: return .orange
+            case .failed: return .red
+            case .reading: return .secondary
+            }
+        }()
+        VStack(alignment: .leading, spacing: 2) {
+            HStack(spacing: 8) {
+                // Icon and word together.
+                Label(state.word, systemImage: state.symbol)
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(tint)
+                    // VoiceOver reads the word, the file and the whole reason once.
+                    .accessibilityLabel(state.spoken(file: source.lastPathComponent))
+                // The fix, where one exists. Try Again waits until the other files are read.
+                if let fix = state.fix {
+                    Button(fix.title) { workflow.applyFix(fix, to: source) }
+                        .buttonStyle(.link)
+                        .font(.caption)
+                        .disabled(fix == .tryAgain && workflow.inspecting)
+                        .accessibilityLabel("\(fix.title) for \(source.lastPathComponent)")
+                }
+            }
+            // The reason in full: wrapped, never cut with an ellipsis. VoiceOver already read it with the badge.
+            if let reason = state.reason {
+                Text(reason)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .textSelection(.enabled)
+                    .accessibilityHidden(true)
+            }
         }
     }
 
@@ -191,7 +237,7 @@ extension MacRemuxHelperApp {
         // Opens the trim sheet; RemuxTrimTarget wraps the file as a JoinClip, the same type Joining uses, so one trim player serves both.
         Button("Trim…") { workflow.trimmingRemux = RemuxTrimTarget(clip: JoinClip(url: source)) }
             // Disabled until inspected, while running or inspecting, or when the target format copies the file whole (copiesWhole), because a section cannot be cut from a whole-file copy.
-            .disabled(workflow.inspections[source] == nil || workflow.running || workflow.inspecting
+            .disabled(workflow.inspections[source] == nil || workflow.running
                       || workflow.inspections[source]?.copiesWhole(workflow.effectiveOptions(for: source).format) == true)
             // Tooltip: the trim always produces a separate file and the sound is copied unchanged (no re-encode).
             .help("Keep only a section of this file. The new file is always a separate one, and the sound is copied exactly.")
@@ -200,7 +246,7 @@ extension MacRemuxHelperApp {
         // Opens the chapter editor for the chapters that will go into the new file (forRemux: true).
         Button("Chapters…") { workflow.showChapters(of: source, forRemux: true) }
             // Needs a finished inspection (chapters come from it) and an idle app.
-            .disabled(workflow.inspections[source] == nil || workflow.running || workflow.inspecting)
+            .disabled(workflow.inspections[source] == nil || workflow.running)
             // VoiceOver label naming the file.
             .accessibilityLabel("Edit the chapters of the new file made from \(source.lastPathComponent)")
         // Opens the per-file options sheet.

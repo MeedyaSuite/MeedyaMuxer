@@ -3056,6 +3056,16 @@ final class Workflow: ObservableObject {
     private var toolsChecked = false
     // Files whose inspection failed.
     @Published private(set) var inspectionFailures: [URL] = []
+    /// Why each failed file could not be read, kept per file so its row can show the reason (D-520). The full text is in the Run Log.
+    @Published private(set) var failureReasons: [URL: String] = [:]
+    /// Files still waiting to be read or being read. A file leaves this set the moment its result arrives (D-526).
+    @Published private(set) var unreadFiles: Set<URL> = []
+    /// The line shown while files are read, for example "Reading holiday.mkv (3 of 20)…", or nil when nothing is being read (D-526).
+    @Published private(set) var readingNote: String?
+    /// True after Stop Reading was pressed, until the read has wound down.
+    @Published private(set) var stoppingReading = false
+    /// The worker process this app started to read one file; Stop Reading ends only this one, by its handle (D-526).
+    private var readingWorker: Process?
     // The status line at the bottom of the window.
     @Published private(set) var status = "Add video or audio files to begin."
     // The Run Log in memory is bounded, whoever adds to it; the worker's own log file has every line.
@@ -3132,8 +3142,21 @@ final class Workflow: ObservableObject {
     }
     // Output folders used by the last run.
     @Published private(set) var lastOutputFolders: [URL] = []
-    // Batch defaults for new files.
-    @Published var options = QueueOptions()
+    /// Batch defaults for new files. They start from what the person chose last time, else My Defaults, over the Settings and
+    /// built-in values; everything except choices that trash or replace originals is remembered as it changes (D-525).
+    @Published var options = QueueOptions.startingBatch() {
+        // Property observer: runs after every change to the Batch Defaults.
+        didSet { BatchMemory.live.remember(options.batchChoices) }
+    }
+    /// Stores the current Batch Defaults as My Defaults, the starting point for new batches (D-525).
+    func saveMyDefaults() { BatchMemory.live.saveAsMine(options.batchChoices) }
+    /// Returns the Batch Defaults to My Defaults, or to the Settings and built-in values when none were saved (D-525).
+    /// Per-file options are not touched. Replacing and trashing originals come back to their Settings values.
+    func resetBatchDefaults() { options = QueueOptions.resetBatch() }
+    /// The names of the yes/no Batch Defaults choices that differ from the Settings and built-in values (D-518, D-525).
+    var batchChoicesDifferingFromSettings: Set<String> {
+        BatchMemory.differing(options.batchChoices, from: QueueOptions().batchChoices)
+    }
     /// What each file changed for itself: only those options, never a full copy, so later changes to Batch Defaults still reach
     /// every option the file did not change (D-518). Read through `effectiveOptions(for:)`.
     @Published var overrides: [URL: FileOverride] = [:]
@@ -4242,26 +4265,15 @@ final class Workflow: ObservableObject {
         }
         // Nothing new: stop.
         guard !added.isEmpty else { return }
-        // Starting a fresh batch: reset options from Settings.
+        // Starting a fresh batch. The person's Batch Defaults choices are kept, so they survive queueing (D-525); only an audio
+        // format is not carried to new files, and the two choices that move or replace originals always start from Settings.
         if sources.isEmpty && pendingJobs.isEmpty && activeJob == nil {
-            // An audio format chosen for an earlier batch does not carry over to new files.
             // An audio format chosen earlier is not carried to new files.
             if options.isAudio { options.format = QueueOptions().format }
-            // Every option that has an app-wide setting starts from Settings, else the built-in value (D-518).
-            let defaults = OptionDefaults.live
-            // Track-title renaming flags.
-            options.renameVideo = defaults.renameVideo
-            options.renameAudio = defaults.renameAudio
-            options.renameSubtitles = defaults.renameSubtitles
-            // Whether subtitles are kept, and which closed-caption standards (608, 708) are made.
-            options.includeSubtitles = defaults.keepSubtitles
-            options.cea608 = defaults.cea608
-            options.cea708 = defaults.cea708
             // Trash-the-source, and replace-same-format-sources (off unless Settings turns it on, D-519).
+            let defaults = OptionDefaults.live
             options.trashSourceAfterExport = defaults.trashSource
             options.overwrite = defaults.replaceSameFormat
-            // The Settings choice to measure every scene for Dolby Vision from HDR10 (so a changed Settings value reaches a new batch).
-            options.measureEveryScene = defaults.measureEveryScene
         }
         // List the new files now so rows appear while inspecting.
         sources.append(contentsOf: added)
@@ -4276,13 +4288,95 @@ final class Workflow: ObservableObject {
         inspect(inspectionFailures)
     }
 
+    /// Read one failed file again (the row's Try Again button, D-520). Other files are not touched.
+    func retryInspection(of source: URL) {
+        // One reading round at a time, and only for a file that is listed and failed.
+        guard !inspecting, sources.contains(source), inspectionFailures.contains(source) else { return }
+        inspect([source])
+    }
+
+    /// True while this file waits to be read or is being read; its row cannot be used yet (D-526).
+    func isReading(_ source: URL) -> Bool { unreadFiles.contains(source) }
+
+    /// True when a row is not finished: still to be read, or read but its format is not settled while others are read (D-526).
+    /// Such a row stays locked while others are read; a finished row can be used at once.
+    func isUnsettled(_ source: URL) -> Bool {
+        // Nothing is unsettled when no reading is going on.
+        guard inspecting else { return false }
+        // Not read yet, or read and still blocked: the format check at the end of the round may still move it to a usable format.
+        return unreadFiles.contains(source) || inspections[source].map { $0.blocker(for: effectiveOptions(for: source)) != nil } ?? true
+    }
+
+    /// How ready one listed file is, with its reason and fix (FileReadiness, D-520).
+    func readiness(of source: URL) -> FileReadiness {
+        // What the worker found, if the file has been read.
+        let info = inspections[source]
+        // The options this file will really use.
+        let chosen = effectiveOptions(for: source)
+        // Why the chosen format cannot be made, if it cannot.
+        let blocker = info?.blocker(for: chosen)
+        // Would MKV remove the blocker?
+        var asMKV = chosen
+        asMKV.format = "MKV"
+        let mkvWorks = info.map { $0.formatErrors["MKV"] != nil && $0.blocker(for: asMKV) == nil } ?? false
+        // A failed read keeps its reason; a file with no facts and no failure is still to be read.
+        let failed = inspectionFailures.contains(source)
+        return FileReadiness.judge(failureReason: failed ? (failureReasons[source] ?? "The file could not be read.") : nil,
+                                   isReading: !failed && (info == nil || isUnsettled(source)),
+                                   blocker: blocker, trimProblem: info == nil ? nil : trimBlocker(source),
+                                   mkvWouldWork: mkvWorks, formatIsMKV: chosen.format == "MKV")
+    }
+
+    /// Does what a row's fix button says, for that one file (D-520).
+    func applyFix(_ fix: ReadinessFix, to source: URL) {
+        switch fix {
+        case .useMKV:
+            // Only this file's own format changes; every other option follows Batch Defaults.
+            var chosen = effectiveOptions(for: source)
+            chosen.format = "MKV"
+            saveOptions(chosen, for: source)
+        case .tryAgain:
+            retryInspection(of: source)
+        }
+    }
+
+    /// Ends the reading of files: the worker this app started for the file being read is ended by its handle, and the files not
+    /// yet read are left unread with a Try Again button (D-526). Nothing else on the Mac is stopped.
+    func stopReading() {
+        // Only while files are being read.
+        guard inspecting, !stoppingReading else { return }
+        stoppingReading = true
+        // End the one worker this app started (not any other program); the engine ends its own helper tools on this signal.
+        if let worker = readingWorker, worker.isRunning { worker.terminate() }
+    }
+
+    /// Records one file's result the moment it is read, so its row is usable while the others are still read (D-526).
+    /// Parameters: result the facts, or nil on failure; failure the short reason for the row and the full text for the Run Log.
+    private func publishRead(_ url: URL, result: QueueInspection?, failure: (reason: String, log: String)?) {
+        // The file may have been removed while it was read.
+        defer { unreadFiles.remove(url) }
+        guard sources.contains(url) else { return }
+        if let result {
+            // The facts replace any older ones for this file, and an earlier failure is forgotten.
+            inspections[url] = result
+            failureReasons[url] = nil
+        } else if let failure {
+            // Mark the file failed so its row shows the reason and Try Again.
+            if !inspectionFailures.contains(url) { inspectionFailures.append(url) }
+            failureReasons[url] = failure.reason
+            transcript.append(failure.log)
+        }
+    }
+
     /// Probe source files off the main actor and retain diagnostics for unrecognized files.
-    /// Runs the worker once per file (`--queue-inspect`) on a background thread, decodes its JSON (track facts and option facts), and stores results or failure diagnostics. Sets `inspecting` while it works; never throws.
+    /// Runs the worker once per file (`--queue-inspect`) on a background thread and publishes each file as soon as it is read
+    /// (D-526): its facts or its failure reason, with 'Reading X (3 of 20)' shown meanwhile. Sets `inspecting` while it works; never throws.
     private func inspect(_ files: [URL]) {
         // No worker script in the app bundle: record the failure for every file instead of crashing.
         guard let script = engine else {
             // Only add files not already listed as failed.
             inspectionFailures.append(contentsOf: files.filter { !inspectionFailures.contains($0) })
+            for url in files { failureReasons[url] = "The app bundle is missing its remux engine." }
             // Message for the person.
             status = "The app bundle is missing its remux engine."
             // Put a formatted diagnostic in the log.
@@ -4291,14 +4385,21 @@ final class Workflow: ObservableObject {
         }
         // Disables Add Files and similar while the work runs.
         inspecting = true
+        // A fresh round: nothing has been asked to stop.
+        stoppingReading = false
+        // Every file of this round is still to be read.
+        unreadFiles.formUnion(files)
         // Files being retried are no longer failed until proven otherwise.
         inspectionFailures.removeAll { files.contains($0) }
+        for url in files { failureReasons[url] = nil }
         // Start asynchronous work on the main actor; awaits below do not block the interface.
         Task {
             // Check that the helper tools (ffmpeg and others) exist; skipped when a job runs, because tools were checked to start it.
             if !running, !(await checkTools(script)) {
                 // If setup did not finish, all these files count as failed so Retry is offered.
                 inspectionFailures.append(contentsOf: files)
+                for url in files { failureReasons[url] = "Tool setup did not complete." }
+                unreadFiles.subtract(files)
                 // Release the flag.
                 inspecting = false
                 // Tell the person what to do.
@@ -4310,19 +4411,21 @@ final class Workflow: ObservableObject {
             let pictureEnvironment = PictureSettings.environment
             // The IAMF choices from Settings, read once on the main thread.
             let iamfEnvironment = AudioSettings.iamfEnvironment
-            // Run the whole loop on a background thread; returns the found facts and the failures together.
+            // Run the whole loop on a background thread; each result is handed to the main actor the moment it is ready.
             let model = self
-            let (results, failures) = await Task.detached {
-                // Successful results by source file.
-                var found: [URL: QueueInspection] = [:]
-                // Failed files with the text to show.
-                var failures: [(URL, String)] = []
+            await Task.detached {
                 // One worker process per file, one after another, so the load stays low.
                 for (number, url) in files.enumerated() {
+                    // Stop Reading was pressed: the files not yet read are left unread, each with a reason and Try Again.
+                    if await MainActor.run(body: { model.stoppingReading }) {
+                        await MainActor.run { model.publishRead(url, result: nil, failure: (
+                            reason: "Reading was stopped before this file was read.", log: "Reading stopped: \(url.lastPathComponent) was not read.\n")) }
+                        continue
+                    }
                     // Say which file is being read, so a long read does not look frozen. An MKV may get the second-eye check,
                     // which can take up to 5 minutes for a cloud or network file (#486 item 5, D-298).
                     let note = SecondEyeNotice.queueStatus(name: url.lastPathComponent, number: number + 1, of: files.count)
-                    await MainActor.run { if !model.running { model.status = note } }
+                    await MainActor.run { model.readingNote = note; if !model.running { model.status = note } }
                     // The worker is a Python script run by the system Python 3.
                     let worker = Process()
                     // Output channel: both stdout and stderr go here.
@@ -4347,16 +4450,24 @@ final class Workflow: ObservableObject {
                     worker.standardOutput = pipe
                     // Collect errors in the same pipe.
                     worker.standardError = pipe
+                    // This file's result: facts, or a failure with its short reason and its full log text.
+                    var found: QueueInspection?
+                    var failure: (reason: String, log: String)?
                     // do-catch handles a launch failure (for example the program cannot be started).
                     do {
                         // Start the process.
                         try worker.run()
+                        // Hand the handle to the main actor, so Stop Reading can end exactly this worker.
+                        await MainActor.run { model.readingWorker = worker }
                         // Close our copy of the write end so reading sees end-of-file when the worker exits; without this the read below would never finish.
                         try? pipe.fileHandleForWriting.close()
                         // Read all output to the end.
                         let data = pipe.fileHandleForReading.readDataToEndOfFile()
                         // Wait for the exit status.
                         worker.waitUntilExit()
+                        await MainActor.run { model.readingWorker = nil }
+                        // True when Stop Reading ended this worker.
+                        let stopped = await MainActor.run { model.stoppingReading }
                         // Success needs exit 0, parsable JSON and at least one capability (a file with nothing usable counts as failed).
                         if worker.terminationStatus == 0,
                            // Decode the track facts.
@@ -4367,7 +4478,10 @@ final class Workflow: ObservableObject {
                             // The IAMF settings this plan was made under (#502).
                             result.iamfSettings = iamfEnvironment
                             // Keep it.
-                            found[url] = result
+                            found = result
+                        } else if stopped {
+                            // Ended on request: not a fault of the file.
+                            failure = (reason: "Reading was stopped before this file was finished.", log: "Reading stopped: \(url.lastPathComponent) was not finished.\n")
                         } else {
                             // Failure branch: the worker's text output.
                             let detail = String(decoding: data, as: UTF8.self)
@@ -4384,7 +4498,8 @@ final class Workflow: ObservableObject {
                                                                       // the worker's output is stored with the record.
                                                                       reason: reason, output: detail)
                             // Remember the failure; if the worker said nothing, show only the diagnostic.
-                            failures.append((url, detail.isEmpty ? diagnostic : "\(diagnostic)\n\(detail)"))
+                            failure = (reason: FileReadiness.failureReason(reason, output: detail),
+                                       log: "Could not inspect \(url.lastPathComponent):\n" + (detail.isEmpty ? diagnostic : "\(diagnostic)\n\(detail)") + "\n")
                         }
                     // The launch itself threw.
                     } catch {
@@ -4393,26 +4508,22 @@ final class Workflow: ObservableObject {
                                                                   // converts the thrown error to text.
                                                                   reason: WorkerDiagnostics.reason(error))
                         // Remember it.
-                        failures.append((url, diagnostic))
+                        failure = (reason: WorkerDiagnostics.reason(error), log: "Could not inspect \(url.lastPathComponent):\n\(diagnostic)\n")
                     }
+                    // Publish this file now, so its row is ready while the others are still read (D-526).
+                    let foundNow = found, failureNow = failure
+                    await MainActor.run { model.publishRead(url, result: foundNow, failure: failureNow) }
                 }
-                // Result of the background closure.
-                return (found, failures)
             // Wait for the detached task.
             }.value
-            // Add new results, replacing older ones for the same file.
-            inspections.merge(results) { _, latest in latest }
             // Look for Auro-3D immersive audio, only in sources that still are listed and have lossless sound.
             detectAuro(files.filter { hasLosslessAudio($0) && sources.contains($0) })
             // Move files the current format cannot hold to a usable one.
             chooseUsableFormats(for: files)
-            // Record each failure on the main actor.
-            for (url, detail) in failures {
-                // Mark the file failed so its row shows "Inspection failed".
-                inspectionFailures.append(url)
-                // Put the details in the log.
-                transcript.append("Could not inspect \(url.lastPathComponent):\n\(detail)\n")
-            }
+            // The round is over.
+            unreadFiles.subtract(files)
+            readingNote = nil
+            stoppingReading = false
             // Inspection finished.
             inspecting = false
             // Do not overwrite the status of a running job.
@@ -4451,6 +4562,7 @@ final class Workflow: ObservableObject {
         for old in forgotten { releaseChapterFolder(of: old) }
         // Forget failures.
         inspectionFailures.removeAll()
+        failureReasons.removeAll()
         // Do not overwrite a running job's status.
         if !running {
             // Say what to do next.
@@ -4459,10 +4571,10 @@ final class Workflow: ObservableObject {
     }
 
     /// Remove one staged file without discarding options for other files.
-    /// Refused while an inspection runs, because results arriving for a removed file would confuse the list. Updates the status line to match what is left.
+    /// Refused only for a file that is still being read (D-526): a finished file can be removed while others are read. Updates the status line to match what is left.
     func removeSource(_ source: URL) {
-        // Wait for inspection to finish.
-        guard !inspecting else { return }
+        // Wait until this file's own result has arrived.
+        guard !isUnsettled(source) else { return }
         // Do the removal.
         removeSources([source], discarding: true)
         // Status only when idle.
@@ -4500,6 +4612,7 @@ final class Workflow: ObservableObject {
         withdraw(removed)
         // Forget their failures.
         inspectionFailures.removeAll { removed.contains($0) }
+        for source in removed { failureReasons[source] = nil }
         // Drop per-file state for each removed file.
         for source in removed {
             // Facts.
@@ -6639,11 +6752,14 @@ final class Workflow: ObservableObject {
     /// Turns the files ready to run into queue entries. Asks the person about lost details and picture shapes first, reserves each file's output name, and builds the JSON job the worker receives as one argument (`--job`). Returns [] when the person cancels or nothing is ready. Files that cannot be queued are explained in the status line and the Run Log and are left in the list.
     private func prepareJobs(_ ready: [URL]) -> [QueuedRemux] {
         // Nothing to do, or an inspection is running.
-        guard !ready.isEmpty, !inspecting else { return [] }
+        // Files that are finished can be queued while others are still read (D-526); an unfinished one cannot.
+        guard !ready.isEmpty, !ready.contains(where: isUnsettled) else { return [] }
         // The IAMF plan shown to the person was made under the Eclipsa Audio settings of that moment. If they have changed since,
         // the plan (exact or a loss) may be wrong, so the files are checked again under the current settings and nothing is
         // queued yet: the person presses Add to Queue again, and is asked about the plan that is true now (#502).
         let staleIAMF = ready.filter { iamfSettingsAreStale(for: $0) }
+        // Reading is already going on: the check is made again once it ends, so nothing is queued now.
+        if !staleIAMF.isEmpty && inspecting { return [] }
         if !staleIAMF.isEmpty {
             // A running queue owns the status line: it is left alone then and the Run Log carries the words (#542 item 3).
             let failedBefore = staleIAMF.filter { inspectionFailures.contains($0) }
@@ -10991,7 +11107,8 @@ struct MacRemuxHelperApp: App {
     // The one-line status text under the queue: 'Inspecting files...' while looking at inputs, otherwise the Workflow status.
     private var queueStatus: some View {
         // Inspection text is shown only when no job is running, so a running job's own status is not hidden.
-        Text(workflow.inspecting && !workflow.running ? "Inspecting files…" : workflow.status)
+        // While files are read the line says which one and how many (D-526); otherwise the Workflow status.
+        Text(workflow.inspecting && !workflow.running ? (workflow.readingNote ?? "Inspecting files…") : workflow.status)
     }
 
     // The Stop button shown only while a job is active.
@@ -11014,6 +11131,13 @@ struct MacRemuxHelperApp: App {
                 Button("Retry Inspection", action: workflow.retryInspection)
                     // Not while inspection is already running.
                     .disabled(workflow.inspecting)
+            }
+            // Ends the reading of files; only the worker this app started for the file being read is ended (D-526).
+            if workflow.inspecting {
+                Button(workflow.stoppingReading ? "Stopping…" : "Stop Reading", action: workflow.stopReading)
+                    .disabled(workflow.stoppingReading)
+                    .help("Stop reading the files. Files already read stay ready; the others can be read again with Try Again.")
+                    .accessibilityLabel("Stop reading the files")
             }
             // Opens the folder(s) holding the last job's output; the label is plural when more than one folder was used.
             Button(workflow.lastOutputFolders.count > 1 ? "Open Output Folders" : "Open Output Folder",
@@ -11136,7 +11260,7 @@ struct MacRemuxHelperApp: App {
             workflow.trimmingRemux = RemuxTrimTarget(clip: JoinClip(url: source))
         }
         // Needs idle app and a finished inspection (duration and frame rate are needed to trim).
-        .disabled(workflow.running || workflow.inspecting || workflow.inspections[source] == nil)
+        .disabled(workflow.running || workflow.isUnsettled(source) || workflow.inspections[source] == nil)
         // Offer Clear Trim only when a trim is set.
         if workflow.trimRange(source) != nil {
             // Removes this file's stored trim range so the whole file is remuxed.
@@ -11258,7 +11382,22 @@ struct MacRemuxHelperApp: App {
                                             // ...flatMap joins the per-file arrays into one list; '?? []' treats a file with no inspection as having none.
                                             .flatMap { workflow.inspections[$0]?.videoHdr ?? [] },
                                         // The "Add Dolby Vision to" picker: shown only when a file using the defaults has two or more video tracks.
-                                        addScopeOffer: workflow.batchAddScopeOffer())
+                                        addScopeOffer: workflow.batchAddScopeOffer(),
+                                        // The choices sit under headings that open and close; a heading marks the choices that differ from Settings (D-524, D-525).
+                                        grouped: true, differing: workflow.batchChoicesDifferingFromSettings)
+                    // My Defaults and Reset (D-525).
+                    HStack(spacing: 10) {
+                        // Stores the present choices as the starting point for new batches. Replacing and trashing originals are never stored.
+                        Button("Save as My Defaults") { workflow.saveMyDefaults() }
+                            .help("Use these choices as the starting point for new batches. Choices that replace or trash your original files are never saved.")
+                            .accessibilityLabel("Save these choices as My Defaults")
+                        // Returns to My Defaults, or to the Settings values when none were saved.
+                        Button("Reset") { workflow.resetBatchDefaults() }
+                            .help("Return these choices to My Defaults, or to the Settings and built-in values when none were saved. Choices made for single files are not changed.")
+                            .accessibilityLabel("Reset the Batch Defaults")
+                        Spacer()
+                    }
+                    .controlSize(.small)
                 }
                 // Stretch to the full width, left aligned.
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -11299,7 +11438,8 @@ struct MacRemuxHelperApp: App {
     // The whole left column: header, rows, batch box, controls and log, laid out by ThreePartColumn (a custom three-section split with draggable dividers).
     private var queueColumn: some View {
         // header and rows are closures that build the sections; rows is disabled while inspecting so nothing is edited mid-scan.
-        ThreePartColumn(header: { inputHeader }, rows: { inputRows.disabled(workflow.inspecting) },
+        // Each row locks itself until its own file is read (D-526), so a finished file can be used while others are still read.
+        ThreePartColumn(header: { inputHeader }, rows: { inputRows },
                         // batch part is likewise disabled while inspecting.
                         batch: { batchContent.disabled(workflow.inspecting) },
                         // The destination chooser and action buttons.
@@ -12610,7 +12750,7 @@ struct MacRemuxHelperApp: App {
             }
         }
         // Default window size.
-        .defaultSize(width: 760, height: 620)
+        .defaultSize(width: 820, height: 780)
         // App-wide menu commands.
         .commands {
             // Main app menu commands.

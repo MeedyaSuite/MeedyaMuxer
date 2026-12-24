@@ -39962,7 +39962,7 @@ def save_chapters(job, tools):
 # disc_bluray.mounted_image only runs when stop handling is on, so without this a stopped listing left the image attached).
 STOPPABLE_COMMANDS = (['--job'], ['--join'], ['--save-disc'], ['--join-check'], ['--auro-detect'], ['--save-chapters'],
                       ['--metadata-edit'], ['--metadata-lookup'], ['--disc-scene-pictures'],
-                      ['--list-disc'], ['--check-disc-path'])
+                      ['--list-disc'], ['--check-disc-path'], ['--queue-inspect'])
 
 
 # Hold this command's claims (D-326) while it runs. wanted is a list of (path, role) pairs; a path that is missing or not

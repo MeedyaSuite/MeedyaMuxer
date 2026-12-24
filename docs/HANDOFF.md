@@ -6,6 +6,12 @@
 - **Build 97 (version 0.38.0)** is being made as a notarised internal test build, normal app and the private Plus copy, in the main checkout's `build/test/`, NOT YET VERIFIED (build 96 is kept in `build/test/build96`, build 95 in `build/test/build95`, build 93 in `build/test/build93`). Build 94 was never made.
 - Full test suite on the full Plus FFmpeg: 4980 tests OK, 4 skipped (2 need the zscale mirror, 2 need `MEEDYA_3D_SAMPLE`).
 
+## Build 102 work, steps S5 to S7 (branch `b102-build`, from `origin/b99-build`), NOT YET REVIEWED, no build made
+- S5 (D-524, D-525): Batch Defaults in six open/close groups with "N on" summaries (`OptionGroups.swift`, `OptionControls.swift`); choices remembered between launches except trash/replace (`BatchMemory`, `QueueOptions.startingBatch`); Save as My Defaults and Reset; the reset in `enqueue` removed. HDR choices are not remembered. Tests: `tests/test_option_groups.py`, `tests/option_groups_check.swift`, `tests/test_option_defaults.py`.
+- S6 (D-526): `inspect` publishes each file as it is read, shows "Reading X (3 of 20)", has Stop Reading (ends only the app's own reader by handle); `--queue-inspect` is in the engine's STOPPABLE_COMMANDS. Finished rows are usable while others are read; Batch Defaults and Add to Queue still wait. Test: `tests/test_reading_queue.py`.
+- S7 (D-520): `FileReadiness.swift` badges (Reading / Ready / Needs attention / Failed), reasons kept per file, fixes Use MKV for This File and Try Again. Tests: `tests/test_file_readiness.py`, `tests/file_readiness_check.swift`.
+- NOT RUN: no GUI use of any of this; no real Stop Reading run on a long read; no VoiceOver check.
+
 ## Build 97 work (branch `b97-label-loss`, from `b96-join-fixes`)
 - D-515: a clip strictly shorter than the one being matched may lose label-only sound labels (dialogue level, service type, mixing level, room type, copyright) when the person agrees. Not yet reviewed; no build made. Tracker: #661.
 

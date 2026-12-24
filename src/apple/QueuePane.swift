@@ -175,8 +175,8 @@ extension MacRemuxHelperApp {
                                            set: { workflow.customNames[source] = $0 }),
                             // defaultStem is the default name without extension; plan validates the typed name; fileExtension is appended.
                             defaultStem: output.defaultStem, plan: output.plan, fileExtension: output.fileExtension)
-                // Not while inspecting.
-                .disabled(workflow.inspecting)
+                // Not while this file is still being read (a finished file can be edited while others are read, D-526).
+                .disabled(workflow.isUnsettled(source))
         }
     }
 

@@ -58,11 +58,15 @@ class AppUsesTheDefaults(unittest.TestCase):
         self.assertIn('flag(Self.replaceSameFormatKey, builtIn: false)', DEFAULTS)
         self.assertIn('var overwrite = OptionDefaults.live.replaceSameFormat', OPTIONS)
 
-    # Scenario (build 99 M1): a fresh batch refreshes measure-every-scene from Settings like every other Settings-backed option.
-    def test_fresh_batch_refreshes_measure_every_scene(self):
-        start = APP.index('// Starting a fresh batch: reset options from Settings.')
+    # Scenario (D-525): a fresh batch no longer resets the person's Batch Defaults from Settings, so choices survive queueing; only
+    # the two choices that move or replace originals start from Settings again.
+    def test_fresh_batch_keeps_the_choices_but_not_trash_or_replace(self):
+        start = APP.index('// Starting a fresh batch. The person')
         block = APP[start:APP.index('// List the new files now', start)]
-        self.assertIn('options.measureEveryScene = defaults.measureEveryScene', block)
+        self.assertIn('options.trashSourceAfterExport = defaults.trashSource', block)
+        self.assertIn('options.overwrite = defaults.replaceSameFormat', block)
+        for name in ('renameVideo', 'cea608', 'includeSubtitles', 'measureEveryScene'):
+            self.assertNotIn(f'options.{name} =', block)
         self.assertIn('var measureEveryScene: Bool { flag(Self.measureEveryKey, builtIn: false) }', DEFAULTS)
 
     # Scenario: the build compiles the file.
