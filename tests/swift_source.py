@@ -12,7 +12,7 @@ APPLE = Path(__file__).resolve().parents[1] / 'src' / 'apple'
 
 # The main app file first, then the files its code was moved into.
 APP_FILES = ('MacRemuxHelperApp.swift', 'QueueOptions.swift', 'QueueInspection.swift', 'HDRToggles.swift',
-             'OptionControls.swift', 'FileOptionsEditor.swift', 'InputFileRow.swift', 'QueuePane.swift', 'OptionResolver.swift', 'OptionDefaults.swift', 'OptionGroups.swift', 'FileReadiness.swift', 'OptionText.swift', 'OptionColumns.swift', 'HDROptions.swift', 'DroppedFiles.swift', 'InputRowParts.swift', 'ListUndo.swift')
+             'OptionControls.swift', 'FileOptionsEditor.swift', 'InputFileRow.swift', 'QueuePane.swift', 'OptionResolver.swift', 'OptionDefaults.swift', 'OptionGroups.swift', 'FileReadiness.swift', 'OptionText.swift', 'OptionColumns.swift', 'HDROptions.swift', 'DroppedFiles.swift', 'InputRowParts.swift', 'ListUndo.swift', 'ClipLengths.swift', 'TrimText.swift')
 
 
 def app_source() -> str:
