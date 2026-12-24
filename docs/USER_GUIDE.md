@@ -70,7 +70,7 @@ Each file in the Input Files list that is an MP4, M4A, M4V or MOV shows a **Web 
 
 **Format** lists only the containers that can hold the file's tracks without re-encoding. MOV cannot hold Opus, FLAC or Dolby TrueHD sound here, so use MP4 or MKV for those.
 
-**Advanced…** asks about each choice in turn for a single file: track order, track names, added audio, captions, lyrics, presets, and **Tag and Package**.
+**Advanced…** is on each file's row (after **Edit Options…**) and in the file's right-click menu. It goes through every choice for that file only, one question at a time: track order, track names, added audio, captions, lyrics, presets, and **Tag and Package**. It then starts straight away, does not use the options set in the app, and cannot be queued. It is switched off while something is running or being inspected, and for files that are not MKV, MP4 or MOV video.
 
 ### Options that do not apply to a file
 

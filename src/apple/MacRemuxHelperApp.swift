@@ -2443,6 +2443,12 @@ private struct HDRToggles: View {
     }
 }
 
+/// The words of the Advanced… button's tooltip, kept in one place so the row and the right-click menu agree (and tests can read them).
+enum AdvancedHelp {
+    /// What Advanced does, in plain words.
+    static let tooltip = "Goes through every choice for this file only, one question at a time, then starts straight away. It does not use the options here and cannot be queued."
+}
+
 /// The per-file judge for the option rules: what the panel shows for one option of one file (#388). A caption and a tooltip
 /// are given only when the rules have text for them; a note shows only when `Applicability.text` is non-nil.
 private func fileJudge(_ options: QueueOptions, _ facts: OptionFacts) -> (RemuxOption) -> BatchApplicability {
@@ -5703,15 +5709,20 @@ final class Workflow: ObservableObject {
         Bundle.main.url(forResource: "remux_helper", withExtension: "py")
     }
 
-    /// Open the interactive worker for one selected input.
-    /// Starts the interactive worker for one file; used by the Advanced button.
-    func advanced() {
+    /// Whether Advanced can be used for this input file now: nothing running or inspecting, and a video file (MKV, MP4 or MOV).
+    /// - Parameter source: the listed input file.
+    /// - Returns: true when the Advanced button and menu item should be enabled for it.
+    func canAdvanced(_ source: URL) -> Bool {
+        // Not while busy, and the worker must exist; only video files are handled.
+        !running && !inspecting && engine != nil && isSupportedMedia(source, MediaTypes.video)
+    }
+
+    /// Open the interactive worker for one input file: it goes through every choice for this file only, one question
+    /// at a time, then starts straight away (it does not use the Batch Defaults or the file's own options, and cannot be queued).
+    /// - Parameter source: the listed input file to go through.
+    func advanced(_ source: URL) {
         // Not while busy, and the worker must exist.
-        guard !running, let script = engine else { return }
-        // If exactly one file is listed use it; otherwise ask for one video file.
-        let selected = sources.count == 1 ? sources : selectMedia(multiple: false, types: MediaTypes.video)
-        // Cancelled.
-        guard let source = selected.first else { return }
+        guard !running, !inspecting, let script = engine else { return }
         // Advanced handles MKV, MP4 and MOV only.
         guard isSupportedMedia(source, MediaTypes.video) else {
             // Say so.
@@ -12145,13 +12156,9 @@ struct MacRemuxHelperApp: App {
             Button("Clear Input Files", action: workflow.clear).disabled(workflow.sources.isEmpty || workflow.inspecting)
             // Flexible gap that pushes the following buttons right.
             Spacer()
-            // Opens the advanced options.
-            Button("Advanced…", action: workflow.advanced)
-                // Locked during a run or inspection so settings cannot change under a running job.
-                .disabled(workflow.running || workflow.inspecting)
-            // Opens tool set-up.
+            // Opens tool set-up. (Advanced… is now on each file's row and in its right-click menu.)
             Button("Set Up Tools…", action: workflow.setupTools)
-                // Same lock as Advanced.
+                // Locked during a run or inspection so settings cannot change under a running job.
                 .disabled(workflow.running || workflow.inspecting)
             // Opens the log folder; always available.
             Button("Open Logs", action: workflow.openLogs)
@@ -12196,6 +12203,12 @@ struct MacRemuxHelperApp: App {
             // Removes this file's stored trim range so the whole file is remuxed.
             Button("Clear Trim") { workflow.remuxRanges[source] = nil }
         }
+        // The same one-file question-by-question route as the row's Advanced… button.
+        Button("Advanced…") { workflow.advanced(source) }
+            // Not while running or inspecting, and only for video files.
+            .disabled(!workflow.canAdvanced(source))
+            // What it does and does not do.
+            .help(AdvancedHelp.tooltip)
         // Opens the file in the Metadata tab (read-only view unless the user edits).
         Button("View Metadata") { workflow.showMetadata(of: source) }
             // Disabled while a metadata draft is being edited, or when the file type has no metadata tab.
@@ -12445,6 +12458,14 @@ struct MacRemuxHelperApp: App {
                     .disabled(workflow.inspections[source] == nil)
                     // VoiceOver label naming the file.
                     .accessibilityLabel("Edit options for \(source.lastPathComponent)")
+                    // Goes through every choice for this file one question at a time (the interactive worker).
+                    Button("Advanced…") { workflow.advanced(source) }
+                        // Not while running or inspecting, and only for video files.
+                        .disabled(!workflow.canAdvanced(source))
+                        // What it does and does not do.
+                        .help(AdvancedHelp.tooltip)
+                        // VoiceOver label naming the file.
+                        .accessibilityLabel("Advanced: go through every choice for \(source.lastPathComponent)")
                     // Adds this file alone to the job queue, using its current options and destination.
                     Button("Queue File") {
                         // The Workflow does the queueing.
