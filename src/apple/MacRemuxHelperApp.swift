@@ -2785,7 +2785,7 @@ private struct FreeSpaceLabel: View {
 
 /// Coordinates the native queues, file selection, worker processes and results on the main actor.
 @MainActor
-final class Workflow: ObservableObject {
+final class Workflow: ObservableObject, ListUndoSource {
     // The single shared coordinator used by every window and by app-level code.
     static let shared = Workflow()
 
@@ -4920,6 +4920,8 @@ final class Workflow: ObservableObject {
         for step in listUndo.removeAll() { releaseUndoStep(step) }
     }
 
+    /// True when a list step can be brought back (the Undo menu item reads this).
+    var listCanUndo: Bool { listUndo.canUndo }
     /// The Edit menu's title for the step Undo would take: "Undo Clear Input Files", or plain "Undo".
     var undoMenuTitle: String { listUndo.newest.map { "Undo \($0.title)" } ?? "Undo" }
 

@@ -2734,13 +2734,23 @@ extension FocusedValues {
     }
 }
 
+/// What the Undo menu item needs from the window's lists; the app's Workflow provides it, so this file does not need that type (D-534).
+protocol ListUndoSource: ObservableObject {
+    /// True when a list step (a removal, Clear Input Files) can be brought back.
+    var listCanUndo: Bool { get }
+    /// The menu text: "Undo" plus the step's name, or plain "Undo".
+    var undoMenuTitle: String { get }
+    /// Brings the newest list step back.
+    func undoList()
+}
+
 /// The Chapters menu: every action of the editor, with a shortcut, for people who do not use the mouse. The single
 /// letters I, O, N and G work in the player too; these use Option and Command so that they never clash with typing.
 // `Commands` adds items to the app's menu bar (https://developer.apple.com/documentation/swiftui/scene).
 /// The Chapters menu and its shortcuts.
-struct ChapterCommands: Commands {
-    // The window's lists, for Undo after Clear Input Files or a removal (D-534).
-    @ObservedObject var workflow: Workflow
+struct ChapterCommands<Source: ListUndoSource>: Commands {
+    // The window's lists, for Undo after Clear Input Files or a removal (D-534); any object that offers list undo, so this file compiles on its own.
+    @ObservedObject var workflow: Source
     // The actions of the editor window that has focus; nil when none (`@FocusedValue` fills this in automatically).
     @FocusedValue(\.chapterActions) private var actions
     // The "show chapter pictures" setting, shared with the views through UserDefaults (@AppStorage:
@@ -2770,10 +2780,10 @@ struct ChapterCommands: Commands {
         // Replace the system Undo and Redo items so they act on the file in front (each file has its own undo list).
         CommandGroup(replacing: .undoRedo) {
             // The replacement Undo item. The menu text is plain "Undo" like the system's own, or names the step the lists can bring back.
-            Button(actions == nil && workflow.listUndo.canUndo ? workflow.undoMenuTitle : "Undo") {
+            Button(actions == nil && workflow.listCanUndo ? workflow.undoMenuTitle : "Undo") {
                 // The chapter editor in front always goes first; then a text field with typing of its own; only then the lists (D-534).
                 if let actions, !textFieldCanUndo(redo: false) { actions.undo() }
-                else if actions == nil, !textFieldCanUndo(redo: false), workflow.listUndo.canUndo { workflow.undoList() }
+                else if actions == nil, !textFieldCanUndo(redo: false), workflow.listCanUndo { workflow.undoList() }
                 else { sendToResponders("undo:") }
             }
             // Command-Z, the standard Undo shortcut.
