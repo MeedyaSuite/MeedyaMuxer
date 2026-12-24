@@ -229,12 +229,20 @@ class Sources(unittest.TestCase):
     # Scenario: the free-space check runs before the join process starts. A failure means the app could start a join that
     # then runs out of disk.
     def test_space_is_said_before_the_join_starts(self):
-        # The text of joinClips.
-        join = self.block('func joinClips()', 'private func stopJoin(')
-        # The space check must occur earlier in the text than the line that starts the worker with --join.
-        self.assertLess(join.index('check.space'), join.index('arguments: ["--join", json]'))
-        # The stop-for-space path must exist.
-        self.assertIn('stopJoinForSpace', join)
+        # The check is in JoinChecking.swift; the shared check in the app calls it, and a join is queued only from what it found.
+        checking = (SRC / 'apple' / 'JoinChecking.swift').read_text(encoding='utf-8')
+        run = checking[checking.index('func runJoinCheck('):]
+        # The space is read from the worker's result on the first comparison, before any question, and again on the last.
+        self.assertLess(run.index('check.space'), run.index('check.pairing'))
+        self.assertIn('kind: .space', run)
+        # In the app the check comes before the job is made, and a refused check ends in stopJoin, never in the join.
+        join = self.block('private func checkJoin(', 'private func joinRequest(')
+        self.assertLess(join.index('runJoinCheck('), join.index('queuedJoin(ready)'))
+        self.assertIn('return stopJoin(refusal, clips: request.clips)', join)
+        # The join's own arguments are made only from a finished check.
+        self.assertIn('arguments: ["--join", ready.json]', self.app)
+        # The space refusal still says the same sentence and shows the worker's message.
+        self.assertIn('Not enough free space to join. Nothing was written.', checking)
 
     # Scenario: the name field is labelled for VoiceOver, shows a warning symbol and a Back to Default button, and all the
     # new files are in the build. A failure means an accessibility label or a source file was dropped.

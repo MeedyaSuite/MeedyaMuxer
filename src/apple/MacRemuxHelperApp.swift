@@ -1376,15 +1376,6 @@ private struct TrimTarget: Identifiable {
     let id: UUID
 }
 
-/// A Start and an End typed or chosen for one section: one clip of the Joining list, or one file of the Remux list.
-struct ClipRange: Equatable {
-    // Start text; empty means from the beginning.
-    var start = ""
-    // End text; empty means to the end.
-    var end = ""
-    /// How this section is asked to start: "" for what Settings say, or "lead-in", "recompress" or "keyframe".
-    var method = ""
-}
 
 /// One audio track of a Joining clip that can be, or by its name already is, treated as Auro-3D.
 private struct AuroTrack: Decodable, Identifiable {
@@ -1550,125 +1541,6 @@ private struct AuroState: Decodable {
     }
 }
 
-/// The worker's comparison of the Joining clips.
-private struct JoinCheck: Decodable {
-    /// One way the worker offers to reconcile clips whose audio differs.
-    struct Option: Decodable {
-        // Index of the clip used as the reference.
-        let reference: Int
-        // Radio button title.
-        let title: String
-        // One-line summary.
-        let summary: String
-        // Label for the action button when this option is selected.
-        let button: String
-        // Longer explanation.
-        let detail: String
-        // True for the option the worker recommends.
-        let recommended: Bool
-        /// The details this choice cannot keep, which the person agrees to (or not) before it is used (D-113, D-486). Absent from an
-        /// older worker, which put them all in the join's own list.
-        let losses: Lenient<[LossItem]>?
-        /// The drifts above the person's limit this answer would leave, each with its figure (D-497). Absent from an older worker, and when none.
-        let drift: Lenient<[JoinSoundDrift.Item]>?
-    }
-
-    /// One differing output track and the answers offered for it (D-487, D-494). Absent from an older worker.
-    struct TrackChoice: Decodable {
-        // The joined file's track number, counted from 1 (the key of `convertAudioTracks`).
-        let output: Int
-        // The track's name for the box, for example "Audio track 2 · English · 5.1".
-        let label: String
-        // The answers for this track, in the worker's order; each carries the number that goes into the job.
-        let options: [Option]
-        // The reasons other answers are not offered, each starting "Not offered: ".
-        let notOffered: [String]?
-    }
-
-    /// The suggested track pairing, sent when clips do not hold one obvious partner for every track.
-    struct Pairing: Decodable {
-        struct Choice: Decodable {
-            let index: Int
-            let label: String
-        }
-        struct Cell: Decodable {
-            let selected: Int
-            let choices: [Choice]
-        }
-        struct Row: Decodable {
-            let type: String
-            let label: String
-            let template: [Int]
-            let cells: [Cell]
-        }
-
-        // Clip names across the top of the pairing table.
-        let clips: [String]
-        // One row per track type and label.
-        let rows: [Row]
-    }
-
-    // True when the clips can be joined without asking anything.
-    let ready: Bool
-    // Plain-English list of what differs.
-    let differences: [String]
-    // Choices to offer when clips differ.
-    let options: [Option]
-    // Suggested track pairing, when needed.
-    let pairing: Pairing?
-    // Whether the app must ask what to do about speaker layouts.
-    let askSpeakers: Bool?
-    /// One entry for each output track whose sound differs; two or more make the box ask once for each track (D-487). Absent from an older worker.
-    let tracks: Lenient<[TrackChoice]>?
-    /// The stereo tracks that hold folded-in surround and would get more speakers (clip, track and kind), for the speaker question (D-488).
-    let matrixStereo: [String]?
-    /// The plain words for a join that cannot be made, grouped so each reason is said once: a short `summary` for the status line and the
-    /// `report` lines for the Run Log (D-512). Absent from an older worker, which gets the earlier flat list.
-    struct Refusal: Decodable {
-        let summary: String
-        let report: [String]
-    }
-    let refusal: Lenient<Refusal>?
-    /// What one clip's chosen start will do. The join reads the whole video and has the last word.
-    struct Start: Decodable {
-        let clip: Int
-        let frame: Int?
-        let method: String?
-        let frames: Int?
-        let extraBytes: Int64?
-        let message: String
-        /// An exact start was expected and cannot be made, so the app asks before joining from the keyframe (D-144).
-        let ask: Bool?
-    }
-
-    /// The free space the join needs where it will be saved, and the sentence that says so (D-142). Sizes in bytes.
-    struct Space: Decodable {
-        let needed: Int64
-        let free: Int64
-        let finished: Int64
-        let enough: Bool
-        let message: String
-    }
-
-    // Free-space check, absent from an older worker.
-    let space: Space?
-    // Plain-English notices.
-    let notices: [String]?
-    /// Every detail the joined file would not keep, as items (D-113). Absent from an older worker, which sends only
-    /// `notices`.
-    let losses: Lenient<[LossItem]>?
-    /// Drifts above the person's limit of a join that needs no conversion, with the choice and limit used (D-497). Absent unless there are some.
-    let drift: Lenient<JoinSoundDrift.Offer>?
-    /// The other join formats that keep every detail of these clips. Absent from an older worker: nothing is said.
-    let keepsAll: [String]?
-    // Extra information lines.
-    let information: [String]?
-    // Per-clip start plans.
-    let starts: [Start]?
-    /// For each clip, the tracks the comparison detected as Auro-3D and those it could not check.
-    let auroDetected: [[Int]]?
-    let auroUnchecked: [[Int]]?
-}
 
 /// One radio button per audio choice, with an action button that names the selected one.
 @MainActor
@@ -2960,6 +2832,8 @@ final class Workflow: ObservableObject, ListUndoSource {
     @Published fileprivate var joinChecking = false
     // What that check said, for its dialogs and for the notes the queued join replays when it runs.
     private var joinCheckLines: [String] = []
+    /// The Stop button's hold on the worker of a join check that is not made beside a queue; nil when none runs.
+    private var joinCheckStop: SeparateStop?
     // The Metadata tab is reading a file in its own process while a queue runs.
     @Published fileprivate var metadataReading = false
     // The join said that an exact start failed.
@@ -6484,6 +6358,8 @@ final class Workflow: ObservableObject, ListUndoSource {
         status = "Stopping…"
         // Send a terminate signal only if a process is really running.
         if let worker = stoppableWorker, worker.isRunning { worker.terminate() }
+        // A join check runs in its own process; Stop ends that one too.
+        joinCheckStop?.request()
     }
 
     // MARK: The unsure-lookup question (D-305)
@@ -8284,6 +8160,8 @@ final class Workflow: ObservableObject, ListUndoSource {
     /// them or start a join, so no way of starting one can skip a protection. `proceed` is called only when everything
     /// passed, with a job holding the frozen options; the output name is still reserved and the busy flags are still set,
     /// and `proceed` must deal with both. On a cancel or a failure `stopJoin` lets them go here and `proceed` is not called.
+    /// The work is in three parts (JoinChecking.swift): the frozen `JoinRequest` made here, `runJoinCheck` (asks the worker, never
+    /// shows anything) and `finishJoin` (makes the job). The windows that ask the questions are this function's.
     private func checkJoin(besideQueue: Bool = false,
                            then proceed: @escaping @MainActor (_ script: URL, _ job: QueuedRemux) -> Void) {
         // "Add to Queue" while a queue runs (D-315 point 7): the same check, in its own process, leaving the busy flags,
@@ -8311,64 +8189,13 @@ final class Workflow: ObservableObject, ListUndoSource {
         }
         // Locate the Python worker script; jobEngine() reports its own failure to the user, so just stop on nil.
         guard let script = jobEngine() else { return }
-        // Capture the chosen container ("mkv", "mp4", ...) now because the user could change it while the join runs.
-        let format = joinFormat
-        // Full destination path: the chosen folder plus the planned (collision-free) file name.
-        let output = planned.folder.appendingPathComponent(planned.plan.name)
-        // Hold the name so no queued job can claim the same output while this join runs.
-        // No queued job can take the name while the join runs.
         // Remember the reservation key so it can be released on every exit path.
+        // Hold the name so no queued job can claim the same output while this join runs.
         joinReservation = OutputNamer.reservationKey(folder: planned.folder, name: planned.plan.name)
         // Name shown in the progress area while the join runs (a check beside a queue shows none).
         if !beside { joiningName = planned.plan.name }
-        // Snapshot the clip list; later edits to the list must not affect this run.
-        let clips = joinList
-        // Snapshot of everything else the tab holds, for the job.
-        let ranges = joinRanges
-        let unit = joinUnit
-        let auro = joinAuro
-        let chosenFolder = joinFolder
-        let typedName = joinTypedName
-        // Plain source file paths in order; the worker takes them as strings, not URLs.
-        let sources = clips.map(\.url)
-        // Build one trim dictionary per clip (start, end, unit and optional method) in the same order as the sources.
-        let trims = clips.map { clip -> [String: String] in
-            // A clip with no stored range gets an empty ClipRange, meaning "use the whole clip".
-            let range = joinRanges[clip.id] ?? ClipRange()
-            // Start and end are text the user typed; the worker interprets them using `unit` (time or frames).
-            var trim = ["start": range.start, "end": range.end, "unit": joinUnit]
-            // Only send a method (exact or keyframe) when the user chose one; otherwise the worker decides.
-            if !range.method.isEmpty { trim["method"] = range.method }
-            // Return the finished trim for this clip.
-            return trim
-        }
-        // The JSON options handed to the worker. Besides sources, destination and trims it carries the per-format
-        // exact-start settings and the Auro-3D bookkeeping (what the user ticked, what was detected, what could not
-        // be checked, what was never examined) so the worker never treats an Auro-3D track as less protected.
-        var options: [String: Any] = ["sources": sources.map(\.path), "destination": output.path, "trims": trims,
-                                      // The Setting "When joined audio must be converted, pre-select", so the Run Log can show it (D-514).
-                                      "audioPreselect": JoinAudioChoice.setting(stored: UserDefaults.standard.string(forKey: JoinAudioChoice.key)),
-                                      // Make a picture for each chapter without one when the output is an MP4 or MOV (D-370, Settings, Chapters).
-                                      "chapterPictures": ChapterPictureSettings.automatic,
-                                      // Whether starts must be frame-exact for each container, taken from the saved Start setting for that extension.
-                                      "exactStarts": ["mp4": StartChoice.setting(forExtension: "mp4"),
-                                                      "mkv": StartChoice.setting(forExtension: "mkv")],
-                                      // Auro-3D tracks the user ticked for each clip, as sorted track numbers.
-                                      "auro": clips.map { (joinAuro[$0.id] ?? [:]).keys.sorted() },
-                                      // Auro-3D tracks that scanning found, per clip.
-                                      "auroDetected": clips.map { auroDetected($0.url).sorted() },
-                                      // Auro-3D tracks that scanning could not examine, per clip.
-                                      "auroUnchecked": clips.map { auroNotChecked($0.url).sorted() },
-                                      // Whether the clip was never examined at all (true means the worker must check it itself).
-                                      "auroUnexamined": clips.map { auroUnchecked.contains($0.url) },
-                                      // Whether to look up catalogue details for the joined file; the saved Join setting.
-                                      "lookup": JoinLookup.isOn(in: UserDefaults.standard),
-                                      // Whether the joined file is only partly checked (D-330); off unless turned on.
-                                      "quickCheck": UserDefaults.standard.bool(forKey: JoinQuickCheck.key),
-                                      // How far the sound of an MP4 or MOV join may drift from its pictures, in ms (D-496); older saved jobs lack it and read as 0.
-                                      "mp4SoundDriftLimitMs": JoinSoundDrift.limit,
-                                      // What to do when the sound would drift more than that (D-497); older saved jobs lack it and read as "refuse".
-                                      "mp4OverLimit": JoinSoundDrift.overLimit]
+        // Everything the check needs, copied now: later edits to the list or the tab cannot change a running check.
+        let request = joinRequest(planned: planned, beside: beside)
         joinCheckLines = []
         if beside {
             // Only the Joining tab is locked, until the check ends. The running job's flags, Stop request, progress, status
@@ -8396,6 +8223,8 @@ final class Workflow: ObservableObject, ListUndoSource {
             status = "Joining clips…"
             // Empty the Run Log for this job.
             transcript = ""
+            // The Stop button ends the check's worker through this handle.
+            joinCheckStop = SeparateStop()
         }
         // The worker calls are asynchronous; run them in a Task so the main thread (and the UI) stays responsive.
         Task {
@@ -8405,7 +8234,7 @@ final class Workflow: ObservableObject, ListUndoSource {
                 return stopJoin("Tool setup did not complete. See the Run Log.")
             }
             // Refuse the join if an Auro-3D choice would break protection (for example a track that cannot be examined).
-            if let problem = await auroChoiceProblem(clips, chosen: auro, script: script) {
+            if let problem = await auroChoiceProblem(request.clips, chosen: request.auro, script: script) {
                 // Put the reason in the Run Log as well as the status line.
                 joinLog(problem)
                 // End the join with the same text.
@@ -8413,80 +8242,42 @@ final class Workflow: ObservableObject, ListUndoSource {
             }
             // Dry run phase: the worker only compares the clips and writes nothing.
             if !beside { status = "Comparing clips…" }
-            // Message shown when the comparison process itself fails.
-            let failed = "The clips could not be compared. See the Run Log."
             // Message shown when the user declines a dialog; nothing has been written at that point.
             let cancelled = Self.joinCancelledWords
-            // `var` because the result is replaced after the user answers pairing or speaker questions.
-            guard var check = await compareClips(script, options, name: output.lastPathComponent, separately: beside) else {
-                return stopJoin(failed)
-            }
-            // Free-space result comes first: if there is not enough room, asking further questions would be pointless.
-            // Said before any question is asked: pairing or converting only needs more.
-            if let space = check.space, !space.enough { return stopJoinForSpace(space.message) }
-            // The worker found clips with different track sets and returned a table to let the user pair tracks.
-            if let pairing = check.pairing {
-                // Show the pairing dialog; nil means Cancel.
-                guard let layout = choosePairing(pairing) else { return stopJoin(cancelled) }
-                // Send the chosen pairing back so the worker re-checks with it.
-                options["layout"] = layout
-                // Compare again with the layout in place.
-                guard let next = await compareClips(script, options, name: output.lastPathComponent, separately: beside) else {
-                    return stopJoin(failed)
+            var answers = JoinAnswers(for: request)
+            let runner = joinWorkerRunner(script, beside: beside)
+            var outcome = await runJoinCheck(request, answers: &answers, runner: runner)
+            // Pairing and speaker questions change what the worker finds, so each is answered and the check is run again.
+            while case .review(let asking) = outcome, let pending = asking.pending {
+                switch pending {
+                case .pairing(let pairing):
+                    // Show the pairing dialog; nil means Cancel. The chosen pairing is sent back so the worker re-checks with it.
+                    guard let layout = choosePairing(pairing) else { return stopJoin(cancelled) }
+                    answers.options["layout"] = layout
+                case .speakers(let matrix):
+                    // Ask how to share one track between different speaker layouts; "keep" or "mix" goes back to the worker.
+                    guard let speakers = chooseSpeakers(matrix: matrix) else { return stopJoin(cancelled) }
+                    answers.options["speakers"] = speakers
                 }
-                // Use the newer answer from now on.
-                check = next
+                outcome = await runJoinCheck(request, answers: &answers, runner: runner)
             }
-            // Clips with different speaker layouts need a question (keep speakers or up/downmix).
-            if check.askSpeakers == true {
-                // Carry the worker's Auro-3D findings forward into the options before asking.
-                rememberAuro(check, in: &options)
-                // Ask the user how to share one track between different speaker layouts.
-                guard let speakers = chooseSpeakers(matrix: check.matrixStereo ?? []) else { return stopJoin(cancelled) }
-                // Send the answer ("keep" or "mix") back to the worker.
-                options["speakers"] = speakers
-                // Compare again with the speaker choice applied.
-                guard let next = await compareClips(script, options, name: output.lastPathComponent, separately: beside) else {
-                    return stopJoin(failed)
-                }
-                // Use the newer answer.
-                check = next
+            let review: JoinReview
+            switch outcome {
+            case .refused(let refusal):
+                // The drive is too full, the clips cannot be joined, or the comparison failed: say so and stop.
+                return stopJoin(refusal, clips: request.clips)
+            case .review(let found), .ready(let found):
+                review = found
             }
-            // Record the Auro-3D findings from the final comparison as well.
-            rememberAuro(check, in: &options)
-            // Check space again now that every choice is known, because pairing or converting only needs more room.
-            // How much room the join needs, on which drive and when, is said before it starts.
-            // Stop with the space message if the drive is too full.
-            if let space = check.space, !space.enough { return stopJoinForSpace(space.message) }
-            // Information lines from the worker plus the space message (compactMap drops the nil when there is none).
-            joinInformation = (check.information ?? []) + [check.space?.message].compactMap { $0 }
-            // Copy each information line into the Run Log.
+            let check = review.check
+            // Information lines from the worker plus the space message, copied into the Run Log.
+            joinInformation = review.shown
             for line in joinInformation { joinLog(line) }
-            // For each clip whose start cannot be exact, keep the message (guarding against an out-of-range index).
-            for start in check.starts ?? [] where clips.indices.contains(start.clip) && !start.message.isEmpty {
-                // Store the note against the clip's id so the list row can show it.
-                joinStartNotes[clips[start.clip].id] = start.message
-                // Also write it to the Run Log with the file name so the user knows which clip it is about.
-                joinLog("\(clips[start.clip].url.lastPathComponent): \(start.message)")
-            }
+            // For each clip whose start cannot be exact, keep the message against the clip's id so the list row can show it,
+            // and write it to the Run Log with the file name so the user knows which clip it is about.
+            noteStarts(review.startNotes, clips: request.clips)
             // Two or more differing sound tracks: one menu for each (D-487). Older workers, and one differing track, use the whole-join box.
-            let menus: [JoinCheck.TrackChoice] = JoinAudioChoice.usesPerTrack(trackCount: check.tracks?.value?.count ?? 0)
-                ? (check.tracks?.value ?? []) : []
-            // Not ready and no way to fix it by converting (a track with no answer at all cannot be joined): list the differences and stop.
-            if !check.ready && (menus.isEmpty ? check.options.isEmpty : menus.contains { $0.options.isEmpty }) {
-                // Show the exact differences in the Run Log, one per line, with each track's reasons.
-                // A worker that groups the reasons (D-512) gives each once, the picture first and then each sound track.
-                if let refusal = check.refusal?.value {
-                    // The grouped lines go to the Run Log.
-                    joinLog(refusal.report.joined(separator: "\n"))
-                    // A short plain summary on the status line; details are in the Run Log.
-                    return stopJoin(refusal.summary)
-                }
-                joinLog("These clips cannot be joined:\n" + (check.differences + menus.flatMap { track in
-                    JoinAudioChoice.notOffered(from: track.notOffered ?? []).map { "\(track.label): \($0)" } }).joined(separator: "\n"))
-                // Short status line; details are in the Run Log.
-                return stopJoin("These clips cannot be joined. See the Run Log.")
-            }
+            let menus = review.menus
             // When the audio differs, the person chooses how to make it match BEFORE the details are listed, so the one list below
             // holds the join's own losses plus only those of the chosen answer (D-486, D-487). Nothing is converted without this.
             var chosenAnswer: Int?
@@ -8501,8 +8292,8 @@ final class Workflow: ObservableObject, ListUndoSource {
                 // The job field: the older whole-join answer when every track chose the same thing the whole box offers, else one answer per track.
                 switch JoinAudioChoice.jobAnswer(tracks: picked.map { ($0.track.output, $0.option.reference) },
                                                  wholeReferences: check.options.map(\.reference)) {
-                case .whole(let reference): options["convertAudioTo"] = reference
-                case .perTrack(let answers): options["convertAudioTracks"] = answers
+                case .whole(let reference): answers.options["convertAudioTo"] = reference
+                case .perTrack(let chosen): answers.options["convertAudioTracks"] = chosen
                 }
                 // Each chosen answer's place after the whole-join answers (which come first in the flattened list).
                 var base = check.options.count
@@ -8514,66 +8305,44 @@ final class Workflow: ObservableObject, ListUndoSource {
                 // Cancel stops the join.
                 guard let answer = chooseAudioConversion(check.options, differences: check.differences) else { return stopJoin(cancelled) }
                 // The worker converts every other clip's audio to match this reference (a clip number, or a lossless choice).
-                options["convertAudioTo"] = answer.reference
+                answers.options["convertAudioTo"] = answer.reference
                 // Which of the offered answers it was.
                 chosenAnswer = check.options.firstIndex { $0.reference == answer.reference }
             }
             // `losses` is the worker's list of details the joined file would not keep (nil from an older worker).
-            if let everything = check.losses?.value {
-                // The join's own details plus those of the chosen answer: what is shown is exactly what is agreed (D-113).
-                // The answers offered for the whole join, then those of every track: one flat list, so one rule covers both boxes.
-                let offered = check.options.map { $0.losses?.value ?? [] } + menus.flatMap { $0.options.map { $0.losses?.value ?? [] } }
-                let losses = menus.isEmpty
-                    ? JoinAudioChoice.lossesToAgree(all: everything, answers: offered, chosen: chosenAnswer)
-                    : JoinAudioChoice.lossesToAgree(all: everything, answers: offered, chosen: chosenAnswers)
+            if let losses = review.lossesToAgree(chosenAnswer: chosenAnswer, chosenAnswers: chosenAnswers) {
                 // The list is shown before the join starts, and what is shown is exactly what is agreed (D-113).
-                // Track notices that are not details of the clips (an unpaired track) are said in the same dialog.
                 // Notices that say a track is left out (not details of clips) are included in the same dialog.
-                let others = (check.notices ?? []).filter { $0.hasSuffix(" is left out.") }
+                let others = review.leftOut
                 // Only ask when there is something to say.
                 if !losses.isEmpty || !others.isEmpty {
                     // Show what would be lost and ask; cancelling stops the join before anything is written.
-                    guard approveJoinLosses(losses, others: others, format: format, keepsAll: check.keepsAll) else {
+                    guard approveJoinLosses(losses, others: others, format: request.format, keepsAll: check.keepsAll) else {
                         // The user declined.
                         return stopJoin(cancelled)
                     }
                     // Allow plain (unnamed) chapters when the format cannot keep the clip chapter names.
-                    options["allowPlainChapters"] = true
+                    answers.options["allowPlainChapters"] = true
                     // Tell the worker the user accepted the details loss.
-                    options["acceptDetailLoss"] = true
+                    answers.options["acceptDetailLoss"] = true
                     // Send the ids of the accepted losses so the worker can verify exactly what was agreed.
-                    options["acceptedLosses"] = LossNotice.ids(LossNotice.agreeable(losses))
+                    answers.options["acceptedLosses"] = LossNotice.ids(LossNotice.agreeable(losses))
                     // Send the full loss objects so the worker's record matches what the dialog showed.
-                    options["acceptedLossItems"] = LossNotice.jsonObjects(LossNotice.agreeable(losses))
+                    answers.options["acceptedLossItems"] = LossNotice.jsonObjects(LossNotice.agreeable(losses))
                 }
             // An older worker sends only plain-text notices, so approve with a simpler dialog.
             } else if let notices = check.notices, !notices.isEmpty {
-                // An older worker sends only the notices, and approves by the one flag.
                 // Ask once; cancelling stops the join.
                 guard approveLeftOut(notices) else { return stopJoin(cancelled) }
                 // Same two flags the newer path sets, because the older worker uses them.
-                options["allowPlainChapters"] = true
-                options["acceptDetailLoss"] = true
+                answers.options["allowPlainChapters"] = true
+                answers.options["acceptDetailLoss"] = true
             }
             // Drift above the person's limit (D-497): from the join as it stands when nothing is converted, else from the answer chosen.
-            // With two or more differing tracks each answer's figures assume the OTHER tracks take their recommended answers, so they are
-            // the figures of the join only when every track is on its recommended answer; for any other combination nothing is shown here
-            // (a figure for a different join would be wrong) and the run itself reports the real figures if they are over the limit.
-            let driftOffered: [JoinSoundDrift.Item] = {
-                // Nothing converted: the join as it stands.
-                if check.ready { return check.drift?.value?.items ?? [] }
-                // One differing track: the whole-join answer chosen carries the figures of the whole join.
-                if menus.isEmpty { return chosenAnswer.flatMap { check.options.indices.contains($0) ? check.options[$0].drift?.value : nil } ?? [] }
-                // Every track on its recommended answer: any one of them lists the figures of that whole combination.
-                guard let first = menus.first, let pickedFirst = chosenReferences.first(where: { $0.track == first.output }),
-                      menus.allSatisfy({ menu in menu.options.first { $0.recommended }?.reference == chosenReferences.first { $0.track == menu.output }?.answer }),
-                      let option = first.options.first(where: { $0.reference == pickedFirst.answer }) else { return [] }
-                // That combination's figures.
-                return option.drift?.value ?? []
-            }()
+            let driftOffered = review.driftOffered(chosenAnswer: chosenAnswer, chosenReferences: chosenReferences)
             if !driftOffered.isEmpty {
                 // The choice in force when the check was made.
-                let overMode = options["mp4OverLimit"] as? String ?? "refuse"
+                let overMode = answers.options["mp4OverLimit"] as? String ?? "refuse"
                 // Keep with a warning: said plainly in the join box and the Run Log, no question.
                 for line in JoinSoundDrift.warningLines(mode: overMode, offered: driftOffered) {
                     // A check made beside a queue could not use the Run Log, so it is said again when the join runs.
@@ -8585,7 +8354,7 @@ final class Workflow: ObservableObject, ListUndoSource {
                     switch approveSoundDrift(toAgree) {
                     case .joinAnyway:
                         // Exactly these figures are agreed; the worker refuses a drift above them.
-                        options["agreedDrift"] = JoinSoundDrift.agreedIds(toAgree)
+                        answers.options["agreedDrift"] = JoinSoundDrift.agreedIds(toAgree)
                     case .chooseMKV:
                         // Nothing is made; MKV keeps the sound exact.
                         return stopJoin("Nothing was saved. Choose MKV as the format to keep the sound exact.")
@@ -8596,69 +8365,158 @@ final class Workflow: ObservableObject, ListUndoSource {
                 }
             }
             // Starts that were moved to a keyframe and that need the user's approval (ask == true), with an index check.
-            let moved = (check.starts ?? []).filter { $0.ask == true && clips.indices.contains($0.clip) }
+            let moved = review.movedStarts
             // Only prompt when at least one start has moved.
             if !moved.isEmpty {
                 // Show each moved start with its clip name and message.
-                guard approveKeyframeStarts(moved.map { "\(clips[$0.clip].url.lastPathComponent): \($0.message)" }) else {
+                guard approveKeyframeStarts(moved.map { "\(request.clips[$0.clip].url.lastPathComponent): \($0.message)" }) else {
                     // Declined: stop without writing.
                     return stopJoin(cancelled)
                 }
                 // What was approved is what the join does: those sections start at the keyframe, with no other way tried
-                // first, and the space it needs is worked out for that plan.
-                // Copy the trims out of options so they can be changed and written back.
-                var chosen = options["trims"] as? [[String: String]] ?? []
-                // For each approved clip (index must still be valid)...
-                for start in moved where chosen.indices.contains(start.clip) {
-                    // ...force the keyframe method so no other way is tried first.
-                    chosen[start.clip]["method"] = "keyframe"
-                    // Mark it approved so the worker does not ask or change its mind.
-                    chosen[start.clip]["approvedKeyframe"] = "1"
-                }
-                // Write the changed trims back into the options.
-                options["trims"] = chosen
+                // first, and the space it needs is worked out for that plan (`finishJoin` writes it into the trims).
+                answers.keyframeClips = moved.map(\.clip)
             }
             // Stop if the user pressed Stop meanwhile, and make sure the options can be turned into JSON text.
             // (The Stop button belongs to the running job, so a check made beside a queue ignores it.)
-            guard beside || !stopRequested, let json = jsonString(options) else {
+            guard beside || !stopRequested,
+                  // Said again when the join runs; a check made beside a queue could not use the Run Log.
+                  let ready = finishJoin(request, answers: answers, notes: beside ? joinCheckLines : joinInformation) else {
                 // Short failure text; nothing has been written.
                 return stopJoin("The join could not be started.")
             }
             // Everything passed. The options are frozen in a job; the caller runs it now or keeps it for the queue.
-            let agreed = (options["acceptedLosses"] as? [String])?.count ?? 0
-            let cut = trims.filter { !($0["start"] ?? "").isEmpty || !($0["end"] ?? "").isEmpty }.count
-            let summary = ["Join", clips.count == 1 ? "1 clip" : "\(clips.count) clips", format.uppercased(),
-                           cut == 0 ? nil : "\(cut) trimmed",
-                           options["lookup"] as? Bool == true ? "catalog lookup" : nil,
-                           agreed == 0 ? nil : LossNotice.agreedLine(agreed)].compactMap { $0 }.joined(separator: " · ")
-            let setup = JoinSetup(clips: clips, ranges: ranges, unit: unit, auro: auro, format: format,
-                                  folder: chosenFolder, typedName: typedName,
-                                  // Said again when the join runs; a check made beside a queue could not use the Run Log.
-                                  notes: beside ? joinCheckLines : joinInformation,
-                                  protectsUnchecked: AudioSettings.protectsUnchecked)
-            proceed(script, QueuedRemux(source: sources[0], folder: planned.folder,
-                                        destinationKey: OutputNamer.reservationKey(folder: planned.folder, name: planned.plan.name),
-                                        trashesSourceAfterExport: false, settingsSummary: summary,
-                                        arguments: ["--join", json], agreedCount: agreed, outputName: planned.plan.name,
-                                        jobKind: .join, joinInputs: sources, joinSetup: setup))
+            joinCheckStop = nil
+            proceed(script, queuedJoin(ready))
         }
     }
 
-    // Stops a join because the drive is too full. Input: the worker's space message. Output: sets
-    // joinInformation and the Run Log, then ends the join with a fixed status line.
-    private func stopJoinForSpace(_ message: String) {
-        // Show the message in the join information area.
-        joinInformation = [message]
-        // Also add it to the Run Log.
-        joinLog(message)
-        // End the join (releases the reservation and the busy flags).
-        stopJoin("Not enough free space to join. Nothing was written.")
+    /// The frozen request for a join: the list, the sections, the unit, the Auro-3D ticks, the format, the folder, the typed name
+    /// and the options handed to the worker, all copied now.
+    private func joinRequest(planned: PlannedOutput, beside: Bool) -> JoinRequest {
+        // Snapshot the clip list; later edits to the list must not affect this run.
+        let clips = joinList
+        // Full destination path: the chosen folder plus the planned (collision-free) file name.
+        let output = planned.folder.appendingPathComponent(planned.plan.name)
+        // Plain source file paths in order; the worker takes them as strings, not URLs.
+        let sources = clips.map(\.url)
+        // Build one trim dictionary per clip (start, end, unit and optional method) in the same order as the sources.
+        let trims = JoinRequest.trims(clips: clips, ranges: joinRanges, unit: joinUnit)
+        // The JSON options handed to the worker. Besides sources, destination and trims it carries the per-format
+        // exact-start settings and the Auro-3D bookkeeping (what the user ticked, what was detected, what could not
+        // be checked, what was never examined) so the worker never treats an Auro-3D track as less protected.
+        let options: [String: Any] = ["sources": sources.map(\.path), "destination": output.path, "trims": trims,
+                                      // The Setting "When joined audio must be converted, pre-select", so the Run Log can show it (D-514).
+                                      "audioPreselect": JoinAudioChoice.setting(stored: UserDefaults.standard.string(forKey: JoinAudioChoice.key)),
+                                      // Make a picture for each chapter without one when the output is an MP4 or MOV (D-370, Settings, Chapters).
+                                      "chapterPictures": ChapterPictureSettings.automatic,
+                                      // Whether starts must be frame-exact for each container, taken from the saved Start setting for that extension.
+                                      "exactStarts": ["mp4": StartChoice.setting(forExtension: "mp4"),
+                                                      "mkv": StartChoice.setting(forExtension: "mkv")],
+                                      // Auro-3D tracks the user ticked for each clip, as sorted track numbers.
+                                      "auro": clips.map { (joinAuro[$0.id] ?? [:]).keys.sorted() },
+                                      // Auro-3D tracks that scanning found, per clip.
+                                      "auroDetected": clips.map { auroDetected($0.url).sorted() },
+                                      // Auro-3D tracks that scanning could not examine, per clip.
+                                      "auroUnchecked": clips.map { auroNotChecked($0.url).sorted() },
+                                      // Whether the clip was never examined at all (true means the worker must check it itself).
+                                      "auroUnexamined": clips.map { auroUnchecked.contains($0.url) },
+                                      // Whether to look up catalogue details for the joined file; the saved Join setting.
+                                      "lookup": JoinLookup.isOn(in: UserDefaults.standard),
+                                      // Whether the joined file is only partly checked (D-330); off unless turned on.
+                                      "quickCheck": UserDefaults.standard.bool(forKey: JoinQuickCheck.key),
+                                      // How far the sound of an MP4 or MOV join may drift from its pictures, in ms (D-496); older saved jobs lack it and read as 0.
+                                      "mp4SoundDriftLimitMs": JoinSoundDrift.limit,
+                                      // What to do when the sound would drift more than that (D-497); older saved jobs lack it and read as "refuse".
+                                      "mp4OverLimit": JoinSoundDrift.overLimit]
+        return JoinRequest(clips: clips, ranges: joinRanges, unit: joinUnit, auro: joinAuro, format: joinFormat,
+                           folder: joinFolder, typedName: joinTypedName, outputFolder: planned.folder,
+                           outputName: planned.plan.name, beside: beside, protectsUnchecked: AudioSettings.protectsUnchecked,
+                           options: options)
+    }
+
+    /// The queued job for a checked join: the frozen options, the set-up to check again before it runs, and the reserved name.
+    private func queuedJoin(_ ready: JoinReady) -> QueuedRemux {
+        let setup = JoinSetup(clips: ready.clips, ranges: ready.ranges, unit: ready.unit, auro: ready.auro, format: ready.format,
+                              folder: ready.folder, typedName: ready.typedName, notes: ready.notes,
+                              protectsUnchecked: ready.protectsUnchecked)
+        return QueuedRemux(source: ready.sources[0], folder: ready.outputFolder,
+                           destinationKey: OutputNamer.reservationKey(folder: ready.outputFolder, name: ready.outputName),
+                           trashesSourceAfterExport: false, settingsSummary: ready.summary,
+                           arguments: ["--join", ready.json], agreedCount: ready.agreed, outputName: ready.outputName,
+                           jobKind: .join, joinInputs: ready.sources, joinSetup: setup)
+    }
+
+    /// Keeps each clip's start note against the clip (for its row in the list) and writes it to the Run Log with the file name.
+    private func noteStarts(_ notes: [(clip: Int, message: String)], clips: [JoinClip]) {
+        for note in notes where clips.indices.contains(note.clip) {
+            joinStartNotes[clips[note.clip].id] = note.message
+            joinLog("\(clips[note.clip].url.lastPathComponent): \(note.message)")
+        }
+    }
+
+    /// Ends a join that was refused: shows what the check found (information lines, start notes, the reasons), then stops with
+    /// the refusal's status line. The refusal's kind and its MKV offer are not used by any window yet.
+    private func stopJoin(_ refusal: JoinRefusal, clips: [JoinClip]) {
+        // Lines shown and logged first, as they were before the join was refused.
+        if !refusal.shown.isEmpty {
+            joinInformation = refusal.shown
+            for line in refusal.shown { joinLog(line) }
+        }
+        // Said against the clips that have them; the clip numbers come from the worker, so a stray number is ignored.
+        noteStarts(refusal.startNotes, clips: clips)
+        // The reasons, for the Run Log.
+        if !refusal.log.isEmpty { joinLog(refusal.log) }
+        stopJoin(refusal.status)
+    }
+
+    /// The way a join check reaches the worker. A check beside a queue keeps the worker's lines for the queued join; any other
+    /// copies them to the Run Log, and a Stop ends the worker through `joinCheckStop`.
+    private func joinWorkerRunner(_ script: URL, beside: Bool) -> JoinWorkerRunner {
+        return { [self] arguments, name in
+            let stop = beside ? nil : joinCheckStop
+            let result = await runSeparately(script, arguments: arguments, name: name, stop: stop)
+            if beside {
+                for line in result.lines where !line.hasPrefix("MEEDYA_") { joinCheckLines.append(line) }
+            } else {
+                copyToRunLog(result, name: name, stopped: stop?.requested ?? false)
+            }
+            return JoinWorkerResult(succeeded: result.succeeded, lines: result.lines)
+        }
+    }
+
+    /// Copies the lines of a check run in its own process into the Run Log, as a normal run shows them, and says why it failed.
+    private func copyToRunLog(_ result: (succeeded: Bool, lines: [String], ending: String, signalled: Bool), name: String, stopped: Bool) {
+        // The ordinary lines, kept for the failure report (the same 60,000 / 32,000 limits a normal run uses).
+        var kept = ""
+        for line in result.lines {
+            if line.hasPrefix("MEEDYA_LEFTOVERS=") { noteLeftovers(line); continue }
+            if line.hasPrefix("MEEDYA_JOIN_WARNING=") { joinWarned = true; continue }
+            if line.hasPrefix("MEEDYA_") { continue }
+            kept.append(line + "\n")
+            if kept.utf8.count > 60_000 { kept = String(kept.suffix(32_000)) }
+            if line.hasPrefix("Run log: ") { workerLogPath = String(line.dropFirst("Run log: ".count)) }
+            if FailureReason.isFinalFailureLine(line) { lastFailedLine = line }
+            appendToTranscript(line + "\n")
+        }
+        guard !result.succeeded else { return }
+        if stopped {
+            // The person pressed Stop: not a failure.
+            lastRunStopped = true
+            transcript.append("Stopped by you.\n")
+            return
+        }
+        // A worker ended by a signal never printed its own final line, so any earlier line is not its reason.
+        if result.signalled { lastFailedLine = "The job failed: The helper program was ended before it finished." }
+        transcript.append(WorkerDiagnostics.record("Processing \(name)", reason: result.ending, output: kept) + "\n")
     }
 
     /// Ends a join before anything has been written. Input: the status text to show. Always releases the name
     /// reservation, clears the stop flag and the busy flags so the app can accept new work.
     /// Stop a join before anything is written and say why.
     private func stopJoin(_ message: String) {
+        // The check is over; nothing is left for Stop to end.
+        joinCheckStop = nil
         // A check made beside a running queue: let go of the name and the tab, and tell the person in a window, because the
         // status line and Run Log belong to the running job. A cancel needs no window.
         if joinChecking {
@@ -8691,35 +8549,6 @@ final class Workflow: ObservableObject, ListUndoSource {
         if joinChecking { joinCheckLines.append(line) } else { transcript.append(line + "\n") }
     }
 
-    /// Ask the worker how clips differ. Inputs: worker script, options dictionary, and a display name for the
-    /// log. Output: the parsed JoinCheck, or nil if the options cannot be encoded or the worker failed.
-    /// Ask the worker how these clips differ. It writes no output file. Television recordings are copied first, as
-    /// temporary files in a staging folder beside the output, and the worker removes them afterwards.
-    /// `separately` is for a check made beside a running queue: it runs in its own process that the Stop button does not
-    /// touch, and its output goes to the check's own lines, not the Run Log.
-    private func compareClips(_ script: URL, _ options: [String: Any], name: String, separately: Bool = false) async -> JoinCheck? {
-        // Options become a JSON string passed as one argument; nil when JSON cannot represent the options.
-        guard let json = jsonString(options) else { return nil }
-        // `--join-check` is the dry-run mode: nothing is written and the result arrives as a MEEDYA_JOIN_CHECK line.
-        let arguments = ["--join-check", json]
-        if separately {
-            let result = await runSeparately(script, arguments: arguments, name: name)
-            for line in result.lines where !line.hasPrefix("MEEDYA_") { joinCheckLines.append(line) }
-            guard result.succeeded else { return nil }
-            // The last comparison line wins, as in a normal run.
-            return result.lines.last { $0.hasPrefix("MEEDYA_JOIN_CHECK=") }.flatMap {
-                try? JSONDecoder().decode(JoinCheck.self, from: Data($0.dropFirst("MEEDYA_JOIN_CHECK=".count).utf8))
-            }
-        }
-        // Filled in by the callback below when the worker prints its result.
-        var check: JoinCheck?
-        let checked = await run(script, arguments: arguments, name: name, stoppable: true,
-                                // Progress is ignored for a comparison; the closure is required but empty.
-                                joinCheck: { check = $0 }) { _ in }
-        // Only trust the result if the worker exited successfully.
-        return checked ? check : nil
-    }
-
     /// Tool setup for a check made beside a running queue: already done once this session, else run in its own process.
     private func checkToolsSeparately(_ script: URL) async -> Bool {
         if toolsChecked { return true }
@@ -8733,7 +8562,10 @@ final class Workflow: ObservableObject, ListUndoSource {
     /// it shares nothing with the running job: not the Stop handle, the estimator, the Run Log, the saved-file note or the
     /// progress. The worker's lines come back to the caller (the most it keeps is 4,000), and nothing is shown. It sends
     /// no catalogue keys, so it is for checks that read files only (the join check, the tag read, tool setup).
-    private func runSeparately(_ script: URL, arguments: [String], name: String) async -> (succeeded: Bool, lines: [String]) {
+    private func runSeparately(_ script: URL, arguments: [String], name: String,
+                               stop: SeparateStop? = nil) async -> (succeeded: Bool, lines: [String], ending: String, signalled: Bool) {
+        // A Stop pressed before the worker starts: nothing is started.
+        if stop?.requested == true { return (false, [], "", false) }
         ThisCopy.exportEnvironment()
         let worker = Process()
         let pipe = Pipe()
@@ -8747,8 +8579,13 @@ final class Workflow: ObservableObject, ListUndoSource {
         worker.standardError = pipe
         do {
             // The same first line of settings a normal run sends, without catalogue keys; the name is for the worker's log.
-            let settings = try JSONEncoder().encode(["key": "", "pin": "", "runToken": UUID().uuidString, "jobName": name])
+            // The Settings, Audio choices for IAMF sound (D-309) go too, as a normal run sends them, so a check reads the same rules.
+            let settings = try JSONEncoder().encode(["key": "", "pin": "", "runToken": UUID().uuidString, "jobName": name,
+                                                     "iamfCoding": AudioSettings.iamfCoding,
+                                                     "iamfApproximate": AudioSettings.iamfApproximateAllowed ? "1" : "0"])
             try worker.run()
+            // A Stop pressed from now on ends this worker.
+            stop?.attach(worker)
             try? pipe.fileHandleForWriting.close()
             try? settingsPipe.fileHandleForReading.close()
             let input = settingsPipe.fileHandleForWriting
@@ -8756,7 +8593,7 @@ final class Workflow: ObservableObject, ListUndoSource {
             try input.write(contentsOf: settings + Data("\n".utf8))
             try? input.close()
         } catch {
-            return (false, ["The check could not be started: \(WorkerDiagnostics.reason(error))"])
+            return (false, ["The check could not be started: \(WorkerDiagnostics.reason(error))"], "", false)
         }
         // Read away from the main thread; the lines are handed back when the worker ends.
         let lines = await Task.detached(priority: .userInitiated) { () -> [String] in
@@ -8770,21 +8607,9 @@ final class Workflow: ObservableObject, ListUndoSource {
             return kept
         }.value
         worker.waitUntilExit()
+        stop?.detach()
         try? pipe.fileHandleForReading.close()
-        return (worker.terminationStatus == 0, lines)
-    }
-
-    /// Merge detected and unchecked Auro-3D tracks from a comparison into the options for later calls.
-    /// Add what a comparison found to what later comparisons and the join are given, so that none of them treats a
-    /// track as less protected.
-    private func rememberAuro(_ check: JoinCheck, in options: inout [String: Any]) {
-        // Loop over the two key/value pairs: option key and what the worker found for each clip.
-        for (key, found) in [("auroDetected", check.auroDetected), ("auroUnchecked", check.auroUnchecked)] {
-            // Skip if the worker sent nothing or the clip count does not match, rather than risk crossing clips.
-            guard let found, let shown = options[key] as? [[Int]], shown.count == found.count else { continue }
-            // Union per clip (Set union, sorted back to an array) so earlier findings are never lost.
-            options[key] = zip(shown, found).map { Set($0).union($1).sorted() }
-        }
+        return (worker.terminationStatus == 0, lines, WorkerDiagnostics.termination(worker), worker.terminationReason == .uncaughtSignal)
     }
 
     /// Builds a modal pairing table and returns the choice, or nil when cancelled. Input: the worker's pairing

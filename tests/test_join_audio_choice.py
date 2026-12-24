@@ -14,6 +14,7 @@ import test_completion_action as harness
 
 ROOT = Path(__file__).resolve().parents[1]
 APP = (ROOT / 'src' / 'apple' / 'MacRemuxHelperApp.swift').read_text(encoding='utf-8')
+CHECKING = (ROOT / 'src' / 'apple' / 'JoinChecking.swift').read_text(encoding='utf-8')
 PURE = (ROOT / 'src' / 'apple' / 'JoinAudioChoice.swift').read_text(encoding='utf-8')
 BUILD = (ROOT / 'BuildApp.command').read_text(encoding='utf-8')
 GUIDE = (ROOT / 'docs' / 'USER_GUIDE.md').read_text(encoding='utf-8')
@@ -61,9 +62,11 @@ class JoinAudioChoiceSource(unittest.TestCase):
     def test_the_box_comes_before_the_one_loss_list_and_the_list_follows_the_choice(self):
         shared = function('private func checkJoin(')
         self.assertLess(shared.index('chooseAudioConversion('), shared.index('approveJoinLosses('))
-        self.assertIn('JoinAudioChoice.lossesToAgree(all: everything', shared)
-        self.assertIn('options["acceptedLosses"] = LossNotice.ids(LossNotice.agreeable(losses))', shared)
-        self.assertIn('let losses: Lenient<[LossItem]>?', APP)
+        # The list is worked out by the check's own rules (JoinChecking.swift), from the answer the box gave.
+        self.assertIn('review.lossesToAgree(chosenAnswer: chosenAnswer, chosenAnswers: chosenAnswers)', shared)
+        self.assertIn('JoinAudioChoice.lossesToAgree(all: everything', CHECKING)
+        self.assertIn('answers.options["acceptedLosses"] = LossNotice.ids(LossNotice.agreeable(losses))', shared)
+        self.assertIn('let losses: Lenient<[LossItem]>?', CHECKING)
         # The box is reached once, inside the shared check (the queue uses the same check, so a queued join carries the same ids).
         self.assertEqual(len(re.findall(r'chooseAudioConversion\(', APP)), 2)
 

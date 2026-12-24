@@ -27,8 +27,9 @@ class SharedJoinCheck(unittest.TestCase):
     # starting a join could skip a protection.
     def test_every_join_question_and_the_dry_run_are_reached_only_through_the_shared_check(self):
         shared = function('private func checkJoin(')
+        # The worker is asked in one place, `runJoinCheck` (JoinChecking.swift), which the shared check calls and nothing else does.
         for call in ('choosePairing(', 'chooseSpeakers(', 'approveJoinLosses(', 'approveLeftOut(',
-                     'approveKeyframeStarts(', 'chooseAudioConversion(', 'compareClips(', 'stopJoinForSpace('):
+                     'approveKeyframeStarts(', 'chooseAudioConversion(', 'runJoinCheck('):
             # Every use of the name apart from its own declaration is inside the shared check.
             uses = [m for m in re.finditer(r'(?<![A-Za-z])' + re.escape(call), APP)
                     if not APP[:m.start()].endswith('func ')]
@@ -36,7 +37,8 @@ class SharedJoinCheck(unittest.TestCase):
             self.assertEqual(len(uses), len(re.findall(r'(?<![A-Za-z])' + re.escape(call), shared)), call)
         # The dry run is started in one place only.
         self.assertEqual(APP.count('["--join-check", json]'), 1)
-        self.assertIn('["--join-check", json]', function('private func compareClips('))
+        pure = (ROOT / 'src' / 'apple' / 'JoinChecking.swift').read_text(encoding='utf-8')
+        self.assertIn('["--join-check", json]', pure[pure.index('func runJoinCheck('):])
         # The tool check and the Auro-3D check come first.
         self.assertIn('checkTools(script)', shared)
         self.assertIn('auroChoiceProblem(', shared)
@@ -75,7 +77,7 @@ class JoinInTheQueue(unittest.TestCase):
     # Scenario: Join Clips runs through the queue's runner, which checks the join again before it starts.
     def test_join_clips_runs_through_the_shared_runner(self):
         self.assertIn('startRun(script, alone: [job], keepingLog: true)', function('func joinClips()'))
-        self.assertEqual(APP.count('arguments: ["--join", json]'), 1)
+        self.assertEqual(APP.count('arguments: ["--join", ready.json]'), 1)
         run = function('private func startRun(')
         for needed in ('auroChoiceProblem(setup.clips, chosen: setup.auro', 'checkTools(script)', 'if stopRequested {'):
             self.assertIn(needed, run)
@@ -298,14 +300,16 @@ class ChangesDuringARun(unittest.TestCase):
         self.assertIn('notes: beside ? joinCheckLines : joinInformation', shared)
         self.assertIn('guard beside || !stopRequested', shared)
         self.assertIn('beside ? await checkToolsSeparately(script) : await checkTools(script)', shared)
-        compare = function('private func compareClips(')
-        self.assertIn('runSeparately(script, arguments: arguments, name: name)', compare)
+        # Every check, beside a queue or not, is run in its own process through one runner (J2); beside a queue it has no Stop handle.
+        runner = function('private func joinWorkerRunner(')
+        self.assertIn('runSeparately(script, arguments: arguments, name: name, stop: stop)', runner)
+        self.assertIn('let stop = beside ? nil : joinCheckStop', runner)
         # The separate process does not touch the running job's state.
         separate = function('private func runSeparately(')
         for shared_state in ('stoppableWorker', 'estimator', 'savedByWorker', 'transcript', 'progressValue', 'status ='):
             self.assertNotIn(shared_state, separate)
         # A failure beside a queue is a window, not the running job's status line.
-        stop = function('private func stopJoin(')
+        stop = function('private func stopJoin(_ message: String)')
         self.assertLess(stop.index('if joinChecking {'), stop.index('running = false'))
         self.assertIn('tellAboutQueueAdd(', stop)
         # The notes are replayed when the queued join runs.

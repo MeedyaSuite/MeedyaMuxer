@@ -9,24 +9,28 @@ from pathlib import Path
 
 # The tests folder is not a package, so add it to the import path before importing a sibling test module.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from swift_source import app_source
 
 ROOT = Path(__file__).resolve().parents[1]
-APP = (ROOT / 'src' / 'apple' / 'MacRemuxHelperApp.swift').read_text(encoding='utf-8')
+# The app and every file split out of it, including JoinChecking.swift (build 102, step J2), where the check's rules now live.
+APP = app_source()
+CHECKING = (ROOT / 'src' / 'apple' / 'JoinChecking.swift').read_text(encoding='utf-8')
 PURE = (ROOT / 'src' / 'apple' / 'JoinAudioChoice.swift').read_text(encoding='utf-8')
 GUIDE = (ROOT / 'docs' / 'USER_GUIDE.md').read_text(encoding='utf-8')
 
 
-def region(start, end):
-    """The app's text from `start` up to `end`."""
-    first = APP.index(start)
-    return APP[first:APP.index(end, first)]
+def region(start, end, text=None):
+    """The app's text (or `text`) from `start` up to `end`."""
+    text = APP if text is None else text
+    first = text.index(start)
+    return text[first:text.index(end, first)]
 
 
 class PerTrackBox(unittest.TestCase):
     # Scenario: the check result is decoded with the per-track list, optional so an older worker still works. A failure means a
     # newer worker's menus would be ignored, or an older worker would fail to decode.
     def test_the_check_decodes_tracks_and_matrix_lines(self):
-        check = region('private struct JoinCheck: Decodable', 'private final class ConversionPrompt')
+        check = region('struct JoinCheck: Decodable', '// MARK: 1. The request', CHECKING)
         self.assertIn('let tracks: Lenient<[TrackChoice]>?', check)
         self.assertIn('let matrixStereo: [String]?', check)
         self.assertIn('let notOffered: [String]?', check)
@@ -55,30 +59,34 @@ class PerTrackBox(unittest.TestCase):
     # Scenario: two or more differing tracks use the menus; one differing track and an older worker keep the whole-join box. A failure
     # means one of the two paths would be lost.
     def test_the_two_paths(self):
-        join = region('private func checkJoin(', 'private func stopJoinForSpace')
-        self.assertIn('JoinAudioChoice.usesPerTrack(trackCount:', join)
+        join = region('private func checkJoin(', 'private func joinRequest(')
+        self.assertIn('JoinAudioChoice.usesPerTrack(trackCount:', CHECKING)
+        self.assertIn('let menus = review.menus', join)
         self.assertIn('chooseTrackConversions(menus)', join)
         self.assertIn('chooseAudioConversion(check.options, differences: check.differences)', join)
-        self.assertIn('options["convertAudioTracks"] = answers', join)
-        self.assertIn('options["convertAudioTo"] = reference', join)
-        # A track with no answer cannot be joined: the join stops with the reasons rather than asking.
-        self.assertIn('menus.contains { $0.options.isEmpty }', join)
+        self.assertIn('answers.options["convertAudioTracks"] = chosen', join)
+        self.assertIn('answers.options["convertAudioTo"] = reference', join)
+        # A track with no answer cannot be joined: the check refuses with the reasons rather than asking (JoinReview.cannotBeJoined).
+        self.assertIn('menus.contains(where: { $0.options.isEmpty })', CHECKING)
+        self.assertIn('if let refusal = review.cannotBeJoined { return .refused(refusal) }', CHECKING)
 
     # Scenario: what is shown is what is agreed, with several chosen answers (D-113). A failure means the person could agree to a
     # loss of an answer they did not choose, or a conversion would be refused as not agreed.
     def test_the_losses_agreed_are_the_chosen_answers_only(self):
-        join = region('private func checkJoin(', 'private func stopJoinForSpace')
-        self.assertIn('chosen: chosenAnswers', join)
-        self.assertIn('menus.flatMap { $0.options.map { $0.losses?.value ?? [] } }', join)
+        join = region('private func checkJoin(', 'private func joinRequest(')
+        self.assertIn('chosenAnswers: chosenAnswers', join)
+        self.assertIn('chosen: chosenAnswers', CHECKING)
+        self.assertIn('menus.flatMap { $0.options.map { $0.losses?.value ?? [] } }', CHECKING)
         self.assertIn('LossNotice.ids(LossNotice.agreeable(losses))', join)
         self.assertIn('static func lossesToAgree(all: [LossItem], answers: [[LossItem]], chosen: Set<Int>)', PURE)
 
     # Scenario: a queued join keeps the job text it was checked with, so the per-track field travels with it. A failure means a queued
     # join could lose its per-track answers.
     def test_a_queued_join_carries_the_field(self):
-        join = region('private func checkJoin(', 'private func stopJoinForSpace')
-        self.assertIn('arguments: ["--join", json]', join)
-        self.assertIn('jsonString(options)', join)
+        join = region('private func checkJoin(', 'private func joinRequest(')
+        self.assertIn('finishJoin(request, answers: answers', join)
+        self.assertIn('arguments: ["--join", ready.json]', APP)
+        self.assertIn('JoinRequest.jsonText(options)', CHECKING)
 
 
 class SpeakerQuestion(unittest.TestCase):
@@ -88,7 +96,8 @@ class SpeakerQuestion(unittest.TestCase):
         ask = region('private func chooseSpeakers(', 'private func approveJoinLosses')
         self.assertIn('matrix: [String] = []', ask)
         self.assertIn('JoinAudioChoice.matrixNote(matrix)', ask)
-        self.assertIn('chooseSpeakers(matrix: check.matrixStereo ?? [])', APP)
+        self.assertIn('chooseSpeakers(matrix: matrix)', APP)
+        self.assertIn('.speakers(matrix: check.matrixStereo ?? [])', CHECKING)
         self.assertIn('Approximate surround upmix (not Dolby Pro Logic)', PURE)
         self.assertIn('it is not a Dolby Pro Logic decoder', PURE)
         # Keep Speakers stays the first, default button (D-016).
