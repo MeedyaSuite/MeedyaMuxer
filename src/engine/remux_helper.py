@@ -21824,7 +21824,13 @@ def iamf_candidates(movie, path, options, only_track=None):
                                                  ffprobe=tool('ffprobe'), seconds=IAMF_FLAG_SECONDS)
             except (subprocess.CalledProcessError, OSError, RuntimeError):
                 found = None
-            words = sorted({audio_flags.describe(key) for key in (found or {})} - {'no matrix or extension flag'})
+            # The DTS-HD extension substream flag is how DTS-HD is stored (every DTS-HD Master Audio track has it), not a matrix or
+            # processing mark, and decoding the sound keeps everything it holds; it is left out here so DTS-HD tracks are not refused
+            # for it. Dolby Surround, Headphone, ES and the DTS headphone or Lt/Rt marks still count.
+            def without_storage_flag(key):
+                # Unreadable frames have no pairs to filter.
+                return key if key == audio_flags.UNREADABLE else tuple(pair for pair in key if pair[0] != 'substream')
+            words = sorted({audio_flags.describe(without_storage_flag(key)) for key in (found or {})} - {'no matrix or extension flag'})
             facts['matrix'] = ', '.join(words) or None
         candidates.append((stream, facts))
     return candidates

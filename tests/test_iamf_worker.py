@@ -95,6 +95,25 @@ class IamfWorkerTests(unittest.TestCase):
         self.assertFalse(target.exists())
         self.assertEqual([p.name for p in self.folder.iterdir() if p.name.startswith('.')], [])
 
+    # Scenario: the DTS-HD extension substream flag is how DTS-HD is stored, so it is not a "matrix" flag that stops an IAMF copy;
+    # a real mark (Dolby Surround) still is, and it is named without the storage flag.
+    def test_dts_hd_storage_flag_is_not_a_matrix_flag(self):
+        # A made-up DTS-HD Master Audio 5.1 track.
+        stream = {'index': 1, 'codec_type': 'audio', 'codec_name': 'dts', 'profile': 'DTS-HD MA', 'channels': 6,
+                  'channel_layout': '5.1(side)', 'sample_rate': '48000', 'bits_per_raw_sample': '24'}
+        movie = {'streams': [stream], 'format': {}}
+        # Flag sets as stream_flags returns them: only the DTS-HD extension substream is there.
+        only_storage = {(('substream', True),): 200}
+        # Both a Dolby Surround mark and the storage flag.
+        with_surround = {(('dsurmod', 2), ('substream', True)): 200}
+        for found, expected in ((only_storage, None), (with_surround, 'Dolby Surround (Pro Logic)')):
+            # Name the case on failure.
+            with self.subTest(expected=expected), mock.patch.object(worker.audio_flags, 'stream_flags', return_value=found):
+                # The facts the IAMF rules read.
+                facts = worker.iamf_candidates(movie, '/x/file.mkv', dict(worker.iamf_settings))[0][1]
+                # The storage flag alone leaves no matrix; a real mark is named without it.
+                self.assertEqual(facts['matrix'], expected)
+
     # Scenario: inspection looks only at the first seconds of a Dolby or DTS track for matrix flags, never the whole film.
     def test_inspection_reads_only_the_start_for_flags(self):
         with mock.patch.object(worker.audio_flags, 'stream_flags', return_value={}) as flags:
