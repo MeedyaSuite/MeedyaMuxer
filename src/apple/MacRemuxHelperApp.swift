@@ -3058,6 +3058,10 @@ final class Workflow: ObservableObject {
     private var droppedNoteShowing = 0
     /// The one quiet line naming what was skipped by the last add, shown under the tabs on every tab (D-546). Nil when there is none.
     @Published var droppedNote: String?
+    /// The Input Files row that is selected (a click or the arrow keys); Delete removes it and Command-I opens its options (D-533).
+    @Published var selectedSource: URL?
+    /// The row the keyboard moved the selection to, which then takes the keyboard focus so the next arrow key works.
+    @Published var keyboardFocusRow: URL?
     // Set once the helper tools have been checked.
     private var toolsChecked = false
     // Files whose inspection failed.
@@ -4674,6 +4678,56 @@ final class Workflow: ObservableObject {
 
     /// Remove one staged file without discarding options for other files.
     /// Refused only for a file that is still being read (D-526): a finished file can be removed while others are read. Updates the status line to match what is left.
+    /// Select one Input Files row, or none (nil).
+    func selectSource(_ source: URL?) { selectedSource = source }
+
+    /// Move the selection up (-1) or down (1) the Input Files list; with nothing selected, Down picks the first and Up the last (D-533).
+    func moveSelection(by step: Int) {
+        // Nothing to select.
+        guard !sources.isEmpty else { return }
+        // Where the selection is now, if it is still listed.
+        let current = selectedSource.flatMap { sources.firstIndex(of: $0) }
+        // The new place, kept inside the list.
+        let next = current.map { min(max($0 + step, 0), sources.count - 1) } ?? (step > 0 ? 0 : sources.count - 1)
+        selectedSource = sources[next]
+        // The keyboard moved it, so that row takes the focus.
+        keyboardFocusRow = sources[next]
+    }
+
+    /// Remove the selected row (the Delete key). Does nothing while a text field is being edited, so Delete never removes a row
+    /// while someone is correcting an output name (D-533). The selection moves to the neighbouring row.
+    func removeSelectedSource() {
+        // A field being edited keeps its own Delete key.
+        if NSApp.keyWindow?.firstResponder is NSText { return }
+        // Only a listed row.
+        guard let source = selectedSource, let index = sources.firstIndex(of: source), !isUnsettled(source) else { return }
+        // Remove it, like the row's own button.
+        removeSource(source)
+        // Select the row that took its place (or the new last one), if any remain.
+        if !sources.isEmpty {
+            let next = sources[min(index, sources.count - 1)]
+            selectedSource = next
+            keyboardFocusRow = next
+        }
+    }
+
+    /// Open the per-file options sheet for one file; the same action as its Edit Options… button. Needs the file read first.
+    func openEditor(for source: URL) {
+        // The sheet needs the file's tracks.
+        guard inspections[source] != nil else { return }
+        // Start the draft from this file's own overrides if it has any, else from the batch options.
+        draft = effectiveOptions(for: source)
+        // Showing the sheet is driven by setting editor to a selection for this file.
+        editor = QueueEditorSelection(source: source)
+    }
+
+    /// Command-I: open the options of the selected row. True when there is such a row and it can be opened.
+    var canEditSelectedSource: Bool {
+        // A listed, read row, and no job running over the options.
+        guard let source = selectedSource, sources.contains(source) else { return false }
+        return inspections[source] != nil && editor == nil
+    }
+
     func removeSource(_ source: URL) {
         // Wait until this file's own result has arrived.
         guard !isUnsettled(source) else { return }
@@ -4710,6 +4764,8 @@ final class Workflow: ObservableObject {
     private func removeSources(_ removed: Set<URL>, discarding: Bool = false) {
         // removeAll(where:) with a closure.
         sources.removeAll { removed.contains($0) }
+        // A removed row cannot stay selected.
+        if let chosen = selectedSource, removed.contains(chosen) { selectedSource = nil }
         // Withdraw them from other tabs' hand-offs (pending Properties and Metadata).
         withdraw(removed)
         // Forget their failures.
@@ -11030,6 +11086,13 @@ private struct AppCommands: Commands {
         }
         // The Jobs menu: start, queue, join, stop and housekeeping commands.
         CommandMenu("Jobs") {
+            // Command-I opens the options of the row selected in the Remuxing list (D-533).
+            Button("Edit Options for Selected File…") {
+                if let source = workflow.selectedSource { workflow.openEditor(for: source) }
+            }
+            .keyboardShortcut("i")
+            .disabled(editing || workflow.tab != .remuxing || !workflow.canEditSelectedSource)
+            Divider()
             // Run the current files now. Needs `canRemuxNow` (ready files, tools present, nothing running).
             Button("Remux Now") { workflow.remuxNow() }
                 .disabled(editing || !workflow.canRemuxNow)

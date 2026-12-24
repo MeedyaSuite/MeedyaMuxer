@@ -9,63 +9,106 @@ import UniformTypeIdentifiers
 
 extension MacRemuxHelperApp {
     /// One block for every listed file. The first reports its height, so that the list never shows less than a whole row.
+    /// A row can be selected (click, arrow keys); Delete removes the selected one and Command-I opens its options (D-533).
     @ViewBuilder var inputRows: some View {
         // Planned output file names for every runnable source, computed once per refresh and looked up per row.
         let names = workflow.plannedOutputs(workflow.runnable)
         // One block per input file; id: \.self uses the URL itself as identity.
         ForEach(workflow.sources, id: \.self) { source in
-            // Stack of the name line, summary line and options.
-            VStack(alignment: .leading, spacing: 4) {
-                // Top aligned so buttons stay level with the name.
-                HStack(alignment: .top) {
-                    // Name and summary column.
-                    VStack(alignment: .leading, spacing: 2) {
-                        // Name plus the Batch Defaults / Custom badge.
-                        // Name line (its own function so the compiler can type-check each part in reasonable time).
-                        inputNameLine(source)
-                        // The Ready / Needs attention badge with the full reason and the fix button (D-520).
-                        readinessLine(source)
-                        // One-line summary of the options this file will use, once it is ready (otherwise the reason above says it).
-                        if workflow.readiness(of: source) == .ready {
-                        Text(workflow.queueSummary(for: source))
-                            // Small caption-size text so the summary stays secondary to the file name.
-                            .font(.caption)
-                            // Grey (secondary) colour marks it as supporting detail.
-                            .foregroundStyle(.secondary)
-                            // One line only, so the row height stays constant across the list.
-                            .lineLimit(1)
-                            // If too long, cut the end off with an ellipsis (the head of the summary matters most).
-                            .truncationMode(.tail)
-                            // Hover tooltip shows the whole summary that the one-line view had to cut.
-                            .help(workflow.queueSummary(for: source))
-                        }
-                        // Look up this file's planned output name in the dictionary built above; if-let skips the row when the file is not runnable yet (e.g. inspection pending or failed).
-                        if let output = names[source] {
-                            // Draws the planned output name (and any clash or rename warning) using the helper below.
-                            outputName(of: source, output)
-                        }
-                        // The notes (own function so the compiler can type-check each part in reasonable time).
-                        inputRowNotes(source)
-                    }
-                    // Flexible gap pushing the buttons to the right edge.
-                    Spacer()
-                    // The row's buttons (own function so the compiler can type-check each part in reasonable time). Locked until this file is read (D-526).
-                    inputRowButtons(source).disabled(workflow.isUnsettled(source))
+            // The row, selectable by click and keys.
+            SelectableRow(isSelected: workflow.selectedSource == source, wantsFocus: workflow.keyboardFocusRow == source,
+                          select: { workflow.selectSource(source) }, remove: { workflow.removeSelectedSource() },
+                          move: { workflow.moveSelection(by: $0) }) {
+                // Stack of the name line, summary line and options.
+                VStack(alignment: .leading, spacing: 4) {
+                    // The name column on the left; the buttons fold into the "..." menu when the row is narrow (D-533).
+                    FoldingRow(left: { inputRowLeft(source, output: names[source]) },
+                               // Room for everything: the buttons, and the menu with the less-used actions.
+                               full: { HStack(alignment: .top, spacing: 8) { inputRowButtons(source); inputRowMenu(source, folded: false) }
+                                   .disabled(workflow.isUnsettled(source)) },
+                               // Narrow: the menu alone, holding every action. Locked until this file is read (D-526).
+                               folded: { inputRowMenu(source, folded: true).disabled(workflow.isUnsettled(source)) })
+                    // The ALAC source menus (own function so the compiler can type-check each part in reasonable time).
+                    inputRowALACPickers(source)
                 }
-                // The ALAC source menus (own function so the compiler can type-check each part in reasonable time).
-                inputRowALACPickers(source)
+                // Inner space around the whole row.
+                .padding(6)
+                // Faint rounded panel background (.quaternary is a system hierarchy colour) separating one file's block from the next.
+                .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 6))
+                // A light accent tint on the selected row.
+                .background(RoundedRectangle(cornerRadius: 6).fill(Color.accentColor.opacity(workflow.selectedSource == source ? 0.12 : 0)))
+                // Makes the entire rectangle respond to right-click, not just its drawn content.
+                .contentShape(Rectangle())
+                // Right-click shows the per-file menu built by fileMenu.
+                .contextMenu { fileMenu(source) }
             }
-            // Inner space around the whole row.
-            .padding(6)
-            // Faint rounded panel background (.quaternary is a system hierarchy colour) separating one file's block from the next.
-            .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 6))
-            // Makes the entire rectangle respond to right-click, not just its drawn content.
-            .contentShape(Rectangle())
-            // Right-click shows the per-file menu built by fileMenu.
-            .contextMenu { fileMenu(source) }
             // Reports the first row's measured height up to ThreePartColumn (custom modifier), only for the first source, so the list never shrinks below one whole row.
             .measured(\.firstRow, if: source == workflow.sources.first)
         }
+    }
+
+    /// The left part of an input row: the name, the readiness badge, the summary, the planned output name and the notes.
+    @ViewBuilder func inputRowLeft(_ source: URL, output: PlannedOutput?) -> some View {
+        // Name and summary column.
+        VStack(alignment: .leading, spacing: 2) {
+            // Name plus the Batch Defaults / Custom badge.
+            // Name line (its own function so the compiler can type-check each part in reasonable time).
+            inputNameLine(source)
+            // The Ready / Needs attention badge with the full reason and the fix button (D-520).
+            readinessLine(source)
+            // One-line summary of the options this file will use, once it is ready (otherwise the reason above says it).
+            if workflow.readiness(of: source) == .ready {
+                Text(workflow.queueSummary(for: source))
+                    // Small caption-size text so the summary stays secondary to the file name.
+                    .font(.caption)
+                    // Grey (secondary) colour marks it as supporting detail.
+                    .foregroundStyle(.secondary)
+                    // One line only, so the row height stays constant across the list.
+                    .lineLimit(1)
+                    // If too long, cut the end off with an ellipsis (the head of the summary matters most).
+                    .truncationMode(.tail)
+                    // Hover tooltip shows the whole summary that the one-line view had to cut.
+                    .help(workflow.queueSummary(for: source))
+            }
+            // The planned output name (and any clash or rename warning); nil when the file is not runnable yet (inspection pending or failed).
+            if let output {
+                // Draws the planned output name using the helper below.
+                outputName(of: source, output)
+            }
+            // The notes (own function so the compiler can type-check each part in reasonable time).
+            inputRowNotes(source)
+        }
+    }
+
+    /// The "..." menu of an input row (D-533). With room it holds the actions the buttons do not show; when the row is narrow (`folded`)
+    /// it also holds the actions of the buttons that folded into it, so nothing is lost.
+    @ViewBuilder func inputRowMenu(_ source: URL, folded: Bool) -> some View {
+        Menu {
+            // The buttons' actions come first when they are not on show.
+            if folded {
+                // The same action as the Edit Options… button.
+                Button("Edit Options…") { workflow.openEditor(for: source) }
+                    .disabled(workflow.inspections[source] == nil)
+                // The same action as the Queue File button.
+                Button("Queue This File") { workflow.addFileToQueue(source) }
+                    .disabled(!workflow.runnable.contains(source))
+                Divider()
+            }
+            // Show Properties, Chapters, Trim, Advanced, View Metadata and Show in Finder: the same menu as a right-click.
+            fileMenu(source)
+            // Remove is last, away from the others.
+            if folded {
+                Divider()
+                Button("Remove from List") { workflow.removeSource(source) }
+            }
+        } label: {
+            Image(systemName: "ellipsis.circle")
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .help("More actions for this file")
+        .accessibilityLabel("More actions for \(source.lastPathComponent)")
     }
 
     /// The badge of one row: an icon and a word (Reading, Ready, Needs attention or Failed), the full reason wrapped under it, and the
@@ -250,12 +293,7 @@ extension MacRemuxHelperApp {
             // VoiceOver label naming the file.
             .accessibilityLabel("Edit the chapters of the new file made from \(source.lastPathComponent)")
         // Opens the per-file options sheet.
-        Button("Edit Options…") {
-            // Start the draft from this file's own overrides if it has any, else from a copy of the batch options (?? supplies the fallback).
-            workflow.draft = workflow.effectiveOptions(for: source)
-            // Showing the sheet is driven by setting editor to a selection for this file.
-            workflow.editor = QueueEditorSelection(source: source)
-        }
+        Button("Edit Options…") { workflow.openEditor(for: source) }
         // Needs a finished inspection so the sheet knows the file's tracks.
         .disabled(workflow.inspections[source] == nil)
         // VoiceOver label naming the file.

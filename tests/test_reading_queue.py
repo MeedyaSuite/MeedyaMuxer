@@ -32,8 +32,10 @@ class EachFileIsPublishedAtOnce(unittest.TestCase):
         self.assertIn('func isUnsettled(_ source: URL) -> Bool', APP)
         self.assertIn('rows: { inputRows },', APP)
         self.assertNotIn('rows: { inputRows.disabled(workflow.inspecting) }', APP)
-        self.assertIn('inputRowButtons(source).disabled(workflow.isUnsettled(source))',
-                      (ROOT / 'src' / 'apple' / 'InputFileRow.swift').read_text(encoding='utf-8'))
+        # The buttons (with the menu beside them) and the folded menu are both locked until this file is read (D-526, D-533).
+        row = (ROOT / 'src' / 'apple' / 'InputFileRow.swift').read_text(encoding='utf-8')
+        self.assertIn('inputRowButtons(source); inputRowMenu(source, folded: false) }', row)
+        self.assertEqual(row.count('.disabled(workflow.isUnsettled(source))'), 2)
         self.assertIn('guard !isUnsettled(source) else { return }', APP)
         self.assertIn('ready.contains(where: isUnsettled)', APP)
 
