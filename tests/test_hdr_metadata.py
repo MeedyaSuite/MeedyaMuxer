@@ -225,16 +225,16 @@ class EligibilityTests(unittest.TestCase):
     def test_hdr10_source(self):
         # Ask which actions are allowed.
         (ok, _), _, _ = eligible(video([MASTERING, LIGHT]))
-        # Exactly this set of actions is allowed.
-        self.assertEqual(ok, {'dv-from-hdr10'})
+        # Exactly this set of actions is allowed: the instant route, and the two that measure each scene (H5, H6).
+        self.assertEqual(ok, {'dv-from-hdr10', 'dv-from-measured', 'add-hdr10plus'})
 
     # Scenario: mastering data but no light levels. Failure means generation is allowed without MaxCLL/MaxFALL,
-    # which the generated Dolby Vision data needs.
+    # which the instant route needs; only the measured routes (which measure them) remain.
     def test_hdr10_without_light_level(self):
         # Ask which actions are allowed and why the others are not.
         (ok, reasons), _, _ = eligible(video([MASTERING]))
-        # No action is allowed.
-        self.assertEqual(ok, set())
+        # Only the measured routes.
+        self.assertEqual(ok, {'dv-from-measured', 'add-hdr10plus'})
         # The reason mentions the missing light levels.
         self.assertIn('MaxCLL', reasons['dv-from-hdr10'])
 
@@ -251,8 +251,8 @@ class EligibilityTests(unittest.TestCase):
     def test_dolby_vision_81(self):
         # Ask which actions are allowed and why the others are not.
         (ok, reasons), _, _ = eligible(video([dovi(), MASTERING]))
-        # Exactly this set of actions is allowed.
-        self.assertEqual(ok, {'strip-dv'})
+        # Exactly this set of actions is allowed (HDR10+ can be added to Dolby Vision 8.1, H5).
+        self.assertEqual(ok, {'strip-dv', 'add-hdr10plus'})
         # The disabled reason text shown to the user.
         self.assertEqual(reasons['dv-from-hdr10'], 'This video already has Dolby Vision.')
 
@@ -360,7 +360,7 @@ class EligibilityTests(unittest.TestCase):
         # An empty signal must not block.
         (ok, _), _, _ = eligible(video([MASTERING, LIGHT]), mkv_signal=({}, ()))
         # Exactly this set of actions is allowed.
-        self.assertEqual(ok, {'dv-from-hdr10'})
+        self.assertEqual(ok, {'dv-from-hdr10', 'dv-from-measured', 'add-hdr10plus'})
 
 
 # Protects hdr.normalize_ops, validate_ops, required_tools and ops_active, which check a requested HDR job
@@ -374,7 +374,7 @@ class OperationTests(unittest.TestCase):
         ops = hdr.normalize_ops({'stream': 0, 'generate_dolby_vision': 'hdr10plus'})
         # Unspecified options default to off; the unrelated 'stream' key is dropped.
         self.assertEqual(ops, {'generate': 'hdr10plus', 'strip_dolby_vision': False, 'strip_hdr10plus': False,
-                               'to81': False, 'accept_fel': False})
+                               'to81': False, 'accept_fel': False, 'add_plus': False})
         # 'hlg' is a supported generation source (Dolby Vision 8.4).
         self.assertEqual(hdr.normalize_ops({'generate_dolby_vision': 'hlg'})['generate'], 'hlg')
         # An unknown source is refused.
@@ -528,7 +528,7 @@ class TitleTests(unittest.TestCase):
     # Scenario: HDR10+ asked for on an HLG, SDR or 8.4 base (D-550). Failure means the engine would write HDR10+ onto a
     # picture it does not describe.
     def test_hdr10plus_refused_on_hlg_and_sdr(self):
-        make = lambda **k: {'generate': None, 'strip_dolby_vision': False, 'strip_hdr10plus': False, 'add_hdr10plus': True, **k}
+        make = lambda **k: {'generate': None, 'strip_dolby_vision': False, 'strip_hdr10plus': False, 'add_plus': True, **k}
         for a in (analyze(video(transfer='arib-std-b67', color_primaries='bt2020')), analyze(video([dovi(8, 4)], transfer='arib-std-b67')),
                   analyze(video([dovi(8, 2)], transfer='bt709'))):
             with self.assertRaises(ValueError):
@@ -1159,7 +1159,7 @@ class TwoVideoFilmTests(unittest.TestCase):
     # The second track is plain HDR10: it alone could take the add, which is why the app must not judge by "any track".
     def test_second_plain_track(self):
         (ok, reasons), _, _ = eligible(video([MASTERING, LIGHT], index=1))
-        self.assertEqual(ok, {'dv-from-hdr10'})
+        self.assertEqual(ok, {'dv-from-hdr10', 'dv-from-measured', 'add-hdr10plus'})
         self.assertEqual(reasons['strip-hdr10plus'], 'No HDR10+ metadata.')
 
     # A scan that read no frames cannot say there is no HDR10+, so the reason says the frames could not be sampled.

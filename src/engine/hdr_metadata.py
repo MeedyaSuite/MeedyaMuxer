@@ -55,7 +55,9 @@ EOS_EOB = {36, 37}
 # provider oriented code 0x0001, application id 4 (SMPTE ST 2094-40).
 HDR10PLUS_T35 = b'\xb5\x00\x3c\x00\x01\x04'
 # The conversion names offered to the app and accepted by validate_ops.
-ACTIONS = ('dv-from-hdr10plus', 'dv-from-hdr10', 'dv84-from-hlg', 'strip-dv', 'strip-hdr10plus', 'dv-to-81')
+# 'add-hdr10plus' (measured HDR10+, H5) and 'dv-from-measured' (Dolby Vision 8.1 from measured per-scene data, H6) were added with the measured routes.
+ACTIONS = ('dv-from-hdr10plus', 'dv-from-hdr10', 'dv84-from-hlg', 'strip-dv', 'strip-hdr10plus', 'dv-to-81',
+           'add-hdr10plus', 'dv-from-measured')
 # Actions that are named in the interface but not yet available.
 RESERVED_ACTIONS = ()
 # The reason shown for a reserved action; #21 is the tracker issue for HLG to Dolby Vision 8.4.
@@ -65,8 +67,9 @@ HDR_SAMPLE_FRAMES = 24
 # MP4 sample-entry child box types that hold the Dolby Vision configuration: dvcC, dvvC and dvwC (which one depends on
 # the profile; see dovi_box_type).
 DOVI_BOX_TYPES = (b'dvcC', b'dvvC', b'dvwC')
-# Allowed sources when generating Dolby Vision: none, HDR10+, plain HDR10 or HLG (Dolby Vision 8.4, D-549).
-GENERATE_SOURCES = (None, 'hdr10plus', 'hdr10', 'hlg')
+# Allowed sources when generating Dolby Vision: none, HDR10+, plain HDR10, HLG (Dolby Vision 8.4, D-549) or 'measured'
+# (Dolby Vision 8.1 from per-scene brightness measured by MeedyaMuxer itself, see hdr_measure.py).
+GENERATE_SOURCES = (None, 'hdr10plus', 'hdr10', 'hlg', 'measured')
 
 
 # ---------------------------------------------------------------- analysis
@@ -244,6 +247,8 @@ def analyze_stream(stream, frames, scan_complete):
         'frame_rate': stream.get('avg_frame_rate') or stream.get('r_frame_rate'),
         'bit_depth': _bit_depth(stream), 'transfer': stream.get('color_transfer'),
         'primaries': stream.get('color_primaries'), 'matrix': stream.get('color_space'),
+        # 'tv' (limited) or 'pc' (full) range; missing counts as limited when the brightness is measured.
+        'color_range': stream.get('color_range'),
         'formats': formats, 'dolby_vision': dolby_vision, 'hdr10plus': hdr10plus,
         'mastering': mastering, 'content_light': content_light,
         # scan says whether frame-level data was really sampled; eligibility() uses it to refuse conversions that need
@@ -476,6 +481,29 @@ def refuse_split_layer_81(analyses):
             analysis['eligible'], analysis['reasons'] = eligibility(analysis, analysis.get('blocker'))
 
 
+# Says why the brightness of this video cannot be measured (the pictures are read as BT.2020 non-constant-luminance, 10-bit PQ),
+# or returns None when it can. A matrix other than bt2020nc is refused because the colour conversion would be wrong; a missing
+# colour range counts as limited, as players treat it. Input: analysis. Output: a sentence or None.
+def measure_blocker(analysis):
+    """Reason the brightness cannot be measured, or None."""
+    # The colour matrix must be BT.2020 non-constant luminance.
+    if analysis.get('matrix') != 'bt2020nc':
+        return 'The brightness can only be measured on BT.2020 video (colour matrix bt2020nc).'
+    # The conversion is written for 10-bit pictures.
+    if analysis.get('bit_depth') != 10:
+        return 'The brightness can only be measured on 10-bit video.'
+    # PQ pictures only.
+    if analysis.get('transfer') != 'smpte2084':
+        return 'The brightness can only be measured on a PQ (HDR10) picture.'
+    return None
+
+
+# Whether the video is full range (colour_range pc). Anything else, including a missing value, is limited range.
+def is_full_range(analysis):
+    """True only for an explicit full-range video."""
+    return analysis.get('color_range') == 'pc'
+
+
 def eligibility(analysis, blocker=None):
     # Work out which conversion actions are allowed for an analysed stream. Returns (set of allowed action names,
     # dictionary of action to the reason it is unavailable). blocker is a reason from stream_blocker, or None.
@@ -537,6 +565,35 @@ def eligibility(analysis, blocker=None):
            (scan_reason if 'hlg' in formats and not complete else
             ('HDR10+ cannot sit on an HLG picture.' if 'hdr10plus' in formats else
              'Needs an HLG video with BT.2020 colours.')))
+    # Dolby Vision 8.1 from measured per-scene brightness (H6): an HDR10 picture with no Dolby Vision and no HDR10+ (that route
+    # is better), a completed scan and a picture that can be measured. MaxCLL and MaxFALL are not needed: they are measured.
+    measure_reason = measure_blocker(analysis)
+    decide('dv-from-measured', 'hdr10' in formats and dolby_vision is None and 'hdr10plus' not in formats and complete
+           and measure_reason is None,
+           'This video already has Dolby Vision.' if dolby_vision else
+           ('HDR10+ metadata is present. Use HDR10+ to Dolby Vision.' if 'hdr10plus' in formats else
+            (scan_reason if 'hdr10' in formats and not complete else
+             (measure_reason if 'hdr10' in formats and measure_reason else 'Needs an HDR10 video.'))))
+    # HDR10+ added by measuring (H5): an HDR10 picture without HDR10+, a completed scan and a picture that can be measured; Dolby
+    # Vision may be absent, profile 8 with an HDR10 base (8.1), or profile 7 (which must be changed to 8.1 in the same job).
+    plus_dv = dolby_vision
+    if plus_dv is None:
+        plus_dv_ok, plus_dv_reason = True, ''
+    elif plus_dv.get('profile') == 8 and plus_dv.get('compatibility') == 1:
+        plus_dv_ok, plus_dv_reason = True, ''
+    elif plus_dv.get('profile') == 7:
+        plus_dv_ok, plus_dv_reason = to81_decision(plus_dv)
+        # A half of a base-and-second-layer pair cannot be converted, so HDR10+ is refused with it.
+        if plus_dv_ok and analysis.get('split_layer'):
+            plus_dv_ok, plus_dv_reason = False, TO81_REASONS['split-layer']
+    else:
+        plus_dv_ok, plus_dv_reason = False, 'HDR10+ can only be added to Dolby Vision 8.1 or to profile 7 changed to 8.1.'
+    decide('add-hdr10plus', 'hdr10' in formats and 'hdr10plus' not in formats and complete and measure_reason is None and plus_dv_ok,
+           'This video already has HDR10+.' if 'hdr10plus' in formats else
+           (scan_reason if not complete else
+            (hdr10plus_base_refusal(analysis) if hdr10plus_base_refusal(analysis) and 'hdr10' not in formats else
+             ('Needs an HDR10 video.' if 'hdr10' not in formats else
+              (measure_reason if measure_reason else plus_dv_reason)))))
     # The profile number of the existing Dolby Vision record, if any.
     profile = dolby_vision['profile'] if dolby_vision else None
     # Its base-layer compatibility id (1 and 6 are the ones the code treats as HDR10 compatible).
@@ -589,7 +646,8 @@ def normalize_ops(item):
         # Store the validated switch in the result.
         ops[key] = value
     # Dolby Vision 7 to 8.1 (#582): a yes/no choice, plus whether the person approved losing a full second layer (FEL).
-    for key, name in (('convert_dolby_vision_81', 'to81'), ('accept_fel_loss', 'accept_fel')):
+    # add_hdr10plus (H5): add HDR10+ made from the measured brightness of each scene.
+    for key, name in (('convert_dolby_vision_81', 'to81'), ('accept_fel_loss', 'accept_fel'), ('add_hdr10plus', 'add_plus')):
         # A missing switch means False; only real true or false is accepted.
         value = item.get(key, False)
         if not isinstance(value, bool):
@@ -603,7 +661,8 @@ def normalize_ops(item):
 # Return True when at least one HDR change is requested.
 def ops_active(ops):
     # bool() of the 'or' chain: True when any Dolby Vision source is chosen or either strip switch is on.
-    return bool(ops['generate'] or ops['strip_dolby_vision'] or ops['strip_hdr10plus'] or ops.get('to81') or ops.get('level5'))
+    return bool(ops['generate'] or ops['strip_dolby_vision'] or ops['strip_hdr10plus'] or ops.get('to81') or ops.get('level5')
+                or ops.get('add_plus'))
 
 
 # Require every requested action to be eligible for the inspected stream.
@@ -655,10 +714,22 @@ def validate_ops(analysis, ops, blocker=None):
     elif ops['generate'] == 'hlg':
         # Same check for the HLG route.
         require('dv84-from-hlg')
-    # HDR10+ is never put on an HLG (or SDR) base: HDR10+ describes a PQ picture (D-550, D-552).
-    if ops.get('add_hdr10plus') and hdr10plus_base_refusal(analysis):
-        # Name the reason.
-        raise ValueError(f'{analysis.get("summary", "Video")}: {hdr10plus_base_refusal(analysis)}')
+    # Dolby Vision 8.1 from measured data needs its action.
+    if ops['generate'] == 'measured':
+        require('dv-from-measured')
+    # Adding measured HDR10+ (H5, D-552): never with a removal, never on an HLG or SDR base, and a profile 7 film needs the 8.1 change.
+    if ops.get('add_plus'):
+        # Adding and removing in one pass makes no sense.
+        if ops['strip_hdr10plus'] or ops['strip_dolby_vision']:
+            raise ValueError('Adding HDR10+ cannot be combined with removing HDR10+ or Dolby Vision.')
+        # HDR10+ is never put on an HLG (or SDR) base: HDR10+ describes a PQ picture (D-550, D-552).
+        if hdr10plus_base_refusal(analysis):
+            raise ValueError(f'{analysis.get("summary", "Video")}: {hdr10plus_base_refusal(analysis)}')
+        # The action must be allowed (HDR10, no HDR10+, measurable, compatible Dolby Vision).
+        require('add-hdr10plus')
+        # A profile 7 film must be changed to 8.1 in the same job (HDR10+ is not added next to a second layer).
+        if (analysis.get('dolby_vision') or {}).get('profile') == 7 and not ops.get('to81'):
+            raise ValueError('Choose Change Dolby Vision 7 to 8.1 as well, or leave HDR10+ off.')
     # Removing Dolby Vision needs strip-dv.
     if ops['strip_dolby_vision']:
         # Same check for removing Dolby Vision.
@@ -694,7 +765,11 @@ def hdr10plus_base_refusal(analysis):
 def required_tools(ops):
     # Dictionary lookup keyed by the generate choice; .get returns an empty set when nothing is generated, because
     # stripping needs no external tool.
-    needed = {'hdr10plus': {'hdr10plus_tool', 'dovi_tool'}, 'hdr10': {'dovi_tool'}, 'hlg': {'dovi_tool'}}.get(ops['generate'], set())
+    needed = {'hdr10plus': {'hdr10plus_tool', 'dovi_tool'}, 'hdr10': {'dovi_tool'}, 'hlg': {'dovi_tool'},
+              'measured': {'dovi_tool'}}.get(ops['generate'], set())
+    # Adding measured HDR10+ is checked afterwards with hdr10plus_tool (an independent reader of the written messages).
+    if ops.get('add_plus'):
+        needed = needed | {'hdr10plus_tool'}
     # Changing 7 to 8.1 and adding Level 5 both run dovi_tool's editor.
     return needed | {'dovi_tool'} if (ops.get('to81') or ops.get('level5')) else needed
 
@@ -723,6 +798,9 @@ def predicted_result(analysis, ops):
     if converted:
         dolby_vision = {'profile': 8, 'compatibility': 1, 'level': (dolby_vision or {}).get('level'), 'rpu': True,
                         'el': False, 'bl': True, 'source': 'converted'}
+    # Adding measured HDR10+ puts 'hdr10plus' after Dolby Vision (when that is listed) and before HDR10.
+    if ops.get('add_plus') and 'hdr10plus' not in formats:
+        formats.insert(1 if formats and formats[0] == 'dolby-vision' else 0, 'hdr10plus')
     # Removing Dolby Vision drops it from the list.
     if ops['strip_dolby_vision']:
         # Drop 'dolby-vision' from the predicted formats (the list comprehension keeps the rest in order).
@@ -781,7 +859,8 @@ def describe_ops(ops, analysis=None):
     # Generating Dolby Vision: say which source the metadata is made from; the result is always Dolby Vision 8.1.
     if ops['generate']:
         # Name the source the metadata is made from.
-        parts.append({'hdr10plus': 'Dolby Vision 8.1 from HDR10+', 'hlg': 'Dolby Vision 8.4 from HLG'}.get(
+        parts.append({'hdr10plus': 'Dolby Vision 8.1 from HDR10+', 'hlg': 'Dolby Vision 8.4 from HLG',
+                      'measured': 'Dolby Vision 8.1 from measured scenes'}.get(
             ops['generate'], 'Dolby Vision 8.1 from HDR10'))
     # Changing 7 to 8.1.
     if ops.get('to81'):
@@ -789,6 +868,9 @@ def describe_ops(ops, analysis=None):
     # Level 5 picture-area data (#618, D-466).
     if ops.get('level5'):
         parts.append('Dolby Vision Level 5')
+    # HDR10+ made by measuring each scene (H5).
+    if ops.get('add_plus'):
+        parts.append('HDR10+ from measured scenes')
     # Removing Dolby Vision with an analysis gives a more precise sentence that says what stays.
     if ops['strip_dolby_vision'] and analysis is not None:
         # Both removals requested: only the HDR10 base layer stays.
@@ -824,6 +906,17 @@ DOVI_LEVELS = (
     (5, 124416000, 3840), (6, 199065600, 3840), (7, 248832000, 3840), (8, 398131200, 3840),
     (9, 497664000, 3840), (10, 995328000, 3840), (11, 995328000, 7680), (12, 1990656000, 7680),
     (13, 3981312000, 7680))
+
+
+# The brightness in whole nits (rounded up) of a 12-bit PQ code: the inverse of pq_code. Input: code (0 to 4095). Output: int.
+def measured_nits(code):
+    """Nits of a 12-bit PQ code, rounded up."""
+    # SMPTE ST 2084 constants.
+    m1, m2, c1, c2, c3 = 2610 / 16384, 2523 / 32, 3424 / 4096, 2413 / 128, 2392 / 128
+    power = (code / 4095) ** (1 / m2)
+    light = (max(power - c1, 0) / (c2 - c3 * power)) ** (1 / m1)
+    # Whole nits, rounded up (the tiny epsilon keeps exact values from creeping up through floating point error).
+    return int(-(-(light * 10000 - 1e-6) // 1))
 
 
 def pq_code(nits):
@@ -922,7 +1015,7 @@ def record_from_side_data(item):
         bl=bool(item.get('bl_present_flag', 1)), compression=item.get('dv_md_compression', 0) or 0)
 
 
-def generator_config(analysis, frame_count, source, profile='8.1'):
+def generator_config(analysis, frame_count, source, profile='8.1', shots=None):
     # Build the JSON settings for 'dovi_tool generate' (the schema is in dovi_tool's docs/generator.md). source is
     # 'hdr10' or 'hdr10plus'; the settings use the mastering display and light level figures. Raises ValueError
     # without mastering metadata.
@@ -945,6 +1038,21 @@ def generator_config(analysis, frame_count, source, profile='8.1'):
         # Refuse with a message the user can understand.
         raise ValueError('Dolby Vision generation needs mastering display metadata.')
     # Settings: Dolby's content mapping version V40, the profile and the number of frames.
+    # Measured scenes (H6): the file's own MaxCLL and MaxFALL when it has them, else the brightest measured pixel (nits, rounded up)
+    # and 0 for MaxFALL (unknown), and one shot per scene carrying its own measured Level 1 values (see hdr_measure.level1_shots).
+    if source == 'measured':
+        # The shots are required: without them there is nothing measured to write.
+        if not shots:
+            raise ValueError('Measured Dolby Vision needs the measured scenes.')
+        # MaxCLL: from the file when given; else the highest measured maximum (in 12-bit PQ codes) turned into nits.
+        peak_code = max(shot['metadata_blocks'][0]['Level1']['max_pq'] for shot in shots)
+        config = {'cm_version': 'V40', 'profile': profile, 'length': frame_count,
+                  'level6': {'max_display_mastering_luminance': round(mastering['max_luminance']),
+                            'min_display_mastering_luminance': round(mastering['min_luminance'] * 10000),
+                            'max_content_light_level': light.get('max_cll') or measured_nits(peak_code),
+                            'max_frame_average_light_level': light.get('max_fall') or 0},
+                  'shots': shots}
+        return config
     config = {
         'cm_version': 'V40', 'profile': profile, 'length': frame_count,
         # Level 6 metadata: the mastering display and light level figures.
@@ -1086,7 +1194,21 @@ def hdr10plus_payloads(nals):
             for kind, payload in split_sei(nal, 2) if _is_hdr10plus(kind, payload)]
 
 
-def transform_sample(sample, length_size, ops, rpu=None):
+# Builds the prefix SEI NAL unit that carries one HDR10+ message (ITU-T H.265 D.2: payload type 4, user data registered by T.35).
+# Input: payload (the 49 bytes from hdr_measure.t35_payload), slice_nal (the first picture-data NAL unit of the sample, whose
+# temporal id the new unit must share). Output: the NAL unit bytes. Raises ValueError for a slice that is not on the base layer.
+def hdr10plus_sei(payload, slice_nal):
+    """The SEI NAL unit for one HDR10+ message, on the same temporal sub-layer as the picture."""
+    # Only the base layer (layer id 0) is described; a slice on another layer means a layout this does not edit.
+    if (slice_nal[0] & 1) or (slice_nal[1] >> 3):
+        raise ValueError('The picture is not on the base layer, so HDR10+ was not added.')
+    # NAL header: type 39 (prefix SEI), layer 0, and the slice's own temporal id plus one.
+    header = bytes((PREFIX_SEI << 1, slice_nal[1] & 7))
+    # One message of type 4; encode_sei_nal adds the size, the stop bit and the emulation prevention bytes.
+    return encode_sei_nal(header, [(4, payload)])
+
+
+def transform_sample(sample, length_size, ops, rpu=None, plus=None):
     # Apply the requested operations to one sample. length_size is the NAL length field size, ops the requested
     # operations and rpu an optional RPU NAL unit to insert. Returns (new sample bytes, dictionary of how many units
     # were removed). Raises ValueError when the sample is damaged or already has an RPU.
@@ -1138,6 +1260,17 @@ def transform_sample(sample, length_size, ops, rpu=None):
                 continue
         # Keep the unit (possibly edited) in the result.
         result.append(nal)
+    # An HDR10+ message was supplied (measured HDR10+, H5): one prefix SEI goes just before the first picture-data unit.
+    if plus is not None:
+        # A picture that already has HDR10+ would end up with two messages.
+        if hdr10plus_payloads(result):
+            raise ValueError('The sample already contains HDR10+ metadata.')
+        # The first VCL NAL unit (types 0 to 31 hold picture data).
+        place = next((position for position, nal in enumerate(result) if nal_type(nal) < 32), None)
+        # No picture data: nothing to attach the message to.
+        if place is None:
+            raise ValueError('The sample holds no picture data.')
+        result.insert(place, hdr10plus_sei(plus, result[place]))
     # A new RPU was supplied: insert it into this sample.
     if rpu is not None and not replace:
         # A sample must never end up with two RPUs, which would break Dolby Vision decoding.
