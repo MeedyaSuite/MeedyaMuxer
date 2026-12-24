@@ -5186,6 +5186,10 @@ final class Workflow: ObservableObject {
         overrides.removeAll()
         // Forget per-file ALAC choices.
         alacOverrides.removeAll()
+        // Forget typed output names and trims, as removing a single file does (they used to survive Clear and came back with the file).
+        customNames.removeAll()
+        // Trim ranges.
+        remuxRanges.removeAll()
         // Forget chapter edits; their picture folders go unless a queued job uses them.
         let forgotten = Array(editedChapters.values)
         editedChapters.removeAll()
@@ -5253,6 +5257,12 @@ final class Workflow: ObservableObject {
             customNames.removeValue(forKey: source)
             // Trim range.
             remuxRanges.removeValue(forKey: source)
+            // Edited chapters and the picture choice: forgotten as Clear Input Files forgets them, so both ways agree (their picture folder goes unless a queued job uses it).
+            let forgotten = editedChapters.removeValue(forKey: source)
+            // The per-file picture choice.
+            chapterPictureChoice.removeValue(forKey: source)
+            // Release the picture folder of the forgotten edit.
+            releaseChapterFolder(of: forgotten)
         }
         // Stop Auro-3D checks.
         releaseAuroChecks(removed)
@@ -7745,7 +7755,11 @@ final class Workflow: ObservableObject {
     private func appendToQueue(_ ready: [URL]) {
         // Build the queue entries (may ask questions).
         // A job that saves to the Time Machine drive asks about a running backup now, and keeps the answer (D-342).
+        let before = status
+        // The jobs made.
         let jobs = prepareJobs(ready)
+        // A file that was refused leaves its reason in the status line; keep it instead of overwriting it with "Queue ready." below.
+        let refusal = status != before && status.contains(" was not queued") ? status : nil
         // Cancelled or nothing ready.
         guard !jobs.isEmpty else { return }
         // Add to the end.
@@ -7761,8 +7775,8 @@ final class Workflow: ObservableObject {
         } else {
             // Idle: reset the bar.
             progressValue = 0
-            // Say so.
-            status = "Queue ready."
+            // Say so, and keep a refused file's reason beside it.
+            status = refusal.map { "Queue ready. \($0)" } ?? "Queue ready."
         }
     }
 
@@ -11348,8 +11362,9 @@ private struct MetadataEditor: View {
                 // The status text itself.
                 Text(workflow.metadataStatus).font(.caption)
             }
-            // After a failure ("Could not ..."), offer the Run Log.
-            if workflow.metadataStatus.hasPrefix("Could not") {
+            // After a failure, offer the Run Log: every failure message points to it ("See the Run Log"), whatever its first words
+            // (a failed Look Up & Tag says "The metadata operation failed", which showed no log before).
+            if workflow.metadataStatus.contains("See the Run Log") {
                 // Collapsible section.
                 DisclosureGroup("Run Log") {
                     // The log pane follows new output when followLog is on.
