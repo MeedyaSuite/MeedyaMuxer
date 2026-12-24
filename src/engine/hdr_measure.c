@@ -53,6 +53,14 @@ static uint16_t *current_picture, *previous_picture;
 // The conversion constants (16.16 fixed point), and the brightness offset (in 10-bit codes), chosen by the range.
 static int luma_scale, red_from_cr, green_from_cb, green_from_cr, blue_from_cb, luma_offset;
 
+// Test-only switches (set with -D when compiling in the tests): force the failures that real machines rarely show.
+#ifndef HDR_MEASURE_TEST_NO_MEMORY
+#define HDR_MEASURE_TEST_NO_MEMORY 0
+#endif
+#ifndef HDR_MEASURE_TEST_NO_THREAD
+#define HDR_MEASURE_TEST_NO_THREAD 0
+#endif
+
 // What one thread finds in its band of rows.
 typedef struct {
     int first_row, last_row;
@@ -60,6 +68,8 @@ typedef struct {
     int max_red, max_green, max_blue, half_min, half_max;
     uint64_t half_sum, half_count, difference_sum;
     int measure_difference;
+    // Set when this band could not be measured (no memory or no thread), so the program stops with an error.
+    int failed;
 } Band;
 
 // Keep a value inside the 12-bit range.
@@ -75,7 +85,7 @@ static void *work(void *argument) {
     uint64_t half_sum = 0, half_count = 0, difference_sum = 0;
     // One row pair of maxRGB values, kept so the histogram is filled in one tight loop.
     uint16_t *row_values = malloc((size_t)width * 2 * sizeof(uint16_t));
-    if (!row_values) return NULL;
+    if (HDR_MEASURE_TEST_NO_MEMORY || !row_values) { free(row_values); band->failed = 1; return NULL; }
     for (int y = band->first_row; y < band->last_row; y += 2) {
         const uint16_t *top = luma + (size_t)y * width, *bottom = top + width, *colour = chroma + (size_t)(y / 2) * width;
         for (int x = 0; x < half_width; x++) {
@@ -197,7 +207,12 @@ int main(int argc, char **argv) {
             bands[i].first_row = (height / 2) * i / THREADS * 2;
             bands[i].last_row = (height / 2) * (i + 1) / THREADS * 2;
             bands[i].measure_difference = detect && picture > 0;
-            pthread_create(&threads[i], NULL, work, &bands[i]);
+            // A thread that cannot start leaves its band unmeasured: stop with an error (the threads already started are joined first).
+            if (HDR_MEASURE_TEST_NO_THREAD || pthread_create(&threads[i], NULL, work, &bands[i]) != 0) {
+                for (int j = 0; j < i; j++) pthread_join(threads[j], NULL);
+                fprintf(stderr, "cannot start a measuring thread\n");
+                return 3;
+            }
         }
         uint32_t frame_max[3] = {0, 0, 0};
         uint32_t frame_min = 4095, frame_max_code = 0;
@@ -206,6 +221,7 @@ int main(int argc, char **argv) {
         memset(frame_histogram, 0, sizeof frame_histogram);
         for (int i = 0; i < THREADS; i++) {
             pthread_join(threads[i], NULL);
+            if (bands[i].failed) { fprintf(stderr, "out of memory while measuring\n"); return 3; }
             for (int k = 0; k < BINS; k++) frame_histogram[k] += bands[i].histogram[k];
             if ((uint32_t)bands[i].max_red > frame_max[0]) frame_max[0] = bands[i].max_red;
             if ((uint32_t)bands[i].max_green > frame_max[1]) frame_max[1] = bands[i].max_green;

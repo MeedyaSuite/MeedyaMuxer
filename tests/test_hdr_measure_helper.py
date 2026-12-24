@@ -149,6 +149,15 @@ class Helper(unittest.TestCase):
         self.assertEqual(subprocess.run([str(self.program), '16', '16', 'limited', str(self.scratch / 'none.txt')], capture_output=True).returncode, 1)
         self.assertEqual(subprocess.run([str(self.program)], capture_output=True).returncode, 1)
 
+    # Scenario (build 99 note 5): a measuring thread that cannot start, or a band that cannot get memory, stops the program with status 3
+    # instead of reporting numbers from an unmeasured band. The failures are forced with compile switches.
+    def test_thread_and_memory_failures_stop_the_program(self):
+        for switch in ('HDR_MEASURE_TEST_NO_THREAD', 'HDR_MEASURE_TEST_NO_MEMORY'):
+            with self.subTest(switch=switch):
+                program = self.scratch / f'forced-{switch}'
+                subprocess.run(['/usr/bin/xcrun', 'clang', '-O2', f'-D{switch}=1', str(SOURCE), '-o', str(program), '-lm'], check=True, capture_output=True)
+                self.assertEqual(run(program, self.W, self.H, self.a)[0], 3)
+
 
 if __name__ == '__main__':
     unittest.main()

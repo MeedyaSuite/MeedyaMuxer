@@ -3,12 +3,16 @@
 """BuildApp.command builds and signs hdr_measure, pgs_states, pgs_ocr (and pgs_images when it can be linked cleanly); the worker
 finds them first and compiles only as the development fallback. Nothing here runs a full build."""
 import os
+import sys
 import tempfile
 import unittest
 from pathlib import Path
 
-import shipped_helpers
-import singalong_step
+# The engine folder is added here so the file also runs alone.
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src' / 'engine'))
+
+import shipped_helpers  # noqa: E402
+import singalong_step  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 BUILD = (ROOT / 'BuildApp.command').read_text(encoding='utf-8')
