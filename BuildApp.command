@@ -664,7 +664,7 @@ rsvg-convert -w 192 "$apple_src/TMDB-Approved.svg" -o "$bundle/Contents/Resource
 # UTC date and time, written into Info.plist as MacRemuxBuildID. NOTE: this is a timestamp, separate from CFBundleVersion (the build number); A18 says the shown number must be the build number, not a timestamp.
 build_id=$(/bin/date -u +%Y%m%d-%H%M%S)
 # The build number and version, typed by hand for each release (A18: the number only counts up). The Live Activity add-on uses the same two values.
-app_build=97
+app_build=100
 app_version=0.38.0
 # The Live Activity gate (D-440, D-441, D-443): decided BEFORE the app is compiled, because the app's own Swift files only use ActivityKit
 # when the SDK has it for the Mac (27.3 or newer). Older SDKs list ActivityKit but mark every type unavailable on macOS.

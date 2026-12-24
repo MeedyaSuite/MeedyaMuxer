@@ -1,6 +1,8 @@
 # Handoff (current state only; overwritten, not appended)
 
 ## Where the work is
+- **Build 100 (version 0.38.0)** is being made as a notarised internal test build (normal and private Plus) from branch `b100-test-build` (`origin/b99-build` plus review fixes), NOT YET VERIFIED. Build 99 is kept in `build/test/build99` (build 98 in `build98`, 97 in `build97`).
+- Unreleased: Jobs queued in build 98 with the old replace-original default still replace the original after updating (#715).
 - **Branch `b98-ux-fixes`** (from `origin/b97-test-build`, build 97 code), pushed, NOT YET REVIEWED, no build made. Work done: D-517 (ALAC copy for a speaker-label-only rename, enabled with a note; tracker MeedyaSuite/MeedyaMuxer #4), the late-start ALAC check fix (`decoded_pcm_hash` reads every stored sample of a written MP4 or MOV), Advanced moved to each file's row and right-click menu, review faults F1 to F5, wording and plural fixes, the DTS-HD substream flag no longer refuses an Eclipsa (IAMF) copy. Tests: `tests/test_audio_companions_219.py` (`SideSurroundLabelTests`), `tests/test_b98_ux.py`, `tests/test_disc_wiring.py`, `tests/option_rules_check.swift`, `tests/test_iamf_worker.py`. Next: independent review (Codex), then fold into the next test build.
 - Branch `b92-test-build` (also merged from `b95-test-failures`), HEAD `db3b4eda`. Not yet reviewed.
 - **Build 97 (version 0.38.0)** is being made as a notarised internal test build, normal app and the private Plus copy, in the main checkout's `build/test/`, NOT YET VERIFIED (build 96 is kept in `build/test/build96`, build 95 in `build/test/build95`, build 93 in `build/test/build93`). Build 94 was never made.
