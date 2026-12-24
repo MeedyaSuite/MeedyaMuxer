@@ -106,6 +106,21 @@ class QueueProgressSource(unittest.TestCase):
         self.assertIn('QueueProgressMath.fraction(', APP)
 
 
+    # Scenario (D-527): finished rows know where they saved and where their log is; the Queue tab offers Show in Finder and Show Log.
+    def test_finished_rows_offer_show_in_finder_and_show_log(self):
+        self.assertIn('var savedPath: String? = nil', RULES)
+        self.assertIn('var logPath: String? = nil', RULES)
+        self.assertIn('Button("Show in Finder")', APP)
+        self.assertIn('Button("Show Log")', APP)
+        # The rows are made with the saved file and the worker's log path.
+        self.assertIn('savedPath: job.folder.appendingPathComponent(job.outputName).path, logPath: workerLogPath', APP)
+        # A failed row keeps its log path in the saved queue, as an optional key so older files still load.
+        store = (ROOT / 'src' / 'apple' / 'QueueStore.swift').read_text(encoding='utf-8')
+        self.assertIn('var logPath: String? = nil', store)
+        self.assertIn('SavedPutBack(job: record($0), note: row.note, logPath: row.logPath)', APP)
+        self.assertIn('static let currentVersion = 3', store)
+
+
 # Standard idiom: running this file directly runs its tests.
 if __name__ == '__main__':
     # Start the unittest runner.

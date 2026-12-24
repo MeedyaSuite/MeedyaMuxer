@@ -117,6 +117,26 @@ class AddJoinToQueue(unittest.TestCase):
         self.assertIn('Button("Add to Queue", action: workflow.addJoinToQueue)', APP)
 
 
+class QueueTabList(unittest.TestCase):
+    # Scenario (D-527): the Queue tab is one scrolling list; drag moves a waiting job by the same legal steps as Up and Down, which stay.
+    def test_one_scrolling_list_with_drag_to_reorder(self):
+        rows = function('func pendingQueue(')
+        self.assertIn('inList: Bool = false', rows)
+        self.assertIn('.draggable(job.id.uuidString)', rows)
+        self.assertIn('workflow.movePendingJob(moving, onto: job.id)', rows)
+        # The buttons stay for the keyboard and VoiceOver.
+        self.assertIn('workflow.movePendingJob(job.id, by: -1)', rows)
+        self.assertIn('workflow.movePendingJob(job.id, by: 1)', rows)
+        self.assertIn('pendingQueue(expanded: true, inList: true)', APP)
+        drop = function('func movePendingJob(_ id: UUID, onto targetID: UUID)')
+        self.assertIn('QueueJobRules.reachable(', drop)
+        self.assertIn('guard canChangeWaitingJobs', drop)
+        # The pure rule is built from single canMove steps.
+        rules = (ROOT / 'src' / 'apple' / 'QueueJobs.swift').read_text(encoding='utf-8')
+        self.assertIn('static func reachable(', rules)
+        self.assertIn('canMove(list, from: at, by: step, running: running)', rules)
+
+
 class QueueRows(unittest.TestCase):
     # Scenario: both tabs show the same rows with a state badge; Edit, Move and Remove are locked while the queue runs.
     def test_rows_have_a_state_edit_move_and_remove(self):

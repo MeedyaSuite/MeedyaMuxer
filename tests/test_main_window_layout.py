@@ -114,6 +114,8 @@ class SourceRules(unittest.TestCase):
         self.assertNotIn('            pendingQueue()\n', APP)
         # The tab title shows the number of waiting jobs.
         self.assertIn('Queue (\\(workflow.pendingJobs.count))', APP)
+        # D-527: the Queue tab holds its jobs in one scrolling list.
+        self.assertIn('pendingQueue(expanded: true, inList: true)', APP)
 
 
 # Protects the real layout maths: compiles the layout code and runs it against hidden windows. Skipped without

@@ -110,6 +110,23 @@ enum QueueJobRules {
         return orderProblem(changed) == nil
     }
 
+    /// How far the item at `from` can travel toward `to` (a positive number is down), taken one legal `canMove` step at a time, so a drag
+    /// never does what the Up and Down buttons would refuse (D-527). It stops at the first step that is not allowed; 0 means it cannot move.
+    /// `to` is the place the item should end up at, in the same numbering as `from`.
+    static func reachable(_ jobs: [QueueFiles], from index: Int, to target: Int, running: Bool = false) -> Int {
+        // Nothing to do for the same place or a place outside the list.
+        guard index != target, jobs.indices.contains(index), jobs.indices.contains(target) else { return 0 }
+        // One step at a time toward the target.
+        let step = target > index ? 1 : -1
+        var list = jobs
+        var at = index
+        while at != target, canMove(list, from: at, by: step, running: running), let next = moved(list, from: at, by: step) {
+            list = next
+            at += step
+        }
+        return at - index
+    }
+
     /// The sentence for a refused job. `file` is the shared file.
     static func clashMessage(_ file: URL) -> String {
         "A job in the queue needs \(file.lastPathComponent), and one of the two would move it to the Trash or replace it. "

@@ -98,6 +98,18 @@ struct QueueProgressCheck {
         shelf.keep(job, forRow: row)
         shelf.releaseAll()
         expect(!shelf.canPutBack(row: row), "Clear Finished lets every job go")
+        // D-527: a finished row offers Show in Finder, a failed row Show Log; an older row with neither offers nothing.
+        let saved = FinishedJob(name: "a.mkv", state: .done, note: "Saved as a.mkv", savedPath: "/Out/a.mkv", logPath: "/Logs/a.log")
+        expect(saved.canShowInFinder && !saved.canShowLog, "a finished job shows in Finder, not its log")
+        let broken = FinishedJob(name: "b.mkv", state: .failed, note: "Failed.", logPath: "/Logs/b.log")
+        expect(broken.canShowLog && !broken.canShowInFinder, "a failed job shows its log, not Finder")
+        let older = FinishedJob(name: "c.mkv", state: .done, note: "Saved as c.mkv")
+        expect(!older.canShowInFinder && !older.canShowLog && older.revealTarget(exists: { _ in true }) == nil, "a row without paths offers nothing")
+        expect(saved.revealTarget(exists: { _ in true }) == "/Out/a.mkv", "the saved file is revealed when it is there")
+        expect(saved.revealTarget(exists: { $0 == "/Out" }) == "/Out", "its folder is revealed when the file has moved")
+        expect(saved.revealTarget(exists: { _ in false }) == nil, "nothing is revealed when both are gone")
+        let stopped = FinishedJob(name: "d.mkv", state: .stopped, note: "Stopped.", savedPath: "/Out/d.mkv", logPath: "/Logs/d.log")
+        expect(!stopped.canShowInFinder && !stopped.canShowLog, "a stopped job offers neither")
         // Print OK or the number of failures.
         print(failures == 0 ? "OK" : "\(failures) failure(s)")
         // Exit status 0 only when nothing failed.

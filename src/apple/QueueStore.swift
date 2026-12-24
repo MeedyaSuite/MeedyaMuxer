@@ -105,6 +105,8 @@ struct SavedPutBack: Codable, Equatable {
     var job: SavedJob
     /// The sentence on its Finished Jobs row.
     var note: String
+    /// The run log of the failed job, for Show Log (D-527). Absent in a file from an older build: the row then has no Show Log.
+    var logPath: String? = nil
 }
 
 /// Everything that is kept: the waiting jobs, and the job that was running, so a crash can be told about it.

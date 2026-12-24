@@ -3545,7 +3545,7 @@ final class Workflow: ObservableObject {
                 if let why = QueueRestore.keptProblem(kept.job, facts: .live) {
                     finishedJobs.append(FinishedJob(name: job.name, state: .failed, note: why))
                 } else {
-                    let row = FinishedJob(name: job.name, state: .failed, note: kept.note)
+                    let row = FinishedJob(name: job.name, state: .failed, note: kept.note, logPath: kept.logPath)
                     finishedJobs.append(row)
                     failedJobShelf.keep(job, forRow: row.id)
                 }
@@ -3584,7 +3584,7 @@ final class Workflow: ObservableObject {
             // Jobs stopped for review, and failed jobs that offer Put Back, are kept too (D-400).
             let review = stoppedReviews.map { SavedReview(job: record($0.job), items: Self.encodedItems($0.items), drift: Self.encodedDrift($0.drift)) }
             let putBack = finishedJobs.compactMap { row in
-                failedJobShelf.job(forRow: row.id).map { SavedPutBack(job: record($0), note: row.note) }
+                failedJobShelf.job(forRow: row.id).map { SavedPutBack(job: record($0), note: row.note, logPath: row.logPath) }
             }
             try store.save(waiting: pendingJobs.map(record), running: activeJob.map(record), review: review, putBack: putBack)
             queueSaveFailed = false
@@ -5176,6 +5176,40 @@ final class Workflow: ObservableObject {
         guard canMovePendingJob(id, by: offset), let index = pendingJobs.firstIndex(where: { $0.id == id }),
               let changed = QueueJobRules.moved(pendingJobs, from: index, by: offset) else { return }
         pendingJobs = changed
+    }
+
+    /// Drag and drop: moves a waiting job to the place of another waiting job, by the same legal single steps as the Up and Down buttons
+    /// (D-527). If the way is blocked (a job that moves a file may not pass a job that needs it) it goes as far as it legally can.
+    func movePendingJob(_ id: UUID, onto targetID: UUID) {
+        guard canChangeWaitingJobs, id != targetID,
+              let from = pendingJobs.firstIndex(where: { $0.id == id }), let to = pendingJobs.firstIndex(where: { $0.id == targetID }) else { return }
+        // The running job stands first in the list the rules look at (D-315 point 7).
+        let first = activeJob.map { [$0.files] } ?? []
+        let offset = QueueJobRules.reachable(first + pendingJobs.map(\.files), from: from + first.count, to: to + first.count, running: !first.isEmpty)
+        // Nothing legal: say so, change nothing.
+        guard offset != 0, let changed = QueueJobRules.moved(pendingJobs, from: from, by: offset) else {
+            status = "That job cannot go there: a job that moves or replaces a file may not come before a job that still needs it."
+            return
+        }
+        pendingJobs = changed
+    }
+
+    /// Shows a finished job's saved file in Finder, or its folder when the file has moved (D-527).
+    func showInFinder(_ row: FinishedJob) {
+        guard let path = row.revealTarget(exists: { FileManager.default.fileExists(atPath: $0) }) else {
+            status = "\(row.name) is no longer where it was saved."
+            return
+        }
+        NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)])
+    }
+
+    /// Opens a failed job's run log (D-527).
+    func showLog(_ row: FinishedJob) {
+        guard let path = row.logPath, FileManager.default.fileExists(atPath: path) else {
+            status = "The run log of \(row.name) is no longer there."
+            return
+        }
+        NSWorkspace.shared.open(URL(fileURLWithPath: path))
     }
 
     /// Takes a waiting job back to the tab it was set up on and lets go of its name. Adding it again asks every question
@@ -9325,7 +9359,8 @@ final class Workflow: ObservableObject {
                     if !lastOutputFolders.contains(job.folder) { lastOutputFolders.append(job.folder) }
                     // Record the finished job with the name it was saved as.
                     finishedJobs.append(FinishedJob(name: job.name, state: .done, note: "Saved as " + job.outputName
-                        + (job.jobKind == .join && joinWarned ? ". A start is not exact; see the Run Log." : "")))
+                        + (job.jobKind == .join && joinWarned ? ". A start is not exact; see the Run Log." : ""),
+                        savedPath: job.folder.appendingPathComponent(job.outputName).path, logPath: workerLogPath))
                     // The Joining tab offers its own result.
                     if aloneJoin { joinedFile = job.folder.appendingPathComponent(job.outputName) }
                     outcome = .done
@@ -9336,7 +9371,8 @@ final class Workflow: ObservableObject {
                     stopped = true
                     outcome = .done
                     finishedJobs.append(FinishedJob(name: job.name, state: .done,
-                                                    note: "Saved as \(URL(fileURLWithPath: savedPath).lastPathComponent); Stop came after it finished."))
+                                                    note: "Saved as \(URL(fileURLWithPath: savedPath).lastPathComponent); Stop came after it finished.",
+                                                    savedPath: savedPath, logPath: workerLogPath))
                 } else if lastRunStopped {
                     // Mark the whole run as stopped.
                     stopped = true
@@ -9373,7 +9409,8 @@ final class Workflow: ObservableObject {
                     failures += 1
                     // Add a Failed entry that says why in one plain sentence, or points to the Run Log when the worker gave no reason.
                     let failedRow = FinishedJob(name: job.name, state: .failed,
-                                                note: recheckFailure ?? FailureReason.sentence(fromLine: lastFailedLine))
+                                                note: recheckFailure ?? FailureReason.sentence(fromLine: lastFailedLine),
+                                                logPath: workerLogPath)
                     finishedJobs.append(failedRow)
                     // Keep the job so the row can offer Put Back in Queue (D-378). A job that failed its re-check would
                     // only fail it again, so it is not offered.
@@ -12881,20 +12918,26 @@ struct MacRemuxHelperApp: App {
                         // Adds blank space around this block so it does not touch the window edge.
                         .padding(.horizontal, 16)
                 }
-                // Waiting jobs list (and the job being processed), full height.
-                if !workflow.pendingJobs.isEmpty || workflow.activeJob != nil {
-                    // Expanded list.
-                    pendingQueue(expanded: true)
-                } else {
-                    // Otherwise a note.
-                    Text("No jobs waiting.").foregroundStyle(.secondary).padding(.horizontal, 16)
+                // One scrolling list: the job being processed, the waiting jobs (drag to reorder), stopped, held and finished jobs, each
+                // under its own header (D-527).
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 4) {
+                        // Waiting jobs list (and the job being processed), full height.
+                        if !workflow.pendingJobs.isEmpty || workflow.activeJob != nil {
+                            // Expanded list that leaves the scrolling to the whole list.
+                            pendingQueue(expanded: true, inList: true)
+                        } else {
+                            // Otherwise a note.
+                            Text("No jobs waiting.").foregroundStyle(.secondary).padding(.horizontal, 16)
+                        }
+                        // Finished jobs when there are any.
+                        if !workflow.finishedJobs.isEmpty { finishedJobsList }
+                        // Stopped jobs.
+                        if !workflow.stoppedReviews.isEmpty { stoppedJobs }
+                        // Held lookups.
+                        if !workflow.heldLookups.isEmpty { heldLookups }
+                    }
                 }
-                // Finished jobs when there are any.
-                if !workflow.finishedJobs.isEmpty { finishedJobsList }
-                // Stopped jobs.
-                if !workflow.stoppedReviews.isEmpty { stoppedJobs }
-                // Held lookups.
-                if !workflow.heldLookups.isEmpty { heldLookups }
                 // Spacer with no minimum size pushes content up.
                 Spacer(minLength: 0)
             }

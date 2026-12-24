@@ -182,6 +182,12 @@ struct QueueStoreCheck {
         check(try versionWritten(waiting: [one]) == 1, "a queue with none of them stays version 1")
         try Data("{\"version\":2,\"waiting\":[]}".utf8).write(to: store.file)
         if case .loaded = store.load() {} else { check(false, "version 2 is read") }
+        // D-527: a failed row keeps its log path, and a file from an older build (no such key) reads with none, in the same version.
+        let loggedBack = SavedPutBack(job: job(b, name: "pb2-out.mkv"), note: "Failed.", logPath: "/Logs/x.log")
+        check(try versionWritten(waiting: [one], putBack: [loggedBack]) == 2, "a put-back row with a log path stays version 2")
+        if case .loaded(let queue) = store.load() { check(queue.putBack?.first?.logPath == "/Logs/x.log", "the log path reads back") }
+        else { check(false, "a queue with a logged put-back row loads") }
+        check(backed.logPath == nil, "a put-back row made without a log path has none")
         // D-518: a job that holds its frozen Settings makes version 3; versions 1 and 2 are still read, and the values come back whole.
         var frozenJob = one
         frozenJob.frozenEnvironment = ["MEEDYA_WEB_OPTIMISED": "1", "MEEDYA_TITLE_DEFAULTS": "video"]

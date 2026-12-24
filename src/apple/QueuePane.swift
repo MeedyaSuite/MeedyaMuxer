@@ -37,6 +37,18 @@ extension MacRemuxHelperApp {
                     }
                     // Gap.
                     Spacer()
+                    // A finished job shows its saved file in Finder (D-527).
+                    if finished.canShowInFinder {
+                        Button("Show in Finder") { workflow.showInFinder(finished) }
+                            .help("Show the saved file in Finder.")
+                            .accessibilityLabel("Show \(finished.name) in Finder")
+                    }
+                    // A failed job opens its run log (D-527).
+                    if finished.canShowLog {
+                        Button("Show Log") { workflow.showLog(finished) }
+                            .help("Open the run log of this job.")
+                            .accessibilityLabel("Show the run log of \(finished.name)")
+                    }
                     // A failed job can go back in the waiting list; nothing runs until Run Queue is pressed (D-378).
                     if workflow.failedJobShelf.canPutBack(row: finished.id) {
                         Button("Put Back in Queue") { workflow.putBackInQueue(row: finished.id) }
@@ -182,7 +194,8 @@ extension MacRemuxHelperApp {
 
     /// Show waiting jobs with each job’s saved settings and removal action.
     /// Parameter expanded: true lets the list take the height of all rows; false shows a short window of one or two rows (see the frame below).
-    func pendingQueue(expanded: Bool = false) -> some View {
+    /// Parameter inList: true inside the Queue tab's one scrolling list, which does the scrolling itself, so this list adds no scroller of its own (D-527).
+    func pendingQueue(expanded: Bool = false, inList: Bool = false) -> some View {
         // Vertical stack.
         VStack(alignment: .leading, spacing: 4) {
             // Heading with how many jobs wait.
@@ -195,10 +208,12 @@ extension MacRemuxHelperApp {
                 .font(.caption)
                 // Grey, secondary.
                 .foregroundStyle(.secondary)
-            // Scrolls when there are more jobs than the window shows.
-            ScrollView {
+            // Scrolls when there are more jobs than the window shows; inside the Queue tab's list the whole list scrolls instead.
+            queueRowsScroller(inList: inList, expanded: expanded) {
                 // Lazy: rows are only built when they scroll into view, so long queues stay fast.
                 LazyVStack(alignment: .leading, spacing: 4) {
+                    // Section headers inside the Queue tab's one list.
+                    if inList, workflow.activeJob != nil { Text("Processing").font(.subheadline.weight(.semibold)).padding(.top, 2) }
                     // The job being processed now stays first in the list. It cannot be removed, edited or moved: it shows a
                     // "Processing…" badge in place of the buttons. Stop (above) is the way to end it.
                     if let running = workflow.activeJob {
@@ -214,6 +229,9 @@ extension MacRemuxHelperApp {
                         }
                         .accessibilityElement(children: .combine)
                         .accessibilityHint("Being processed now; it cannot be removed")
+                    }
+                    if inList, !workflow.pendingJobs.isEmpty {
+                        Text("Waiting · \(workflow.pendingJobs.count)").font(.subheadline.weight(.semibold)).padding(.top, 4)
                     }
                     // One row per waiting job.
                     ForEach(workflow.pendingJobs) { job in
@@ -267,11 +285,17 @@ extension MacRemuxHelperApp {
                             // A waiting job may be removed while a queue runs; only the job that is running cannot.
                             .disabled(!workflow.canChangeWaitingJobs)
                         }
+                        // Drag a waiting job onto another to move it there (D-527); the Up and Down buttons stay for the keyboard and VoiceOver.
+                        // A move the rules refuse goes as far as it legally can, and the status line says when it cannot go at all.
+                        .draggable(job.id.uuidString)
+                        .dropDestination(for: String.self) { dropped, _ in
+                            guard let first = dropped.first, let moving = UUID(uuidString: first) else { return false }
+                            workflow.movePendingJob(moving, onto: job.id)
+                            return true
+                        }
                     }
                 }
             }
-            // Window height: nil (natural height) when expanded; otherwise 31 points for one job or 66 for several.
-            .frame(height: expanded ? nil : workflow.pendingJobs.count == 1 ? 31 : 66)
             // VoiceOver label for the scrolling list.
             .accessibilityLabel("Waiting jobs")
         }
@@ -279,5 +303,20 @@ extension MacRemuxHelperApp {
         .padding(.horizontal, 16)
         // Vertical margin.
         .padding(.vertical, 7)
+    }
+}
+
+extension MacRemuxHelperApp {
+    /// The rows of the waiting list in a scroller of their own (Remuxing tab: a short window, or full height when `expanded`), or as they
+    /// are when the Queue tab's one list already scrolls (D-527).
+    @ViewBuilder func queueRowsScroller<Content: View>(inList: Bool, expanded: Bool, @ViewBuilder _ content: () -> Content) -> some View {
+        if inList {
+            // The whole Queue tab list scrolls; nothing here does.
+            content()
+        } else {
+            // Window height: nil (natural height) when expanded; otherwise 31 points for one job or 66 for several.
+            ScrollView { content() }
+                .frame(height: expanded ? nil : workflow.pendingJobs.count == 1 ? 31 : 66)
+        }
     }
 }

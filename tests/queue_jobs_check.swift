@@ -105,6 +105,26 @@ struct QueueJobsCheck {
         check(refusal("a.mkv", existing: [trashA]) == QueueJobRules.clashMessage(a), "clash with a waiting job")
         check(refusal("a.mkv", existing: [readA]) == nil, "a reader does not block a lookup")
 
+        // D-527: a drag goes by legal single steps, as far as it can, and never past a job that still needs the file.
+        let freeA = QueueFiles(inputs: [file("p.mkv")])
+        let freeB = QueueFiles(inputs: [file("q.mkv")])
+        let freeC = QueueFiles(inputs: [file("r.mkv")])
+        check(QueueJobRules.reachable([freeA, freeB, freeC], from: 0, to: 2) == 2, "a free job can be dragged to the end")
+        check(QueueJobRules.reachable([freeA, freeB, freeC], from: 2, to: 0) == -2, "a free job can be dragged to the top")
+        check(QueueJobRules.reachable([freeA, freeB, freeC], from: 1, to: 1) == 0, "the same place is no move")
+        check(QueueJobRules.reachable([freeA, freeB, freeC], from: 0, to: 5) == 0, "a place outside the list is no move")
+        // The remover may not pass its copy: dragging it to the top stops where the rule stops it.
+        check(QueueJobRules.reachable([readA, freeB, trashA], from: 2, to: 0) == -1, "a remover stops in front of the job that reads its file")
+        check(QueueJobRules.reachable([readA, trashA], from: 1, to: 0) == 0, "a remover next to its reader cannot move at all")
+        // The running job stays first: nothing goes in front of it.
+        check(QueueJobRules.reachable([freeA, freeB, freeC], from: 2, to: 0, running: true) == -1, "nothing passes the running job")
+        check(QueueJobRules.reachable([freeA, freeB, freeC], from: 0, to: 2, running: true) == 0, "the running job itself cannot be dragged")
+        // The result agrees with the one-step rule: every step it took was legal.
+        var walked = [readA, freeB, trashA]
+        let travelled = QueueJobRules.reachable(walked, from: 2, to: 0)
+        walked = QueueJobRules.moved(walked, from: 2, by: travelled) ?? walked
+        check(QueueJobRules.orderProblem(walked) == nil, "a dragged order never breaks the file order")
+
         if failures > 0 { exit(1) }
         print("OK")
     }

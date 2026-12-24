@@ -36,6 +36,26 @@ struct FinishedJob: Identifiable, Equatable {
     let state: QueueJobState // done, failed or stopped; shown as a badge
     /// One plain sentence about the result, for example where to look next.
     let note: String // a plain sentence for the Queue tab row
+    /// Where the finished file was saved, for "Show in Finder" (D-527). Nil for a row that saved nothing or came from an older saved queue.
+    var savedPath: String? = nil
+    /// The run log the worker wrote for the job, for "Show Log" (D-527). Nil when there is none; kept with a failed row that can be put back.
+    var logPath: String? = nil
+
+    /// Whether the row offers "Show in Finder": a finished job that knows where it saved.
+    var canShowInFinder: Bool { state == .done && savedPath != nil }
+    /// Whether the row offers "Show Log": a failed job that knows its log.
+    var canShowLog: Bool { state == .failed && logPath != nil }
+
+    /// What "Show in Finder" selects: the saved file, or, when it has since moved, the folder it was saved in, or nil when neither is there.
+    /// `exists` is asked for a path; the app passes the real disk and a test passes a stand-in.
+    func revealTarget(exists: (String) -> Bool) -> String? {
+        guard let savedPath else { return nil }
+        // The file itself when it is still there.
+        if exists(savedPath) { return savedPath }
+        // Otherwise its folder, so the person can see where it was.
+        let folder = (savedPath as NSString).deletingLastPathComponent
+        return !folder.isEmpty && exists(folder) ? folder : nil
+    }
 }
 
 /// The arithmetic behind the overall bar and the "N of M" line.
