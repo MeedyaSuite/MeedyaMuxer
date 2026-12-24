@@ -333,6 +333,18 @@ class EligibilityTests(unittest.TestCase):
                 # A blocker reason must exist.
                 self.assertTrue(blocker)
 
+    # Scenario (build 99 D-551): an ordinary one-view Dolby Vision profile 5 dvh1 file is refused with a reason that says it is profile 5
+    # (own colours, left to MeedyaConverter), not "multiview"; real two-view video and a profile 8 dvh1 file still say multiview.
+    def test_profile_5_dvh1_reason_is_not_multiview(self):
+        (_, _), _, blocker = eligible(video([dovi(5, 0)], codec_tag_string='dvh1'))
+        self.assertIn('profile 5', blocker)
+        self.assertIn('MeedyaConverter', blocker)
+        self.assertNotIn('multiview', blocker)
+        (_, _), _, two_view = eligible(video([dovi(5, 0)], codec_tag_string='dvh1', view_ids_available='0,1'))
+        self.assertIn('multiview', two_view)
+        (_, _), _, eight = eligible(video([dovi(8, 1)], codec_tag_string='dvh1'))
+        self.assertIn('multiview', eight)
+
     # Scenario: a second video track marked dependent (the enhancement layer of a dual-track file). Failure
     # means dual-track Dolby Vision files are treated as simple single-layer ones.
     def test_second_dependent_video_blocks(self):

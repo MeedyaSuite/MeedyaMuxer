@@ -322,6 +322,14 @@ def stream_blocker(stream, movie, mkv_signal=None):
         return 'Stereoscopic and multiview video is not supported.'
     # Dolby Vision 'dvh1' sample entries are treated as multiview and are not supported.
     if stream.get('codec_tag_string') == 'dvh1':
+        # An ordinary one-view profile 5 file also uses the dvh1 tag: say what it really is (D-551), not "multiview".
+        record = next((item for item in stream.get('side_data_list', []) if item.get('side_data_type') == 'DOVI configuration record'), None)
+        # Real two-view video (several view ids or a multilayer flag) keeps the multiview refusal below.
+        one_view = len(str(stream.get('view_ids_available', '')).split(',')) <= 1 and not stream.get('disposition', {}).get('multilayer', 0)
+        # Profile 5 with a single view.
+        if record is not None and one_view and _int(record.get('dv_profile')) == 5:
+            # Refuse with the true reason: profile 5 keeps its own colours, and converting it is left to MeedyaConverter.
+            return 'Dolby Vision profile 5 uses its own colours; converting it is left to MeedyaConverter.'
         # Dolby Vision 'dvh1' sample entries are treated as multiview and are not supported (same check as
         # is_multiview, with a more specific message).
         # NOTE: is_multiview() below already treats codec tag dvh1 as multiview, so this check is redundant apart from
