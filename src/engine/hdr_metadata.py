@@ -55,9 +55,9 @@ EOS_EOB = {36, 37}
 # provider oriented code 0x0001, application id 4 (SMPTE ST 2094-40).
 HDR10PLUS_T35 = b'\xb5\x00\x3c\x00\x01\x04'
 # The conversion names offered to the app and accepted by validate_ops.
-ACTIONS = ('dv-from-hdr10plus', 'dv-from-hdr10', 'strip-dv', 'strip-hdr10plus', 'dv-to-81')
+ACTIONS = ('dv-from-hdr10plus', 'dv-from-hdr10', 'dv84-from-hlg', 'strip-dv', 'strip-hdr10plus', 'dv-to-81')
 # Actions that are named in the interface but not yet available.
-RESERVED_ACTIONS = ('dv84-from-hlg',)
+RESERVED_ACTIONS = ()
 # The reason shown for a reserved action; #21 is the tracker issue for HLG to Dolby Vision 8.4.
 RESERVED_REASON = 'Planned for HLG to Dolby Vision 8.4 (#21).'
 # How many frames are sampled to look for per-frame HDR side data.
@@ -65,8 +65,8 @@ HDR_SAMPLE_FRAMES = 24
 # MP4 sample-entry child box types that hold the Dolby Vision configuration: dvcC, dvvC and dvwC (which one depends on
 # the profile; see dovi_box_type).
 DOVI_BOX_TYPES = (b'dvcC', b'dvvC', b'dvwC')
-# Allowed sources when generating Dolby Vision: none, HDR10+ or plain HDR10 metadata.
-GENERATE_SOURCES = (None, 'hdr10plus', 'hdr10')
+# Allowed sources when generating Dolby Vision: none, HDR10+, plain HDR10 or HLG (Dolby Vision 8.4, D-549).
+GENERATE_SOURCES = (None, 'hdr10plus', 'hdr10', 'hlg')
 
 
 # ---------------------------------------------------------------- analysis
@@ -529,15 +529,23 @@ def eligibility(analysis, blocker=None):
            ('HDR10+ metadata is present. Use HDR10+ to Dolby Vision.' if 'hdr10plus' in formats else
             (scan_reason if not complete else
              'Needs HDR10 mastering metadata with MaxCLL and MaxFALL.')))
+    # HLG to Dolby Vision 8.4 (D-549): an HLG picture in BT.2020 colours with no Dolby Vision and no HDR10+ yet, and a
+    # completed frame scan. No mastering data is needed (HLG has none); the picture itself is never changed.
+    decide('dv84-from-hlg', 'hlg' in formats and analysis.get('primaries') == 'bt2020' and dolby_vision is None
+           and 'hdr10plus' not in formats and complete,
+           'This video already has Dolby Vision.' if dolby_vision else
+           (scan_reason if 'hlg' in formats and not complete else
+            ('HDR10+ cannot sit on an HLG picture.' if 'hdr10plus' in formats else
+             'Needs an HLG video with BT.2020 colours.')))
     # The profile number of the existing Dolby Vision record, if any.
     profile = dolby_vision['profile'] if dolby_vision else None
     # Its base-layer compatibility id (1 and 6 are the ones the code treats as HDR10 compatible).
     compatibility = dolby_vision['compatibility'] if dolby_vision else None
-    # A Dolby Vision removal is only safe for profile 7 or 8 with an HDR10-compatible base, which leaves a valid HDR10
-    # stream.
-    decide('strip-dv', profile in (7, 8) and compatibility in (1, 6),
+    # A Dolby Vision removal is safe for profile 7 or 8 with an HDR10-compatible base (leaves HDR10), and for profile 8
+    # compatibility 2 (SDR base, leaves SDR) and 4 (HLG base, leaves HLG): the base picture is kept as it is.
+    decide('strip-dv', (profile in (7, 8) and compatibility in (1, 6)) or (profile == 8 and compatibility in (2, 4)),
            'No Dolby Vision metadata.' if not dolby_vision else
-           'Only profile 7 or 8 with an HDR10 base can be removed safely.')
+           'Only profile 7 or 8 with an HDR10, SDR or HLG base can be removed safely.')
     # Removing HDR10+ needs HDR10+ present.
     decide('strip-hdr10plus', 'hdr10plus' in formats,
            scan_reason if not complete else 'No HDR10+ metadata.')
@@ -643,6 +651,14 @@ def validate_ops(analysis, ops, blocker=None):
     elif ops['generate'] == 'hdr10':
         # Same check for the HDR10 route.
         require('dv-from-hdr10')
+    # Generate from HLG needs its action (Dolby Vision 8.4).
+    elif ops['generate'] == 'hlg':
+        # Same check for the HLG route.
+        require('dv84-from-hlg')
+    # HDR10+ is never put on an HLG (or SDR) base: HDR10+ describes a PQ picture (D-550, D-552).
+    if ops.get('add_hdr10plus') and hdr10plus_base_refusal(analysis):
+        # Name the reason.
+        raise ValueError(f'{analysis.get("summary", "Video")}: {hdr10plus_base_refusal(analysis)}')
     # Removing Dolby Vision needs strip-dv.
     if ops['strip_dolby_vision']:
         # Same check for removing Dolby Vision.
@@ -653,13 +669,32 @@ def validate_ops(analysis, ops, blocker=None):
         require('strip-hdr10plus')
 
 
+# Say why HDR10+ cannot be added to this picture, or return None when it can. HDR10+ describes a PQ (HDR10) picture, so an
+# HLG base, an SDR base or a Dolby Vision base that is not HDR10 compatible is refused.
+def hdr10plus_base_refusal(analysis):
+    # The Dolby Vision record and the transfer (picture brightness curve) of the video.
+    dolby_vision, transfer = analysis.get('dolby_vision'), analysis.get('transfer')
+    # Compatibility id of the Dolby Vision base, if any.
+    compatibility = dolby_vision.get('compatibility') if dolby_vision else None
+    # HLG: by transfer, by format, or by Dolby Vision 8.4.
+    if 'hlg' in analysis.get('formats', []) or transfer == 'arib-std-b67' or compatibility == 4:
+        return 'HDR10+ cannot be added to an HLG picture.'
+    # SDR base (Dolby Vision 8.2, or plain SDR).
+    if compatibility == 2 or 'sdr' in analysis.get('formats', []):
+        return 'HDR10+ cannot be added to an SDR picture.'
+    # Anything else needs a PQ picture.
+    if transfer != 'smpte2084' and 'hdr10' not in analysis.get('formats', []) and 'pq' not in analysis.get('formats', []):
+        return 'HDR10+ needs an HDR10 (PQ) picture.'
+    return None
+
+
 # Return external tools only for operations that generate Dolby Vision.
 # Return the set of external programs that must be installed for these operations; only generating Dolby Vision needs
 # any.
 def required_tools(ops):
     # Dictionary lookup keyed by the generate choice; .get returns an empty set when nothing is generated, because
     # stripping needs no external tool.
-    needed = {'hdr10plus': {'hdr10plus_tool', 'dovi_tool'}, 'hdr10': {'dovi_tool'}}.get(ops['generate'], set())
+    needed = {'hdr10plus': {'hdr10plus_tool', 'dovi_tool'}, 'hdr10': {'dovi_tool'}, 'hlg': {'dovi_tool'}}.get(ops['generate'], set())
     # Changing 7 to 8.1 and adding Level 5 both run dovi_tool's editor.
     return needed | {'dovi_tool'} if (ops.get('to81') or ops.get('level5')) else needed
 
@@ -680,7 +715,8 @@ def predicted_result(analysis, ops):
         formats = ['dolby-vision'] + [name for name in formats if name != 'dolby-vision']
         # A generated stream is Dolby Vision profile 8, compatibility 1 (an HDR10-compatible base layer), with an RPU,
         # no enhancement layer and a base layer.
-        dolby_vision = {'profile': 8, 'compatibility': 1, 'level': None, 'rpu': True,
+        # HLG gives Dolby Vision 8.4 (compatibility 4); every other source gives 8.1.
+        dolby_vision = {'profile': 8, 'compatibility': 4 if generated == 'hlg' else 1, 'level': None, 'rpu': True,
                         'el': False, 'bl': True, 'source': 'generated'}
     # Changing 7 to 8.1: still Dolby Vision, now profile 8 with an HDR10-compatible base, no second layer.
     converted = bool(ops.get('to81'))
@@ -693,6 +729,9 @@ def predicted_result(analysis, ops):
         formats = [name for name in formats if name != 'dolby-vision']
         # No Dolby Vision details remain.
         dolby_vision = None
+        # An SDR video with only a Dolby Vision 8.2 record is plain SDR once it is removed.
+        if not formats:
+            formats = ['sdr']
     # Removing HDR10+ drops it from the list.
     if ops['strip_hdr10plus']:
         # Drop 'hdr10plus' from the predicted formats.
@@ -742,7 +781,8 @@ def describe_ops(ops, analysis=None):
     # Generating Dolby Vision: say which source the metadata is made from; the result is always Dolby Vision 8.1.
     if ops['generate']:
         # Name the source the metadata is made from.
-        parts.append('Dolby Vision 8.1 from ' + ('HDR10+' if ops['generate'] == 'hdr10plus' else 'HDR10'))
+        parts.append({'hdr10plus': 'Dolby Vision 8.1 from HDR10+', 'hlg': 'Dolby Vision 8.4 from HLG'}.get(
+            ops['generate'], 'Dolby Vision 8.1 from HDR10'))
     # Changing 7 to 8.1.
     if ops.get('to81'):
         parts.append('Dolby Vision 7 to 8.1')
@@ -756,7 +796,8 @@ def describe_ops(ops, analysis=None):
             # Return this sentence at once; it covers both removals.
             return 'Remove Dolby Vision and HDR10+ (Keep HDR10 Base)'
         # What remains after removal: HDR10+ when it is present, otherwise the HDR10 base layer.
-        kept = 'HDR10+' if 'hdr10plus' in analysis['formats'] else 'HDR10 Base'
+        compat = (analysis.get('dolby_vision') or {}).get('compatibility')
+        kept = 'HDR10+' if 'hdr10plus' in analysis['formats'] else {2: 'SDR Base', 4: 'HLG Base'}.get(compat, 'HDR10 Base')
         # Say what is removed and what is kept.
         return f'Remove Dolby Vision (Keep {kept})'
     # Removal without an analysis uses a short phrase.
@@ -890,6 +931,15 @@ def generator_config(analysis, frame_count, source, profile='8.1'):
     mastering = analysis.get('mastering')
     # Light level figures, or an empty dictionary.
     light = analysis.get('content_light') or {}
+    # HLG to Dolby Vision 8.4 (D-549): HLG carries no mastering data, so fixed typical values stand in (1000 nits peak,
+    # 0.0001 nit black, no light levels) with one shot over every frame and a mid-range Level 1 (measured data from a
+    # throwaway encode is preferred; this is the fallback).
+    if source == 'hlg':
+        return {'cm_version': 'V40', 'profile': '8.4', 'length': frame_count,
+                'level6': {'max_display_mastering_luminance': 1000, 'min_display_mastering_luminance': 1,
+                           'max_content_light_level': 0, 'max_frame_average_light_level': 0},
+                'shots': [{'start': 0, 'duration': frame_count,
+                           'metadata_blocks': [{'Level1': {'min_pq': 0, 'max_pq': 3079, 'avg_pq': 1229}}]}]}
     # Generation is impossible without mastering display metadata (Level 6 needs it).
     if not mastering:
         # Refuse with a message the user can understand.
@@ -1298,6 +1348,22 @@ def _stsd_with_record(stsd, record):
 
 # The four-letter codes of the mastering display and content light level boxes.
 MASTERING_BOX, LIGHT_BOX = b'mdcv', b'clli'
+# The four-letter code of the ambient viewing environment box.
+AMBIENT_BOX = b'amve'
+
+
+# The ambient viewing environment item to write for a video: the source's own when its side data has one, else the usual
+# 10 lux room with the D65 white point (what Apple's encoder writes for HLG, D-549). Returns an ffprobe-style side-data item.
+def ambient_item(items):
+    # The source's own item wins.
+    for item in items or ():
+        # Only a complete one is usable.
+        if item.get('side_data_type') == 'Ambient viewing environment' and all(
+                key in item for key in ('ambient_illuminance', 'ambient_light_x', 'ambient_light_y')):
+            return dict(item)
+    # 10 lux (100000 in steps of 0.0001), white point x 0.3127 and y 0.3290 (15635 and 16450 in steps of 0.00002).
+    return {'side_data_type': 'Ambient viewing environment', 'ambient_illuminance': '100000/10000',
+            'ambient_light_x': '15635/50000', 'ambient_light_y': '16450/50000'}
 
 
 # Round value * scale to the nearest whole number (adding one half before truncating with int).
@@ -1329,6 +1395,12 @@ def hdr_boxes(items):
             # maximum and minimum luminance.
             boxes.append((MASTERING_BOX, struct.pack('>8H2I', *numbers, _scaled(item['max_luminance'], 10000),
                                                      _scaled(item['min_luminance'], 10000))))
+        # Ambient viewing environment (the room the picture was graded for) becomes an amve box (D-549): the light level in
+        # 0.0001 lux as a 32-bit number, then the light's colour x and y in steps of 0.00002 as two 16-bit numbers.
+        elif kind == 'Ambient viewing environment':
+            boxes.append((AMBIENT_BOX, struct.pack('>IHH', _scaled(item['ambient_illuminance'], 10000),
+                                                   _scaled(item['ambient_light_x'], 50000),
+                                                   _scaled(item['ambient_light_y'], 50000))))
         # Content light level metadata becomes a clli box.
         elif kind == 'Content light level metadata':
             # Two big-endian 16-bit numbers: MaxCLL and MaxFALL.
