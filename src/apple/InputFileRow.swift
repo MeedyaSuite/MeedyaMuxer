@@ -143,7 +143,7 @@ extension MacRemuxHelperApp {
                 // Single line.
                 .lineLimit(1)
             // The same promise the editor's checks make: how many pictures will be made and about how much space they take.
-            if let promise = ChapterPictureSettings.promise(document: edited, output: (workflow.overrides[source] ?? workflow.options).format,
+            if let promise = ChapterPictureSettings.promise(document: edited, output: (workflow.effectiveOptions(for: source)).format,
                                                             makes: workflow.chapterPictureChoice[source] ?? ChapterPictureSettings.automatic) {
                 // Caption size, grey, one line.
                 Text(promise).font(.caption).foregroundStyle(.secondary).lineLimit(1)
@@ -192,7 +192,7 @@ extension MacRemuxHelperApp {
         Button("Trim…") { workflow.trimmingRemux = RemuxTrimTarget(clip: JoinClip(url: source)) }
             // Disabled until inspected, while running or inspecting, or when the target format copies the file whole (copiesWhole), because a section cannot be cut from a whole-file copy.
             .disabled(workflow.inspections[source] == nil || workflow.running || workflow.inspecting
-                      || workflow.inspections[source]?.copiesWhole(workflow.options.format) == true)
+                      || workflow.inspections[source]?.copiesWhole(workflow.effectiveOptions(for: source).format) == true)
             // Tooltip: the trim always produces a separate file and the sound is copied unchanged (no re-encode).
             .help("Keep only a section of this file. The new file is always a separate one, and the sound is copied exactly.")
             // VoiceOver label naming the file.
@@ -206,7 +206,7 @@ extension MacRemuxHelperApp {
         // Opens the per-file options sheet.
         Button("Edit Options…") {
             // Start the draft from this file's own overrides if it has any, else from a copy of the batch options (?? supplies the fallback).
-            workflow.draft = workflow.overrides[source] ?? workflow.options
+            workflow.draft = workflow.effectiveOptions(for: source)
             // Showing the sheet is driven by setting editor to a selection for this file.
             workflow.editor = QueueEditorSelection(source: source)
         }

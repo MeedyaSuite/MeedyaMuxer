@@ -7,6 +7,9 @@ import AppKit
 import SwiftUI
 import UniformTypeIdentifiers
 
+/// What one file changed for itself (OptionResolver, D-518).
+typealias FileOverride = OptionOverride<QueueOptions>
+
 /// Holds batch defaults or a file-specific override until a job is prepared.
 struct QueueOptions {
     // Output format name as shown in the picker; MP4 is the default.
@@ -14,11 +17,11 @@ struct QueueOptions {
     /// True when the chosen format is one of the audio-only outputs.
     var isAudio: Bool { MediaTypes.audioOutputs.contains(format) }
     // Starts from the Settings default, then can be changed per batch or per file.
-    var includeSubtitles = SubtitleDefaults.keepsSubtitles
+    var includeSubtitles = OptionDefaults.live.keepSubtitles
     // Starts ticked only if the Settings default asks for CEA-608 captions.
-    var cea608 = SubtitleDefaults.captionFormats.contains(608)
+    var cea608 = OptionDefaults.live.cea608
     // Starts ticked only if the Settings default asks for CEA-708 captions.
-    var cea708 = SubtitleDefaults.captionFormats.contains(708)
+    var cea708 = OptionDefaults.live.cea708
     // Add AAC copies of audio tracks; on by default.
     var aac = true {
         // Property observer: runs after every assignment to `aac`.
@@ -39,10 +42,10 @@ struct QueueOptions {
     var audioChanges = true
     // Build the full output package (sidecars, tags, artwork) rather than just the media file.
     var package = true
-    // Replace an existing same-format output instead of choosing a new name.
-    var overwrite = true
+    // Replace an existing same-format output instead of choosing a new name. Off unless Settings turns it on (D-519).
+    var overwrite = OptionDefaults.live.replaceSameFormat
     // Starts from the Settings default (off unless the user opted in).
-    var trashSourceAfterExport = UserDefaults.standard.bool(forKey: RemuxSettings.trashSourceKey)
+    var trashSourceAfterExport = OptionDefaults.live.trashSource
     // Look up catalog metadata for the file.
     var lookup = true
     // Create trickplay (seek preview) images when there is moving video.
@@ -52,11 +55,11 @@ struct QueueOptions {
     /// Look Up Music (MusicBrainz) for an audio export. Ticked by default; the tick is only there to turn it off (#391, D-246).
     var musicLookup = true
     // Rename the video track; starts from the Settings default.
-    var renameVideo = UserDefaults.standard.bool(forKey: TrackTitleDefaults.video)
+    var renameVideo = OptionDefaults.live.renameVideo
     // Rename audio tracks; starts from the Settings default.
-    var renameAudio = UserDefaults.standard.bool(forKey: TrackTitleDefaults.audio)
+    var renameAudio = OptionDefaults.live.renameAudio
     // Rename subtitle tracks; starts from the Settings default.
-    var renameSubtitles = UserDefaults.standard.bool(forKey: TrackTitleDefaults.subtitle)
+    var renameSubtitles = OptionDefaults.live.renameSubtitles
     // HDR choices applying to every video track unless a track has its own entry.
     var hdr = HDRChoices()
     // Per-video-stream HDR choices keyed by stream index; take precedence over `hdr`.
@@ -85,6 +88,25 @@ struct QueueOptions {
     var stereoscopic: String? = nil
     /// What to do when ALAC cannot hold a track's speakers, for this file. Nil follows the setting. Per file only.
     var speakerFallback: String? = nil
+
+    /// Every option a file can change for itself, one line each (OptionResolver, D-518). A new option added to this struct must be
+    /// added here too, or a change made for one file is not remembered; tests/test_option_resolver.py checks the two lists agree.
+    /// `audioChanges` comes after `aac` because switching AAC on also switches it on (see the observer on `aac`).
+    static let fields: [OptionField<QueueOptions>] = [
+        OptionField("format", \.format), OptionField("includeSubtitles", \.includeSubtitles),
+        OptionField("cea608", \.cea608), OptionField("cea708", \.cea708), OptionField("aac", \.aac),
+        OptionField("addALAC", \.addALAC), OptionField("addFLAC", \.addFLAC), OptionField("iamf", \.iamf),
+        OptionField("iamfInMovie", \.iamfInMovie), OptionField("audioChanges", \.audioChanges),
+        OptionField("package", \.package), OptionField("overwrite", \.overwrite),
+        OptionField("trashSourceAfterExport", \.trashSourceAfterExport), OptionField("lookup", \.lookup),
+        OptionField("trickplay", \.trickplay), OptionField("catalogArtwork", \.catalogArtwork),
+        OptionField("musicLookup", \.musicLookup), OptionField("renameVideo", \.renameVideo),
+        OptionField("renameAudio", \.renameAudio), OptionField("renameSubtitles", \.renameSubtitles),
+        OptionField("hdr", \.hdr), OptionField("hdrByStream", \.hdrByStream), OptionField("hdrAddScope", \.hdrAddScope),
+        OptionField("reencodeByStream", \.reencodeByStream), OptionField("programmes", \.programmes),
+        OptionField("pictureShape", \.pictureShape), OptionField("stereoscopic", \.stereoscopic),
+        OptionField("speakerFallback", \.speakerFallback)
+    ]
 
     /// The choice that applies: this file's own, or the setting.
     var effectiveSpeakerFallback: String { speakerFallback ?? SpeakerFallback.setting() }

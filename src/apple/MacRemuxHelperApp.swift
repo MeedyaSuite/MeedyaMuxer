@@ -15,11 +15,11 @@ import UserNotifications
 /// Defines the preference keys shared by batch naming controls and the Advanced worker.
 enum TrackTitleDefaults {
     // UserDefaults key: rename video tracks (resolution and HDR format titles).
-    static let video = "renameVideoTitles"
+    static let video = OptionDefaults.renameVideoKey
     // UserDefaults key: rename main audio tracks (language, codec, channel layout).
-    static let audio = "renameAudioTitles"
+    static let audio = OptionDefaults.renameAudioKey
     // UserDefaults key: rename subtitle and caption tracks (language and role, including SDH).
-    static let subtitle = "renameSubtitleTitles"
+    static let subtitle = OptionDefaults.renameSubtitlesKey
 
     /// The ticked roles as a comma-separated list ("video,audio") for the worker's `titles` option; empty when none are ticked.
     static var selected: String {
@@ -37,11 +37,11 @@ enum TrackTitleDefaults {
 /// Stores new-batch subtitle retention and independent caption-generation defaults.
 enum SubtitleDefaults {
     // Key: keep subtitles and captions in new batches.
-    static let keep = "keepSubtitlesByDefault"
+    static let keep = OptionDefaults.keepSubtitlesKey
     // Key: also create CEA-608 closed captions (the older analogue-era caption format) when the output supports them.
-    static let cea608 = "createCEA608ByDefault"
+    static let cea608 = OptionDefaults.cea608Key
     // Key: also create CEA-708 closed captions (the digital successor to CEA-608) when the output supports them.
-    static let cea708 = "createCEA708ByDefault"
+    static let cea708 = OptionDefaults.cea708Key
 
     /// Whether new batches keep subtitles. Defaults to true when the key was never written (object(forKey:) is nil), unlike bool(forKey:) which would say false.
     static var keepsSubtitles: Bool { UserDefaults.standard.object(forKey: keep) as? Bool ?? true }
@@ -446,7 +446,7 @@ private struct GeneralSettings: View {
 /// Stores opt-in defaults for source handling after a verified export.
 struct RemuxSettings: View {
     // Key: move the source file to the Trash after a verified export; off by default.
-    static let trashSourceKey = "trashSourceAfterExportByDefault"
+    static let trashSourceKey = OptionDefaults.trashSourceKey
     /// Keep the data a copy cannot hold (teletext, ad markers, timed ID3) in a file beside it. On unless switched off.
     static let dataSidecarKey = "keepDataSidecar"
     /// Whether to write the "- data" transport stream file; true unless the user switched it off.
@@ -2324,7 +2324,10 @@ struct QueuedRemux: Identifiable {
     var replacesOriginal = false
     // What the list held for this file, so a stopped single remux can be put back.
     var inspection: QueueInspection? = nil
-    var override: QueueOptions? = nil
+    /// What the file had changed for itself when the job was queued, so a stopped job comes back with it.
+    var override: FileOverride? = nil
+    /// The format the file was automatically given when the job was queued (kept apart from `override`).
+    var automaticFormat: String? = nil
     var alacOverride: [String: Int]? = nil
     /// The section chosen for this file (nil when none), so a stopped job comes back with its trim.
     var trimRange: ClipRange? = nil
@@ -3131,8 +3134,12 @@ final class Workflow: ObservableObject {
     @Published private(set) var lastOutputFolders: [URL] = []
     // Batch defaults for new files.
     @Published var options = QueueOptions()
-    // Per-file option overrides.
-    @Published var overrides: [URL: QueueOptions] = [:]
+    /// What each file changed for itself: only those options, never a full copy, so later changes to Batch Defaults still reach
+    /// every option the file did not change (D-518). Read through `effectiveOptions(for:)`.
+    @Published var overrides: [URL: FileOverride] = [:]
+    /// The format given to a file automatically because the batch format could not hold it. Kept apart from `overrides` so it never
+    /// makes the file "Custom"; a format the person picks for the file wins over it.
+    @Published var automaticFormats: [URL: String] = [:]
     // Per-file ALAC donor choices.
     @Published var alacOverrides: [URL: [String: Int]] = [:]
     // The install offer could not be put at launch because the app was busy: said in a bar until chosen or dismissed.
@@ -3156,6 +3163,42 @@ final class Workflow: ObservableObject {
         // flatMap flattens each file's capability list into one sequence; Set removes duplicates.
         Set(inspections.values.flatMap(\.capabilities))
     }
+    /// The options a file really has: Batch Defaults, then an automatic format if one was given, then only what the person changed
+    /// for this file (OptionResolver, D-518). Every place that needs a file's options asks here, never at `overrides` directly.
+    func effectiveOptions(for source: URL) -> QueueOptions {
+        // The automatic format, as a closure that sets it, or nil when the file has none.
+        let automatic: ((inout QueueOptions) -> Void)? = automaticFormats[source].map { format in { $0.format = format } }
+        return OptionResolver.resolve(batch: options, override: overrides[source], automatic: automatic, fields: QueueOptions.fields)
+    }
+
+    /// Remember what the person chose in the Edit Options sheet: the options changed earlier plus those changed in the sheet.
+    /// `chosen` is the sheet's whole working copy; only the options that differ from what the sheet started with are added.
+    /// `nil` is "Use Batch Defaults": the file's own choices and its automatic format are both let go.
+    func saveOptions(_ chosen: QueueOptions?, for source: URL) {
+        // Use Batch Defaults: forget everything this file had.
+        guard let chosen else {
+            overrides[source] = nil
+            automaticFormats[source] = nil
+            return
+        }
+        // What the sheet started from (it does not change while the sheet is open).
+        let before = effectiveOptions(for: source)
+        // No record at all when nothing is changed, so the file shows "Batch Defaults".
+        overrides[source] = OptionResolver.recorded(earlier: overrides[source], before: before, after: chosen, fields: QueueOptions.fields)
+    }
+
+    /// Give a file a different format automatically (the batch format cannot hold it, or the person accepted a lossless format
+    /// in the loss dialog). It never counts as a custom choice; a format the person had picked for the file is let go so this one applies.
+    func switchFormatAutomatically(_ source: URL, to format: String) {
+        // The new format.
+        automaticFormats[source] = format
+        // A format the person picked earlier would hide it, so that one choice is dropped.
+        if var record = overrides[source], record.changed.contains("format") {
+            record.changed.remove("format")
+            overrides[source] = record.isEmpty ? nil : record
+        }
+    }
+
     /// What the Batch Defaults panel shows for each option (#388): every inspected file that follows the defaults is judged
     /// with the batch choices and format, and the option stays enabled when it applies to at least one of them. A file
     /// with its own options is judged on its own sheet, so it is left out unless every file has its own.
@@ -3165,7 +3208,7 @@ final class Workflow: ObservableObject {
         // Build one BatchFile per listed source so the pure rules in OptionRules need no access to the model.
         let files = sources.map { source in
             // usesDefaults is true when the file has no override; facts is nil while inspection is still running (Optional.map keeps nil as nil).
-            BatchFile(name: source.lastPathComponent, usesDefaults: overrides[source] == nil,
+            BatchFile(name: source.lastPathComponent, usesDefaults: overrides[source] == nil && automaticFormats[source] == nil,
                       // optionFacts summarises what the file contains; trimmed tells it a trim is set, which turns off options that need a whole-file copy.
                       facts: inspections[source].map { $0.optionFacts(trimmed: trimRange(source) != nil) })
         }
@@ -3179,7 +3222,7 @@ final class Workflow: ObservableObject {
     fileprivate func batchAddScopeOffer() -> BatchApplicability? {
         // Same file list as batchJudge: what each file says about its video tracks.
         let files = sources.map { source in
-            BatchFile(name: source.lastPathComponent, usesDefaults: overrides[source] == nil,
+            BatchFile(name: source.lastPathComponent, usesDefaults: overrides[source] == nil && automaticFormats[source] == nil,
                       facts: inspections[source].map { $0.optionFacts(trimmed: trimRange(source) != nil) })
         }
         return OptionRules.addScopeOffer(files: files)
@@ -3206,7 +3249,7 @@ final class Workflow: ObservableObject {
             // guard-else-continue skips files that need no change: video files are never switched to audio, files without facts or with their own sheet are left alone, and files the batch format already suits.
             guard !MediaTypes.video.contains(url.pathExtension.lowercased()),
                   // inspection facts; absent while inspection runs.
-                  let info = inspections[url], overrides[url] == nil, info.blocker(for: options) != nil,
+                  let info = inspections[url], overrides[url] == nil, automaticFormats[url] == nil, info.blocker(for: options) != nil,
                   // Pick the first preferred format this file can have, else any format it can have; if none, the guard fails and the file stays blocked with its reason.
                   let format = preferred.first(where: info.formats(for: options).contains)
                     // Fallback: first format of any kind the file allows.
@@ -3222,8 +3265,8 @@ final class Workflow: ObservableObject {
                 // All files are audio and can use it, so switch the batch itself.
                 options.format = format
             } else {
-                // Otherwise give just this file its own options with the usable format, leaving the batch (and other files) alone.
-                overrides[url] = choice
+                // Otherwise give just this file the usable format, kept apart from the person's own choices, leaving the batch (and other files) alone.
+                automaticFormats[url] = format
             }
         }
     }
@@ -3623,7 +3666,7 @@ final class Workflow: ObservableObject {
             // Not inspected yet: not runnable.
             guard let inspection = inspections[source] else { return false }
             // nil blocker = can run; own sheet wins.
-            return inspection.blocker(for: overrides[source] ?? options) == nil && trimBlocker(source) == nil
+            return inspection.blocker(for: effectiveOptions(for: source)) == nil && trimBlocker(source) == nil
         }
     }
 
@@ -3640,7 +3683,7 @@ final class Workflow: ObservableObject {
     /// Groups are the alternative audio sources the person can pick from for the ALAC output.
     func alacGroups(for source: URL) -> [ALACSourceGroup] {
         // The file's own options if it has any, else the batch options.
-        let selected = overrides[source] ?? options
+        let selected = effectiveOptions(for: source)
         // ALAC extras apply only when asked for, only to MP4-family outputs (MKV keeps tracks natively), and only for a file that can run at all.
         guard selected.addALAC, selected.format != "MKV",
               let inspection = inspections[source], inspection.blocker(for: selected) == nil else { return [] }
@@ -3668,7 +3711,7 @@ final class Workflow: ObservableObject {
         // No trim set, or no inspection facts yet, so nothing can be blocking.
         guard trimRange(source) != nil, let info = inspections[source] else { return nil }
         // The options this file will really use.
-        let selected = overrides[source] ?? options
+        let selected = effectiveOptions(for: source)
         // Audio outputs have no picture to cut a section from.
         if selected.isAudio {
             // The message tells the person both ways out.
@@ -3708,7 +3751,7 @@ final class Workflow: ObservableObject {
             return inspectionFailures.contains(source) ? "Inspection failed" : "Inspecting…"
         }
         // Stored choices for the file (own sheet or batch).
-        let stored = overrides[source] ?? options
+        let stored = effectiveOptions(for: source)
         // A blocked file shows only the reason it cannot run.
         if let blocker = info.blocker(for: stored) { return blocker }
         // An unusable trim is also shown as the reason.
@@ -3856,7 +3899,7 @@ final class Workflow: ObservableObject {
         // No facts yet means no note.
         guard let inspection = inspections[source] else { return nil }
         // Ask the options using the file's effective choices.
-        return (overrides[source] ?? options).skippedDolbyVisionNote(for: inspection)
+        return effectiveOptions(for: source).skippedDolbyVisionNote(for: inspection)
     }
 
     /// Open a native picker and remember the last directory containing an accepted file.
@@ -4204,22 +4247,19 @@ final class Workflow: ObservableObject {
             // An audio format chosen for an earlier batch does not carry over to new files.
             // An audio format chosen earlier is not carried to new files.
             if options.isAudio { options.format = QueueOptions().format }
-            // Track-title renaming flags come from Settings defaults.
-            options.renameVideo = UserDefaults.standard.bool(forKey: TrackTitleDefaults.video)
-            // Same for audio.
-            options.renameAudio = UserDefaults.standard.bool(forKey: TrackTitleDefaults.audio)
-            // Same for subtitles.
-            options.renameSubtitles = UserDefaults.standard.bool(forKey: TrackTitleDefaults.subtitle)
-            // Whether subtitles are kept by default.
-            options.includeSubtitles = SubtitleDefaults.keepsSubtitles
-            // Which closed-caption standards (608, 709...) Settings extracts by default.
-            let captionFormats = SubtitleDefaults.captionFormats
-            // CEA-608 on when listed in Settings.
-            options.cea608 = captionFormats.contains(608)
-            // CEA-708 on when listed in Settings.
-            options.cea708 = captionFormats.contains(708)
-            // Trash-the-source default from Settings.
-            options.trashSourceAfterExport = UserDefaults.standard.bool(forKey: RemuxSettings.trashSourceKey)
+            // Every option that has an app-wide setting starts from Settings, else the built-in value (D-518).
+            let defaults = OptionDefaults.live
+            // Track-title renaming flags.
+            options.renameVideo = defaults.renameVideo
+            options.renameAudio = defaults.renameAudio
+            options.renameSubtitles = defaults.renameSubtitles
+            // Whether subtitles are kept, and which closed-caption standards (608, 708) are made.
+            options.includeSubtitles = defaults.keepSubtitles
+            options.cea608 = defaults.cea608
+            options.cea708 = defaults.cea708
+            // Trash-the-source, and replace-same-format-sources (off unless Settings turns it on, D-519).
+            options.trashSourceAfterExport = defaults.trashSource
+            options.overwrite = defaults.replaceSameFormat
         }
         // List the new files now so rows appear while inspecting.
         sources.append(contentsOf: added)
@@ -4394,6 +4434,7 @@ final class Workflow: ObservableObject {
         inspections.removeAll()
         // Forget per-file sheets.
         overrides.removeAll()
+        automaticFormats.removeAll()
         // Forget per-file ALAC choices.
         alacOverrides.removeAll()
         // Forget typed output names and trims, as removing a single file does (they used to survive Clear and came back with the file).
@@ -4463,6 +4504,7 @@ final class Workflow: ObservableObject {
             inspections.removeValue(forKey: source)
             // Own sheet.
             overrides.removeValue(forKey: source)
+            automaticFormats.removeValue(forKey: source)
             // ALAC choice.
             alacOverrides.removeValue(forKey: source)
             // Typed output name.
@@ -5091,7 +5133,7 @@ final class Workflow: ObservableObject {
         // Remux mode: edits are kept with the file and applied to the new output.
         if forRemux {
             // The output format decides which chapter kinds can be written.
-            let format = (overrides[source] ?? options).format
+            let format = effectiveOptions(for: source).format
             // Setting this value opens the editor sheet; existing carries chapters edited earlier for this file.
             let memory = blankMemories[source] ?? BlankRemovalMemory()
             blankMemories[source] = memory
@@ -6001,6 +6043,7 @@ final class Workflow: ObservableObject {
         inspections[job.source] = inspection
         // Its own sheet, if it had one.
         overrides[job.source] = job.override
+        automaticFormats[job.source] = job.automaticFormat
         // Its ALAC choice.
         alacOverrides[job.source] = job.alacOverride
         // The name the person typed.
@@ -6214,7 +6257,7 @@ final class Workflow: ObservableObject {
         // MKV sources are excluded (see the note above), and facts are needed.
         guard source.pathExtension.lowercased() != "mkv", let info = inspections[source] else { return nil }
         // The file's effective options.
-        let selected = overrides[source] ?? options
+        let selected = effectiveOptions(for: source)
         // Audio can be offered M4A; video MOV, then MP4.
         let candidates = selected.isAudio ? ["M4A"] : ["MOV", "MP4"]
         // First candidate the file can have whose lost-details list is empty.
@@ -6227,7 +6270,7 @@ final class Workflow: ObservableObject {
         // No facts, no items.
         guard let info = inspections[source] else { return [] }
         // The effective options.
-        let selected = overrides[source] ?? options
+        let selected = effectiveOptions(for: source)
         // The worker's items, then the full-second-layer rows from the Dolby Vision choices (#582); map transforms each item.
         return (info.lossItems(for: selected.format) + selected.fullLayerLosses(for: info)).map { item in
             // Copy (the item is a value, so the original is unchanged).
@@ -6247,7 +6290,7 @@ final class Workflow: ObservableObject {
         // Needs facts.
         guard let info = inspections[source] else { return false }
         // Effective options.
-        let selected = overrides[source] ?? options
+        let selected = effectiveOptions(for: source)
         // An audio file or a complete copy never replaces or trashes its original.
         // These never touch the original.
         if selected.isAudio || info.copiesWhole(selected.format) || selected.reencodesSound(for: info) { return false }
@@ -6263,7 +6306,7 @@ final class Workflow: ObservableObject {
         // Needs facts.
         guard let info = inspections[source] else { return false }
         // Effective options.
-        let selected = overrides[source] ?? options
+        let selected = effectiveOptions(for: source)
         // Never.
         if selected.isAudio || info.copiesWhole(selected.format) || selected.reencodesSound(for: info) { return false }
         // The IAMF sound inside the movie is a new file: the original is neither replaced nor moved.
@@ -6280,7 +6323,7 @@ final class Workflow: ObservableObject {
         // Nothing to show.
         guard !items.isEmpty else { return }
         // The format being saved.
-        let format = (overrides[source] ?? options).format
+        let format = effectiveOptions(for: source).format
         // Show the list dialog.
         LossDialog.review(title: "Details \(format) would not keep",
                           // The text names the file, format and count and says the original is unchanged.
@@ -6295,7 +6338,7 @@ final class Workflow: ObservableObject {
     /// nil when the list is empty.
     func lossWarning(for source: URL) -> String? {
         // Builds the warning text from the format and items.
-        LossNotice.fileWarning(format: (overrides[source] ?? options).format, items: lossItems(for: source))
+        LossNotice.fileWarning(format: effectiveOptions(for: source).format, items: lossItems(for: source))
     }
 
     /// The worst severity among a file's details, for the warning's symbol.
@@ -6317,7 +6360,7 @@ final class Workflow: ObservableObject {
             // This file's items.
             let items = lossItems(for: source)
             // nil drops the file from compactMap.
-            return items.isEmpty ? nil : (source, (overrides[source] ?? options).format, items)
+            return items.isEmpty ? nil : (source, effectiveOptions(for: source).format, items)
         }
         // Nothing lost anywhere: go on without asking.
         guard !affected.isEmpty else { return true }
@@ -6397,12 +6440,8 @@ final class Workflow: ObservableObject {
             for (source, _, _) in affected {
                 // Skip files with no such format.
                 guard let format = lossless(for: source) else { continue }
-                // Copy the effective options.
-                var choice = overrides[source] ?? options
-                // Change the format.
-                choice.format = format
-                // Save as the file's own options.
-                overrides[source] = choice
+                // The new format is an automatic switch, never a "Custom" choice (D-518).
+                switchFormatAutomatically(source, to: format)
             }
             // Go on with the new formats.
             return true
@@ -6426,7 +6465,7 @@ final class Workflow: ObservableObject {
             // Only files with more than one picture shape need a question.
             guard let info = inspections[source], let shapes = info.pictureShapes, shapes.count > 1 else { continue }
             // Effective options.
-            let selected = overrides[source] ?? options
+            let selected = effectiveOptions(for: source)
             // Only those formats; and only when the file has no choice of its own and Settings says "ask".
             guard ["MKV", "WEBM"].contains(selected.format),
                   // Continuation of the guard conditions above.
@@ -6568,7 +6607,7 @@ final class Workflow: ObservableObject {
         // Files with a typed name come first, so a default name can never take a name the person asked for.
         for source in files.filter({ customNames[$0] != nil }) + files.filter({ customNames[$0] == nil }) {
             // Plan with this file's effective options; skip files without facts.
-            guard let output = plannedOutput(source, options: overrides[source] ?? options, typed: customNames[source],
+            guard let output = plannedOutput(source, options: effectiveOptions(for: source), typed: customNames[source],
                                              // the running set of reserved names.
                                              reserved: reserved, listing: listing) else { continue }
             // Reserve only names that can really be used.
@@ -6650,7 +6689,7 @@ final class Workflow: ObservableObject {
                 return nil
             }
             // The options to use, as a copy that this function may adjust.
-            var selected = overrides[source] ?? options
+            var selected = effectiveOptions(for: source)
             // Audio files and whole-file copies take no video options.
             if selected.isAudio || info.copiesWhole(selected.format) {
                 // Video options have no meaning for an audio file, and nothing may be replaced in place.
@@ -6838,7 +6877,7 @@ final class Workflow: ObservableObject {
                                                  agreed.isEmpty ? nil : LossNotice.agreedLine(LossNotice.ids(agreed).count)]
                                    .compactMap { $0 }.joined(separator: " · "),
                                arguments: ["--job", json], agreedCount: LossNotice.ids(agreed).count,
-                               replacesOriginal: replacesOriginal, inspection: info, override: overrides[source],
+                               replacesOriginal: replacesOriginal, inspection: info, override: overrides[source], automaticFormat: automaticFormats[source],
                                alacOverride: alacOverrides[source], trimRange: self.trimRange(source), trimUnit: joinUnit, outputName: filename,
                                typedName: customNames[source], chapters: editedChapters[source],
                                chapterPictures: chapterPictureChoice[source])
@@ -6860,7 +6899,7 @@ final class Workflow: ObservableObject {
     private func iamfPlanWanted(for source: URL) -> IAMFPlan? {
         // Needs facts, and a file chosen to be copied as it is takes no extra outputs.
         guard let info = inspections[source] else { return nil }
-        let stored = overrides[source] ?? options
+        let stored = effectiveOptions(for: source)
         guard stored.iamf || stored.iamfInMovie, !info.copiesWhole(stored.format) else { return nil }
         // A trim applies only to ordinary video outputs, exactly as when the job is made.
         let trimmed = !stored.isAudio && trimRange(source) != nil
@@ -6876,7 +6915,7 @@ final class Workflow: ObservableObject {
     /// made under (#502). A record made without the settings stamp is never called stale.
     private func iamfSettingsAreStale(for source: URL) -> Bool {
         guard let info = inspections[source], let stamp = info.iamfSettings else { return false }
-        let stored = overrides[source] ?? options
+        let stored = effectiveOptions(for: source)
         guard stored.iamf || stored.iamfInMovie else { return false }
         return stamp != AudioSettings.iamfEnvironment
     }
@@ -11263,7 +11302,7 @@ struct MacRemuxHelperApp: App {
                 // One clip, which is selected; unit is time or frames (shared setting).
                 clips: [target.clip], selected: target.id, unit: workflow.joinUnit,
                 // Output extension (lower case) decides which exact start methods are possible.
-                destinationExtension: (workflow.overrides[source] ?? workflow.options).format.lowercased(),
+                destinationExtension: workflow.effectiveOptions(for: source).format.lowercased(),
                 // values: closure the player calls to read the current start/end for a clip.
                 values: { _ in
                     // Stored range for this file, or an empty ClipRange.
@@ -12543,7 +12582,7 @@ struct MacRemuxHelperApp: App {
                                     // Draft options are edited in place.
                                     options: $workflow.draft,
                                     // apply: stores the result as this file's override.
-                                    apply: { workflow.overrides[selection.source] = $0 },
+                                    apply: { workflow.saveOptions($0, for: selection.source) },
                                     // Starting custom name.
                                     initialName: workflow.customNames[selection.source],
                                     // preview: computes the output name for given options and typed name.
