@@ -205,6 +205,8 @@ import lossless
 import hdr_metadata
 # hdr_measure: measures the brightness of each scene (for HDR10+ and Dolby Vision 8.1 made by MeedyaMuxer itself).
 import hdr_measure
+# shipped_helpers: finds the helper programs built into the app before any is compiled (#712).
+import shipped_helpers
 # job_control: stops a running job on request without leaving part-written or half-published files.
 import job_control
 # library_metadata, imported under the short name `library`: reads and writes native library tags and publishes verified
@@ -12122,20 +12124,28 @@ def draft_pgs_subtitles(sidecars, manifest, scratch, extension='.mp4', singalong
     if not manifest:
         # Give the caller what was made.
         return singalong_results
-    # Where the compiled image-extraction program will go.
-    decoder = scratch / 'pgs-images'
-    # Ask pkg-config for the compiler flags of the FFmpeg libraries and libpng, and split them like a shell would.
-    flags = shlex.split(run(tool('pkg-config'), '--cflags', '--libs',
-                            'libavformat', 'libavcodec', 'libavutil', 'libpng'))
-    # Compile the C program that decodes subtitles to PNG images; -O2 turns on optimisation.
-    run('/usr/bin/xcrun', 'clang', '-O2', str(sources / 'pgs_images.c'), '-o', str(decoder), *flags)
-    # Where the compiled recogniser will go.
-    recognizer = scratch / 'pgs-ocr'
-    # The Swift recogniser sits beside this file inside the built app, and in src/apple when the worker runs from the repository (D-440).
-    ocr_source = sources / 'pgs_ocr.swift' if (sources / 'pgs_ocr.swift').exists() else sources.parent / 'apple' / 'pgs_ocr.swift'
-    # Compile the Swift recogniser, keeping its module cache in scratch.
-    run('/usr/bin/xcrun', 'swiftc', '-module-cache-path', str(scratch / 'swift-cache'),
-        str(ocr_source), '-o', str(recognizer))
+    # The helpers built into the app come first (#712); compiling from source is only the development fallback.
+    decoder = shipped_helpers.shipped('pgs_images')
+    # No shipped image extractor: compile it.
+    if decoder is None:
+        # Where the compiled image-extraction program will go.
+        decoder = scratch / 'pgs-images'
+        # Ask pkg-config for the compiler flags of the FFmpeg libraries and libpng, and split them like a shell would.
+        flags = shlex.split(run(tool('pkg-config'), '--cflags', '--libs',
+                                'libavformat', 'libavcodec', 'libavutil', 'libpng'))
+        # Compile the C program that decodes subtitles to PNG images; -O2 turns on optimisation.
+        run('/usr/bin/xcrun', 'clang', '-O2', str(sources / 'pgs_images.c'), '-o', str(decoder), *flags)
+    # The shipped recogniser, when the app has one.
+    recognizer = shipped_helpers.shipped('pgs_ocr')
+    # No shipped recogniser: compile it.
+    if recognizer is None:
+        # Where the compiled recogniser will go.
+        recognizer = scratch / 'pgs-ocr'
+        # The Swift recogniser sits beside this file inside the built app, and in src/apple when the worker runs from the repository (D-440).
+        ocr_source = sources / 'pgs_ocr.swift' if (sources / 'pgs_ocr.swift').exists() else sources.parent / 'apple' / 'pgs_ocr.swift'
+        # Compile the Swift recogniser, keeping its module cache in scratch.
+        run('/usr/bin/xcrun', 'swiftc', '-module-cache-path', str(scratch / 'swift-cache'),
+            str(ocr_source), '-o', str(recognizer))
     # The correction table's version for the review file, or None when cleanup is switched off.
     table_version = ocr_corrections.cached_table()['table_version'] if ocr_corrections.cleanup_enabled(os.environ) else None
     # Process each exported bitmap track in the manifest.
@@ -20605,18 +20615,22 @@ def hlg_dolby_vision_rpus(split, folder, count, analysis, dovi_tool, report):
 # and writes scratch files in folder.
 def measure_hdr_video(split, stream, analysis, count, folder, tools, report, update):
     """Measure every scene of a staged HDR10 video."""
-    # The measuring program's source sits beside this file (in the app's resources, or in src/engine when run from the repository).
-    source = Path(__file__).with_name('hdr_measure.c')
-    # No source, no measuring: say so plainly.
-    if not source.exists():
-        raise RuntimeError('The brightness measuring program is missing, so HDR10+ and measured Dolby Vision cannot be made. Nothing was saved.')
-    # Compile it into the staging folder (clang comes with Apple's developer tools).
-    try:
-        program = hdr_measure.compile_helper(source, folder / 'hdr_measure')
-    # No compiler, or a compile fault.
-    except (OSError, subprocess.SubprocessError) as error:
-        raise RuntimeError(f'The brightness measuring program could not be built ({type(error).__name__}), so HDR10+ and measured Dolby Vision '
-                           'cannot be made. Nothing was saved.') from error
+    # The measuring program built into the app comes first (#712).
+    program = shipped_helpers.shipped('hdr_measure')
+    # None built in (a development run): compile it from the source beside this file.
+    if program is None:
+        # The measuring program's source sits beside this file (in the app's resources, or in src/engine when run from the repository).
+        source = Path(__file__).with_name('hdr_measure.c')
+        # No source, no measuring: say so plainly.
+        if not source.exists():
+            raise RuntimeError('The brightness measuring program is missing, so HDR10+ and measured Dolby Vision cannot be made. Nothing was saved.')
+        # Compile it into the staging folder (clang comes with Apple's developer tools).
+        try:
+            program = hdr_measure.compile_helper(source, folder / 'hdr_measure')
+        # No compiler, or a compile fault.
+        except (OSError, subprocess.SubprocessError) as error:
+            raise RuntimeError(f'The brightness measuring program could not be built ({type(error).__name__}), so HDR10+ and measured Dolby Vision '
+                               'cannot be made. Nothing was saved.') from error
     # The picture size comes from the staged video itself.
     width, height = int(analysis.get('width') or stream.get('width') or 0), int(analysis.get('height') or stream.get('height') or 0)
     # The measuring reads pictures two rows and two columns at a time.

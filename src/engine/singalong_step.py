@@ -12,6 +12,7 @@ import os
 import subprocess
 from pathlib import Path
 
+import shipped_helpers
 import singalong
 
 # The setting 'Brighten sing-along colours' reaches the worker as this environment value ('1' = on, '0' = off); on when missing (D-448).
@@ -30,8 +31,12 @@ def enabled(environment, name):
 
 # Find or compile a helper program. Input: scratch (job folder), name (the compiled file's name), build (a function that takes
 # the output path and compiles). Output: the program's Path. A program already built in scratch is reused.
-def ensure_program(scratch, name, build):
-    """Return the compiled helper, building it once per job."""
+def ensure_program(scratch, name, build, shipped_name=None):
+    """Return the shipped helper when the app has one, else the compiled helper, building it once per job."""
+    # The helper built into the app is used first (#712); compiling is only the development fallback.
+    built_in = shipped_helpers.shipped(shipped_name) if shipped_name else None
+    if built_in is not None:
+        return built_in
     program = Path(scratch) / name
     if not program.exists():
         build(program)
@@ -79,7 +84,7 @@ def analyse(sup, scratch, language, track_language, extension, report, sources, 
     """Detect a sing-along track and, if it is one, write its text files."""
     environment = os.environ if environment is None else environment
     sup, scratch = Path(sup), Path(scratch)
-    reader = ensure_program(scratch, 'pgs-states', build_reader(sources))
+    reader = ensure_program(scratch, 'pgs-states', build_reader(sources), 'pgs_states')
     states = singalong.read_states(reader, sup)
     found, numbers = singalong.detect(states)
     if not found:
@@ -89,7 +94,7 @@ def analyse(sup, scratch, language, track_language, extension, report, sources, 
     cues = singalong.clean_cues(states)
     pictures = scratch / f'{sup.stem}-singalong-pictures'
     pictures.mkdir(exist_ok=True)
-    recognizer = ensure_program(scratch, 'pgs-ocr', build_recognizer(sources, scratch))
+    recognizer = ensure_program(scratch, 'pgs-ocr', build_recognizer(sources, scratch), 'pgs_ocr')
     files = singalong.render_pictures(reader, sup, cues, pictures)
     results = read_lines(recognizer, pictures, language, environment)
     lines = [singalong.line_for_cue(cue, picture, results.get(picture['file']) if picture else None) for cue, picture in zip(cues, files)]

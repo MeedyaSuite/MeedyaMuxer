@@ -345,6 +345,13 @@ if [[ -e "$app/Contents/MacOS/ImagePrepare" ]]; then
     # `fail` stops the run with the given message when the helper is missing or not executable.
     [[ -x "$inside/Contents/MacOS/ImagePrepare" ]] || fail "ImagePrepare is missing"
 fi
+# The helper programs built into the app (#712): whichever the source app has, the copy in the DMG must have, executable.
+for shipped_helper in hdr_measure pgs_states pgs_ocr pgs_images; do
+    # Only the ones the source app has are asked for (pgs_images is optional).
+    if [[ -e "$app/Contents/MacOS/$shipped_helper" ]]; then
+        [[ -x "$inside/Contents/MacOS/$shipped_helper" ]] || fail "$shipped_helper is missing"
+    fi
+done
 # The Live Activity add-on (D-440, D-441) is optional. When the packaged app has it, the copy in the DMG must have it too, with the
 # same version and build number as the app (A18); when the app has none, nothing is asked.
 live_appex="Contents/PlugIns/MeedyaMuxerLiveActivity.appex"

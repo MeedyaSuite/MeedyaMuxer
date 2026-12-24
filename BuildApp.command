@@ -615,7 +615,7 @@ if [[ "$release_build" == false ]]; then
 fi
 # Copy the worker and its helper scripts into the app’s resource directory.
 # Brace expansion: copy every listed worker, data and helper file into the app's resources. A file missing from this list is missing from the built app, so a new module must be added here.
-cp "$engine_src"/{remux_helper.py,disc_common.py,disc_bluray.py,disc_dvd.py,disc_save.py,disc_custom_path.py,two_view_copy.py,audio_flags.py,audio_reencode.py,flac_streaminfo.py,mp4_audio_boxes.py,dts_variant.py,stereo_kind.py,meedyameta_fields.py,iamf_create.py,pgs_sets.py,remux_trim.py,trim_attachments.py,caption_tracks.py,catalog_lookup.py,music_catalog.py,embedded_captions.py,flac_removal.py,library_metadata.py,video_preservation.py,hdr_metadata.py,trickplay.py,media_analysis.py,job_control.py,file_claims.py,leftovers.py,audio_export.py,plain_copy.py,properties_model.py,properties_read.py,properties_ours.py,inventory.py,job_progress.py,check_steps.py,packet_memory.py,quick_check.py,join_space.py,output_names.py,loss_items.py,recording_details.py,ffmpeg_choice.py,exact_starts.py,exact_sections.py,mp4_edits.py,web_optimised.py,chapters.py,ordered_editions.py,edition_filter.py,chapter_files.py,chapter_signals.py,letterbox.py,display_section.py,display_signals.py,display_write.py,afd.py,dv_level5.py,chapter_summary.py,chapter_suggest.py,chapter_save.py,chapter_sound.py,chapter_mp4.py,chapter_pictures.py,meedyameta.py,meedyameta_write.py,meedyameta_sidecar.py,meedyameta.schema.json,image_rules.py,svg_clean.py,lead_in_checks.py,lossless.py,matroska_details.py,matroska_keep.py,auro_detect.py,picture_shapes.py,ts_segments.py,safe_xml.py,damaged_input.py,input_format.py,broadcast_guide.py,compact_flac.c,pgs_images.c,pgs_states.c,singalong.py,singalong_step.py,ocr_corrections.py,ocr_corrections.json,language-names.txt,language_tags.py,language-subtag-registry.txt,iso-639-2.txt} \
+cp "$engine_src"/{remux_helper.py,disc_common.py,disc_bluray.py,disc_dvd.py,disc_save.py,disc_custom_path.py,two_view_copy.py,audio_flags.py,audio_reencode.py,flac_streaminfo.py,mp4_audio_boxes.py,dts_variant.py,stereo_kind.py,meedyameta_fields.py,iamf_create.py,pgs_sets.py,remux_trim.py,trim_attachments.py,caption_tracks.py,catalog_lookup.py,music_catalog.py,embedded_captions.py,flac_removal.py,library_metadata.py,video_preservation.py,hdr_metadata.py,shipped_helpers.py,hdr_measure.py,trickplay.py,media_analysis.py,job_control.py,file_claims.py,leftovers.py,audio_export.py,plain_copy.py,properties_model.py,properties_read.py,properties_ours.py,inventory.py,job_progress.py,check_steps.py,packet_memory.py,quick_check.py,join_space.py,output_names.py,loss_items.py,recording_details.py,ffmpeg_choice.py,exact_starts.py,exact_sections.py,mp4_edits.py,web_optimised.py,chapters.py,ordered_editions.py,edition_filter.py,chapter_files.py,chapter_signals.py,letterbox.py,display_section.py,display_signals.py,display_write.py,afd.py,dv_level5.py,chapter_summary.py,chapter_suggest.py,chapter_save.py,chapter_sound.py,chapter_mp4.py,chapter_pictures.py,meedyameta.py,meedyameta_write.py,meedyameta_sidecar.py,meedyameta.schema.json,image_rules.py,svg_clean.py,lead_in_checks.py,lossless.py,matroska_details.py,matroska_keep.py,auro_detect.py,picture_shapes.py,ts_segments.py,safe_xml.py,damaged_input.py,input_format.py,broadcast_guide.py,compact_flac.c,pgs_images.c,pgs_states.c,singalong.py,singalong_step.py,ocr_corrections.py,ocr_corrections.json,language-names.txt,language_tags.py,language-subtag-registry.txt,iso-639-2.txt} \
     "$bundle/Contents/Resources/"
 # The brightness measuring for measured HDR10+ and Dolby Vision 8.1 (H5, H6): the Python rules and the C program the worker compiles when it first needs it (like pgs_states.c).
 cp "$engine_src"/{hdr_measure.py,hdr_measure.c} "$bundle/Contents/Resources/"
@@ -751,6 +751,32 @@ PLIST
     -target "$(/usr/bin/uname -m)-apple-macos13.0" \
     -module-cache-path "$scratch/cache" \
     "$apple_src/image_prepare.swift" -o "$bundle/Contents/MacOS/ImagePrepare"
+# The helper programs the worker used to compile on the user's Mac (#712): built here, signed below, and found by the worker first
+# (src/engine/shipped_helpers.py). The compile steps in the worker stay as the development fallback. Same CPU as the other helpers.
+# hdr_measure: measures the brightness of each scene (plain C, maths library only).
+/usr/bin/xcrun clang -O2 -target "$(/usr/bin/uname -m)-apple-macos13.0" "$engine_src/hdr_measure.c" -o "$bundle/Contents/MacOS/hdr_measure" -lm
+# pgs_states: reads the pixel colours of a Blu-ray picture subtitle (plain C, maths library only).
+/usr/bin/xcrun clang -O2 -target "$(/usr/bin/uname -m)-apple-macos13.0" "$engine_src/pgs_states.c" -o "$bundle/Contents/MacOS/pgs_states" -lm
+# pgs_ocr: reads the text of a subtitle picture with Apple's Vision framework.
+/usr/bin/xcrun swiftc -swift-version 5 -O -target "$(/usr/bin/uname -m)-apple-macos13.0" -module-cache-path "$scratch/cache" \
+    "$apple_src/pgs_ocr.swift" -o "$bundle/Contents/MacOS/pgs_ocr"
+# pgs_images: turns picture subtitles into PNG files. It uses FFmpeg's libraries and libpng, so it is shipped only when those can be
+# linked in without leaving anything outside macOS itself (a static FFmpeg kit named by MEEDYA_PGS_IMAGES_PKG_CONFIG_PATH, a pkg-config folder).
+# Otherwise it is left out, said so plainly, and the worker compiles it where a compiler exists or refuses as before.
+pgs_images_built=false
+if [[ -n "${MEEDYA_PGS_IMAGES_PKG_CONFIG_PATH:-}" ]]; then
+    pgs_flag_text=$(PKG_CONFIG_PATH="$MEEDYA_PGS_IMAGES_PKG_CONFIG_PATH" /usr/bin/env pkg-config --static --cflags --libs libavformat libavcodec libavutil libpng 2>/dev/null || true)
+    if [[ -n "$pgs_flag_text" ]] \
+        && /usr/bin/xcrun clang -O2 -target "$(/usr/bin/uname -m)-apple-macos13.0" "$engine_src/pgs_images.c" -o "$bundle/Contents/MacOS/pgs_images" ${=pgs_flag_text} 2>/dev/null \
+        && /usr/bin/otool -L "$bundle/Contents/MacOS/pgs_images" | /usr/bin/awk 'NR > 1 && $1 !~ /^\/usr\/lib\// && $1 !~ /^\/System\/Library\// { exit 1 }'; then
+        pgs_images_built=true
+    else
+        /bin/rm -f -- "$bundle/Contents/MacOS/pgs_images"
+        print "NOTE: pgs_images was NOT built into the app (the FFmpeg kit could not be linked cleanly); the worker compiles it where a compiler exists."
+    fi
+else
+    print "NOTE: MEEDYA_PGS_IMAGES_PKG_CONFIG_PATH is not set, so pgs_images is not built into the app; the worker compiles it where a compiler exists."
+fi
 # Where the add-on goes inside the app.
 live_appex="$bundle/Contents/PlugIns/MeedyaMuxerLiveActivity.appex"
 if [[ "$live_activity_included" == true ]]; then
@@ -796,6 +822,13 @@ fi
 # Sign each helper. The main program is signed with the whole bundle below.
 "${sign[@]}" --force "$bundle/Contents/MacOS/AppleDecodeCheck"
 "${sign[@]}" --force "$bundle/Contents/MacOS/ImagePrepare"
+# The helpers made above (#712), signed with the hardened runtime like the others.
+for shipped_helper in hdr_measure pgs_states pgs_ocr pgs_images; do
+    # pgs_images exists only when it could be built.
+    if [[ -f "$bundle/Contents/MacOS/$shipped_helper" ]]; then
+        "${sign[@]}" --force "$bundle/Contents/MacOS/$shipped_helper"
+    fi
+done
 "${sign[@]}" --force "$bundle/Contents/MacOS/AppleAudioCopy"
 # --force replaces the signature the compiler already put on the program, as for the other helpers, so it carries the hardened runtime (D-095).
 "${sign[@]}" --force "$bundle/Contents/MacOS/TrashOriginal"
