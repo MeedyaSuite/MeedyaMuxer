@@ -3765,11 +3765,23 @@ final class Workflow: ObservableObject {
     // Heading shown above the progress bar; read-only outside this class.
     @Published private(set) var progressLabel = "Queue Progress"
 
-    /// True when the single-file Remux Now action is allowed: idle, exactly one file listed, and that file is runnable.
-    var canRemuxNow: Bool {
-        // Every condition must hold, so Remux Now never starts while a queue run or inspection is in progress.
-        !running && !inspecting && sources.count == 1 && runnable.count == 1
+    /// True when the start button may be pressed (D-529): idle, not reading, and at least one listed file is ready. With several files
+    /// the ready ones are queued and the queue starts; the others stay listed with their own notes.
+    var canRemuxAllNow: Bool {
+        // Every condition must hold, so the button never starts while a queue run or inspection is in progress.
+        !running && !inspecting && !runnable.isEmpty
     }
+
+    /// The start button's name: "Remux Now" for one file with nothing waiting, otherwise "Remux All Now (3)" (D-529).
+    var remuxAllNowLabel: String { RemuxAllNow.label(listed: sources.count, ready: runnable.count, waiting: pendingJobs.count) }
+
+    /// The start button's tooltip: why it is grey, or what it does and that waiting jobs run too (D-529).
+    var remuxAllNowHelp: String {
+        RemuxAllNow.help(running: running, inspecting: inspecting, listed: sources.count, ready: runnable.count, waiting: pendingJobs.count)
+    }
+
+    /// Why a listed file was not queued by the start button, for its row note. Cleared when the file is queued or the button is pressed again.
+    @Published var notQueuedReasons: [URL: String] = [:]
 
     /// Return alternate ALAC donors only when the current options can use them.
     /// Groups are the alternative audio sources the person can pick from for the ALAC output.
@@ -7541,6 +7553,8 @@ final class Workflow: ObservableObject {
     /// Append prepared jobs and update progress when a queue is already running.
     /// Adds to the waiting jobs; if a queue already runs, its progress maths is updated.
     private func appendToQueue(_ ready: [URL]) {
+        // An earlier "not queued" note is out of date once the file is tried again.
+        for file in ready { notQueuedReasons[file] = nil }
         // Build the queue entries (may ask questions).
         // A job that saves to the Time Machine drive asks about a running backup now, and keeps the answer (D-342).
         let before = status
@@ -9018,14 +9032,50 @@ final class Workflow: ObservableObject {
         return prompt.selections
     }
 
-    /// Runs the one ready input straight away, ahead of the waiting queue. Preconditions: `canRemuxNow` is true
-    /// and the Python worker can be found. Side effects: turns the first runnable input into a queued job
-    /// (prepareJobs) and starts it with no waiting jobs included.
-    /// Public entry point used by the "Remux Now" button.
+    /// The start button (D-529). One listed file with nothing waiting runs straight away, as it always did. Otherwise each ready file is
+    /// added to the queue on its own, so a question that is cancelled for one file leaves the others queued and that file in the list with
+    /// the reason, and then the queue starts: jobs already waiting run too. Preconditions: `canRemuxAllNow` and a worker script.
+    func remuxAllNow() {
+        guard canRemuxAllNow else { return }
+        // One file, nothing waiting: run it straight away.
+        if RemuxAllNow.runsAlone(listed: sources.count, waiting: pendingJobs.count) { runSingleFileNow(); return }
+        // A fresh Run Log for this start; the reasons below are written into it.
+        transcript = ""
+        var left: [String] = []
+        // Set when the person cancelled the choice of an output folder: asking again for every file would be a nuisance.
+        var folderRefused = false
+        for file in runnable {
+            if folderRefused {
+                notQueuedReasons[file] = "No output folder was chosen."
+                left.append(file.lastPathComponent)
+                continue
+            }
+            let waitingBefore = pendingJobs.count
+            let statusBefore = status
+            appendToQueue([file])
+            // Nothing was added: say why, and keep the file listed.
+            if pendingJobs.count == waitingBefore {
+                let reason = status != statusBefore && status.contains("not queued") ? status : "A question was cancelled or the file could not be checked."
+                notQueuedReasons[file] = reason
+                left.append(file.lastPathComponent)
+                transcript.append(RemuxAllNow.notQueuedLine(name: file.lastPathComponent, reason: reason) + "\n")
+                if !useSourceFolder && outputFolder == nil { folderRefused = true }
+            }
+        }
+        guard !pendingJobs.isEmpty else {
+            status = "Nothing was queued. " + (left.isEmpty ? "" : "\(left.count == 1 ? "1 file stays" : "\(left.count) files stay") in the list with the reason.")
+            return
+        }
+        // The queue includes any jobs that were already waiting.
+        runQueue(keepingLog: true)
+    }
+
+    /// Runs the one listed ready input straight away, ahead of the waiting queue (nothing is waiting when this is used). Side effects:
+    /// turns the input into jobs (prepareJobs) and starts them with no waiting jobs included.
     /// Prepare and run the single ready input independently of waiting queue jobs.
-    func remuxNow() {
-        // Stop silently if the button should be disabled, no worker script is found, or no job could be prepared.
-        guard canRemuxNow, let script = jobEngine(),
+    private func runSingleFileNow() {
+        // Stop silently if no worker script is found, or no job could be prepared.
+        guard let script = jobEngine(),
               case let jobs = prepareJobs(runnable), !jobs.isEmpty else { return }
         // Run all of this file's jobs (its IAMF copy, if asked for, then the normal one); passing them tells startRun
         // not to take jobs from the waiting queue.
@@ -9166,8 +9216,9 @@ final class Workflow: ObservableObject {
     /// Runs every waiting remux job one after another. Does nothing if a job is already running or the queue is empty.
     /// Public entry point used by the "Run Queue" button.
     /// Start a sequential run of the waiting remux jobs.
-    func runQueue() {
-        // Same guards as remuxNow: not busy, something waiting, and a worker script available.
+    /// `keepingLog` keeps the Run Log lines already written for this start (the files that were not queued, D-529).
+    func runQueue(keepingLog: Bool = false) {
+        // Same guards as the start button: not busy, something waiting, and a worker script available.
         guard !running, !queueStarting, !pendingJobs.isEmpty, let script = jobEngine() else { return }
         // The Time Machine look-up is made away from the window, so the queue starts a moment after the button (#542).
         queueStarting = true
@@ -9178,7 +9229,7 @@ final class Workflow: ObservableObject {
             // Looked at again: the waiting list may have changed while the question was open.
             guard !running, !pendingJobs.isEmpty else { return }
             // No `first` job means startRun drains `pendingJobs` from the front.
-            startRun(script)
+            startRun(script, keepingLog: keepingLog)
         }
     }
 
@@ -11350,9 +11401,9 @@ private struct AppCommands: Commands {
             .keyboardShortcut("i")
             .disabled(editing || workflow.tab != .remuxing || !workflow.canShowPropertiesOfSelectedSource)
             Divider()
-            // Run the current files now. Needs `canRemuxNow` (ready files, tools present, nothing running).
-            Button("Remux Now") { workflow.remuxNow() }
-                .disabled(editing || !workflow.canRemuxNow)
+            // Run the current files now. Needs `canRemuxAllNow` (ready files, tools present, nothing running).
+            Button(workflow.remuxAllNowLabel) { workflow.remuxAllNow() }
+                .disabled(editing || !workflow.canRemuxAllNow)
             // Queue every ready input file with its current options. Shift-Command-A avoids clashing with Select All.
             Button("Queue Ready Files") { workflow.addToQueue() }
                 // Command+Shift+A.
@@ -11576,12 +11627,14 @@ struct MacRemuxHelperApp: App {
                 .disabled(workflow.lastOutputFolders.isEmpty || workflow.running)
             // Show the Stop button only while there is an active job.
             if workflow.activeJob != nil { stopButton }
-            // Remux Now: primaryWorkflowButton marks which button is the highlighted main action.
-            primaryWorkflowButton(Button("Remux Now", action: workflow.remuxNow))
-                // Return key triggers Remux Now when it is possible; otherwise nil gives Return to another button.
-                .keyboardShortcut(workflow.canRemuxNow ? .defaultAction : nil)
+            // Remux Now / Remux All Now (N): primaryWorkflowButton marks which button is the highlighted main action (D-529).
+            primaryWorkflowButton(Button(workflow.remuxAllNowLabel, action: workflow.remuxAllNow))
+                // Return key triggers it when it is possible; otherwise nil gives Return to another button.
+                .keyboardShortcut(workflow.canRemuxAllNow ? .defaultAction : nil)
                 // Disabled when nothing is ready to remux.
-                .disabled(!workflow.canRemuxNow)
+                .disabled(!workflow.canRemuxAllNow)
+                // The tooltip says what it does (including that waiting jobs run too), or why it is grey.
+                .help(workflow.remuxAllNowHelp)
             // Queue Ready Files adds the current files to the queue instead of running them.
             Button("Queue Ready Files", action: workflow.addToQueue)
                 // Tooltip text.
@@ -11621,9 +11674,9 @@ struct MacRemuxHelperApp: App {
                 .accessibilityLabel("Open Automation settings. Sleep, Restart and Shut down are not available until you allow it.")
             }
             // Run Queue starts all pending jobs.
-            primaryWorkflowButton(Button("Run Queue", action: workflow.runQueue))
+            primaryWorkflowButton(Button("Run Queue") { workflow.runQueue() })
                 // Return key goes to Run Queue only when Remux Now is not possible (the opposite of the Remux Now rule).
-                .keyboardShortcut(workflow.canRemuxNow ? nil : .defaultAction)
+                .keyboardShortcut(workflow.canRemuxAllNow ? nil : .defaultAction)
                 // Needs pending jobs and nothing running.
                 .disabled(workflow.pendingJobs.isEmpty || workflow.running)
         }
@@ -12874,7 +12927,7 @@ struct MacRemuxHelperApp: App {
                 .accessibilityLabel("Open Automation settings. Sleep, Restart and Shut down are not available until you allow it.")
             }
             // Starts the queue.
-            primaryWorkflowButton(Button("Run Queue", action: workflow.runQueue))
+            primaryWorkflowButton(Button("Run Queue") { workflow.runQueue() })
                         // Needs pending jobs and an idle app.
                         .disabled(workflow.pendingJobs.isEmpty || workflow.running || workflow.inspecting)
                 }

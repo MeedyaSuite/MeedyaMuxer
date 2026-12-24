@@ -137,6 +137,28 @@ class QueueTabList(unittest.TestCase):
         self.assertIn('canMove(list, from: at, by: step, running: running)', rules)
 
 
+class RemuxAllNowButton(unittest.TestCase):
+    # Scenario (D-529): the start button reads Remux All Now (N), queues the ready files one by one and starts the queue; a file whose
+    # question is cancelled stays listed with the reason and the others still queue; the tooltip says why it is grey.
+    def test_the_start_button(self):
+        self.assertIn('Button(workflow.remuxAllNowLabel, action: workflow.remuxAllNow)', APP)
+        self.assertIn('.help(workflow.remuxAllNowHelp)', APP)
+        self.assertNotIn('canRemuxNow', APP)
+        self.assertNotIn('workflow.remuxNow', APP)
+        all_now = function('func remuxAllNow()')
+        # One file with nothing waiting keeps the run-straight-away path.
+        self.assertIn('RemuxAllNow.runsAlone(listed: sources.count, waiting: pendingJobs.count)', all_now)
+        # Each ready file is queued on its own, so one cancelled question leaves the others queued.
+        self.assertIn('appendToQueue([file])', all_now)
+        self.assertIn('notQueuedReasons[file] = reason', all_now)
+        # Then the queue starts, so jobs already waiting run too, and the reasons stay in the Run Log.
+        self.assertIn('runQueue(keepingLog: true)', all_now)
+        self.assertIn('keepingLog: keepingLog', function('func runQueue(keepingLog'))
+        self.assertIn('Not queued: ', (ROOT / 'src' / 'apple' / 'InputFileRow.swift').read_text(encoding='utf-8'))
+        rules = (ROOT / 'src' / 'apple' / 'QueueJobs.swift').read_text(encoding='utf-8')
+        self.assertIn('enum RemuxAllNow', rules)
+
+
 class QueueRows(unittest.TestCase):
     # Scenario: both tabs show the same rows with a state badge; Edit, Move and Remove are locked while the queue runs.
     def test_rows_have_a_state_edit_move_and_remove(self):

@@ -194,6 +194,10 @@ extension MacRemuxHelperApp {
 
     /// The notes under an input row's summary: protection, trim, edited chapters, HDR and loss notes.
     @ViewBuilder func inputRowNotes(_ source: URL) -> some View {
+        // Why Remux All Now left this file out (D-529): it stays in the list until it is tried again.
+        if let reason = workflow.notQueuedReasons[source] {
+            Text("Not queued: \(reason)").font(.caption).foregroundStyle(.orange)
+        }
         // Returns a short note about the audio-protection (AURO / protected tracks) decision for this file, or nil when there is nothing to say; if-let shows the line only when non-nil.
         if let note = workflow.remuxAuroNote(source, protects: protectUnchecked) {
             // Show the note text.

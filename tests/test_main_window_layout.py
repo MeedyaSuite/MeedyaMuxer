@@ -77,7 +77,7 @@ class SourceRules(unittest.TestCase):
     def test_the_labels_are_kept(self):
         # Each is a label that must still exist somewhere in the app or the layout file.
         for label in ('"Files to add"', 'Text("Input Files · ', 'Text("Batch Defaults").font(.headline)',
-                      '"New Job Destination"', 'primaryWorkflowButton(Button("Remux Now"', '"Run Log"'):
+                      '"New Job Destination"', 'primaryWorkflowButton(Button(workflow.remuxAllNowLabel', '"Run Log"'):
             # Search the two files together; the label is the failure message.
             self.assertIn(label, APP + (SRC / 'apple' / 'MainWindowLayout.swift').read_text(encoding='utf-8'), label)
         # The log's resize handle keeps its spoken label.

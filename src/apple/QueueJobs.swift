@@ -147,6 +147,41 @@ enum QueueJobRules {
     }
 }
 
+/// The words and rules of the start button on the Remuxing tab (D-529). Window-free, so tests/queue_jobs_check.swift can test it.
+enum RemuxAllNow {
+    /// True when the button runs the one listed file straight away, ahead of the queue (nothing else is waiting). Otherwise it adds the
+    /// ready files to the queue and starts the queue, so jobs already waiting run too.
+    static func runsAlone(listed: Int, waiting: Int) -> Bool { listed <= 1 && waiting == 0 }
+
+    /// The button's name: "Remux Now" for one file with nothing waiting, otherwise "Remux All Now (3)" with the number of ready files.
+    static func label(listed: Int, ready: Int, waiting: Int) -> String {
+        runsAlone(listed: listed, waiting: waiting) ? "Remux Now" : "Remux All Now (\(ready))"
+    }
+
+    /// One plain sentence saying why the button is grey, or nil when it can be pressed.
+    static func disabledReason(running: Bool, inspecting: Bool, listed: Int, ready: Int) -> String? {
+        if running { return "A job is already running. Wait for it to finish, or press Stop." }
+        if inspecting { return "The files are still being read." }
+        if listed == 0 { return "Add a file first." }
+        if ready == 0 { return "No file is ready yet. The note under each file says what it needs." }
+        return nil
+    }
+
+    /// The tooltip: why the button is grey, or what pressing it does, including that jobs already waiting run too.
+    static func help(running: Bool, inspecting: Bool, listed: Int, ready: Int, waiting: Int) -> String {
+        if let why = disabledReason(running: running, inspecting: inspecting, listed: listed, ready: ready) { return why }
+        if runsAlone(listed: listed, waiting: waiting) { return "Remux this file now. The queue is empty, so nothing else runs." }
+        let files = ready == 1 ? "1 ready file" : "\(ready) ready files"
+        let jobs = waiting == 0 ? "" : " The \(waiting == 1 ? "1 job" : "\(waiting) jobs") already waiting in the queue run too."
+        return "Add the \(files) to the queue and start the queue now." + jobs
+    }
+
+    /// The Run Log line for a file that was not queued, with the reason. The file stays in the list.
+    static func notQueuedLine(name: String, reason: String) -> String {
+        "\(name) was not queued: \(reason) It is still in the list."
+    }
+}
+
 /// The rules for one file chosen for a queued Look Up & Tag (D-401). Window-free, so tests/queue_jobs_check.swift can test it.
 enum LookupQueueRules {
     /// The file types the lookup takes (the Metadata tab's: MKV, MP4, M4V and MOV).

@@ -97,7 +97,7 @@ class TimeMachineOffTheMainThread(unittest.TestCase):
         self.assertNotIn('timeMachineAssessmentNow', APP)
         self.assertNotIn('TimeMachineCheck.assess(outputPath: folder.path, runner: .live(), volumes: .live)', APP)
         self.assertIn('async -> [QueuedRemux]', APP)
-        run = function('func runQueue()')
+        run = function('func runQueue(keepingLog')
         self.assertIn('await askTimeMachineForWaitingJobs()', run)
         self.assertIn('queueStarting', run)
 

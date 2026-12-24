@@ -125,6 +125,27 @@ struct QueueJobsCheck {
         walked = QueueJobRules.moved(walked, from: 2, by: travelled) ?? walked
         check(QueueJobRules.orderProblem(walked) == nil, "a dragged order never breaks the file order")
 
+        // D-529: the start button's name, tooltip and grey reasons.
+        check(RemuxAllNow.label(listed: 1, ready: 1, waiting: 0) == "Remux Now", "one file, nothing waiting: Remux Now")
+        check(RemuxAllNow.label(listed: 0, ready: 0, waiting: 0) == "Remux Now", "no file: Remux Now")
+        check(RemuxAllNow.label(listed: 3, ready: 3, waiting: 0) == "Remux All Now (3)", "three ready files: Remux All Now (3)")
+        check(RemuxAllNow.label(listed: 4, ready: 2, waiting: 0) == "Remux All Now (2)", "the number is the ready files")
+        check(RemuxAllNow.label(listed: 1, ready: 1, waiting: 2) == "Remux All Now (1)", "one file with jobs waiting queues and starts")
+        check(RemuxAllNow.runsAlone(listed: 1, waiting: 0) && !RemuxAllNow.runsAlone(listed: 1, waiting: 1) && !RemuxAllNow.runsAlone(listed: 2, waiting: 0),
+              "only one file with an empty queue runs alone")
+        check(RemuxAllNow.disabledReason(running: true, inspecting: false, listed: 2, ready: 2)?.contains("already running") == true, "grey while running")
+        check(RemuxAllNow.disabledReason(running: false, inspecting: true, listed: 2, ready: 2)?.contains("still being read") == true, "grey while reading")
+        check(RemuxAllNow.disabledReason(running: false, inspecting: false, listed: 0, ready: 0)?.contains("Add a file") == true, "grey with no file")
+        check(RemuxAllNow.disabledReason(running: false, inspecting: false, listed: 2, ready: 0)?.contains("No file is ready") == true, "grey with none ready")
+        check(RemuxAllNow.disabledReason(running: false, inspecting: false, listed: 2, ready: 1) == nil, "one ready file is enough")
+        check(RemuxAllNow.help(running: false, inspecting: false, listed: 3, ready: 3, waiting: 2).contains("2 jobs already waiting in the queue run too"),
+              "the tooltip says waiting jobs run too")
+        check(!RemuxAllNow.help(running: false, inspecting: false, listed: 3, ready: 3, waiting: 0).contains("already waiting"), "no mention when none wait")
+        check(RemuxAllNow.help(running: true, inspecting: false, listed: 3, ready: 3, waiting: 0) == RemuxAllNow.disabledReason(running: true, inspecting: false, listed: 3, ready: 3),
+              "a grey button's tooltip is the reason")
+        check(RemuxAllNow.notQueuedLine(name: "a.mkv", reason: "A question was cancelled.") == "a.mkv was not queued: A question was cancelled. It is still in the list.",
+              "the line for a file that was not queued")
+
         if failures > 0 { exit(1) }
         print("OK")
     }

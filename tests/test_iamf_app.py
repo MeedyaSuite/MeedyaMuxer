@@ -139,10 +139,10 @@ class JobPins(unittest.TestCase):
         self.assertIn('OptionRules.applicability(of: .iamf', wanted)
         self.assertIn('trashesSourceAfterExport: false', block(APP, r'private func iamfJob\('))
 
-    # Scenario: Remux Now runs ALL of a file's prepared jobs (the IAMF copy, then the normal one), not only the first, and a
+    # Scenario: Remux Now (one file, nothing waiting; D-529) runs ALL of a file's prepared jobs (the IAMF copy, then the normal one), not only the first, and a
     # stop puts the file back in the list from the job that has its facts.
     def test_remux_now_runs_every_prepared_job(self):
-        now = block(APP, r'func remuxNow\(\)')
+        now = block(APP, r'func runSingleFileNow\(\)')
         self.assertNotIn('.first', now)
         self.assertIn('startRun(script, alone: jobs)', now)
         run = APP[APP.index('private func startRun('):]
