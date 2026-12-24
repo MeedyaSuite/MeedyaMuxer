@@ -8582,6 +8582,8 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
         default_index = default_audio_index(planned, iamf_tracks)
         # HDR details to write.
         hdr_writes = {}
+        # Ambient viewing environment boxes (amve) to write into MP4 and MOV for Dolby Vision 8.4 made from HLG, by plan position (D-549).
+        ambient_writes = {}
         # Go through the plan.
         for index, (stream, codec, replace) in enumerate(planned):
             # An Apple ALAC input.
@@ -8639,6 +8641,13 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
                     predicted['tags'] = dict(predicted.get('tags', {}), reel_name=reels[stream['index']])
             # (A video staged only to add picture-shape flags (AFD) has no HDR conversion, so its details still count, #620.)
             hdr_converted = stream['index'] in hdr_staged and hdr_staged[stream['index']]['result'] is not None
+            # Dolby Vision 8.4 made from HLG gets an amve box: the source's own, else the usual 10 lux room (D-549). Matroska has no such box.
+            if (hdr_converted and extension != '.mkv' and ((hdr_staged[stream['index']]['result'].get('dolby_vision') or {}).get('source') == 'generated')
+                    and (hdr_staged[stream['index']]['result']['dolby_vision'].get('compatibility') == 4)):
+                # One item for this track.
+                ambient_writes[index] = [hdr_metadata.ambient_item(stream.get('side_data_list'))]
+                # The expected result states it too (added to the predicted side data).
+                predicted['side_data_list'] = [*predicted.get('side_data_list', []), *deepcopy(ambient_writes[index])]
             # A copied video whose HDR10 details are inside the video only.
             if codec is None and not hdr_converted and (found := in_stream_hdr(source, stream)):
                 # MKV needs mkvpropedit.
@@ -9589,6 +9598,12 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
                                                          for index, items in hdr_writes.items()})
                 # Tell the user how many video tracks got HDR10 details written from what was found inside the video.
                 report(f'Wrote the HDR10 details found inside {len(hdr_writes)} video track(s) as the file\'s own.')
+        # The ambient viewing environment box for Dolby Vision 8.4 made from HLG (MP4 and MOV).
+        if ambient_writes and extension != '.mkv':
+            # Probe the staged file for the track ids the boxes are keyed by.
+            staged = probe(partial)['streams']
+            # Write the boxes in place.
+            hdr_metadata.set_mp4_hdr_boxes(partial, {int(staged[index]['id'], 0): items for index, items in ambient_writes.items()})
         # Dolby Vision (an HDR format that carries extra per-scene data): MOV needs its configuration box written after
         # the copy because FFmpeg's MOV writer leaves it out (#74).
         if restore_dovi:
@@ -20500,6 +20515,73 @@ def stage_hdr_videos(source, jobs, root, tools, report, duration=0, before_each=
     return staged
 
 
+# Picks the Dolby Vision level for a video from its picture size and frame rate.
+# Input: stream (ffprobe video stream), analysis (HDR analysis), track (number shown to people). Output: the level number. Errors: RuntimeError when the size or rate is unusable.
+def hdr_dovi_level(stream, analysis, track):
+    """The Dolby Vision level for this video, or a plain-English RuntimeError."""
+    # Level selection can fail on odd frame rates.
+    try:
+        # Pick the level from the picture size and frame rate (analysis value, else the stream's own).
+        return hdr_metadata.dovi_level(analysis['width'], analysis['height'],
+                                       Fraction(analysis['frame_rate'] or stream.get('r_frame_rate')))
+    # Bad or missing values.
+    except (ValueError, ZeroDivisionError, TypeError) as error:
+        # Plain message with the cause.
+        raise RuntimeError(f'Could not choose a Dolby Vision level for video track {track}. {error}') from error
+
+
+# Checks that a video's picture really is the base a Dolby Vision compatibility id promises, because dovi_tool's modes do not check it (D-549).
+# Input: compatibility (4 = HLG base, 2 = SDR base, other = nothing to check), stream (an ffprobe video stream), where (words for the message). Output: None. Errors: RuntimeError when the picture is not that base (HLG must be arib-std-b67; SDR must not be PQ or HLG).
+def check_dolby_vision_base(compatibility, stream, where):
+    """Raise unless the picture matches the base the Dolby Vision record names."""
+    # The picture's transfer (brightness curve) as ffprobe names it.
+    transfer = stream.get('color_transfer')
+    # HLG base: the picture must be HLG.
+    if compatibility == 4 and transfer != 'arib-std-b67':
+        raise RuntimeError(f'{where}: the Dolby Vision 8.4 record says HLG but the picture is not HLG. Nothing was saved.')
+    # SDR base: the picture must not be PQ or HLG.
+    if compatibility == 2 and transfer in ('smpte2084', 'arib-std-b67'):
+        raise RuntimeError(f'{where}: the Dolby Vision 8.2 record says SDR but the picture is not SDR. Nothing was saved.')
+
+
+# Makes the per-picture Dolby Vision 8.4 data (RPUs) for an HLG video without changing its picture (D-549).
+# Input: split (the plain staged MP4 copy), folder (working folder), count (pictures), analysis, tools (dovi_tool path), report. Output: (list of RPU units in display order, how they were made: 'measured' or 'fixed').
+# Route 1 (measured): the video is encoded once to a throwaway file at full size with Apple's HEVC encoder, which writes Dolby Vision data from the picture's own brightness; dovi_tool pulls that data out and it is put into the untouched original. Route 2 (fixed): when the encoder is unavailable, fails or gives a different picture count, dovi_tool writes typical fixed data and the Run Log says so. The throwaway file is never part of the result.
+# Errors: RuntimeError when even the fixed data cannot be made. Side effects: files in folder only.
+def hlg_dolby_vision_rpus(split, folder, count, analysis, dovi_tool, report):
+    """The 8.4 RPUs for an HLG video: measured when possible, fixed data otherwise."""
+    # Why the measured route was not used, filled when it fails.
+    why = None
+    # Try the measured route.
+    try:
+        # The throwaway encode: Main 10, 4 Mbit/s (only its data is used), no B-frames so its RPUs come out in display order, HLG colour tags.
+        throwaway, measured = folder / 'throwaway.hevc', folder / 'throwaway-rpu.bin'
+        # Ask FFmpeg (Apple's hardware encoder; -n never overwrites).
+        run(tool('ffmpeg'), '-v', 'error', '-nostdin', '-n', '-i', str(split), '-map', '0:v:0', '-c:v', 'hevc_videotoolbox',
+            '-profile:v', 'main10', '-b:v', '4M', '-bf', '0', '-color_primaries', 'bt2020', '-color_trc', 'arib-std-b67',
+            '-colorspace', 'bt2020nc', '-f', 'hevc', str(throwaway))
+        # Pull the Dolby Vision data out of it.
+        run(dovi_tool, 'extract-rpu', '-i', str(throwaway), '-o', str(measured))
+        # One unit per picture is required (generated_rpu_nals raises when the count differs).
+        units = hdr_metadata.generated_rpu_nals(measured.read_bytes(), count)
+        # The throwaway is not needed any more; both files are in the staging folder and go with it, but free the space now.
+        throwaway.unlink(missing_ok=True)
+        # Done: measured data.
+        return units, 'measured'
+    # Any failure of the measured route means the fixed data is used instead (a stop request is not an Exception and passes).
+    except Exception as error:
+        # Remember the reason for the Run Log.
+        why = str(error).strip().splitlines()[0] if str(error).strip() else type(error).__name__
+    # Tell the user plainly.
+    report(f'Measured Dolby Vision data was unavailable ({why}); typical fixed data is used instead.')
+    # Fixed data from dovi_tool's generator.
+    (folder / 'generate.json').write_text(json.dumps(hdr_metadata.generator_config(analysis, count, 'hlg'), indent=2), encoding='utf-8')
+    # Make the RPU file.
+    run(dovi_tool, 'generate', '-j', str(folder / 'generate.json'), '-o', str(folder / 'rpu.bin'))
+    # Split it into one unit per picture, checking the count.
+    return hdr_metadata.generated_rpu_nals((folder / 'rpu.bin').read_bytes(), count), 'fixed'
+
+
 # Creates a video-only MP4 whose HEVC samples carry the requested HDR metadata (add, convert or remove Dolby Vision and HDR10+), then verifies it.
 # Input: source (file), stream (ffprobe video stream), analysis (HDR analysis of the video), ops (requested changes), folder (new working folder), tools (paths of dovi_tool and hdr10plus_tool), report (message callback), update (progress callback taking 0 to 1).
 # Output: dict with path, digest, source_times, side_data_list, result and record. Errors: RuntimeError on any mismatch or tool failure. Side effects: creates files in folder, runs ffmpeg and the HDR tools.
@@ -20566,8 +20648,16 @@ def stage_hdr_video(source, stream, analysis, ops, folder, tools, report, update
     rpus = []
     # The Dolby Vision level, chosen below when generating.
     level = None
-    # Only when generating Dolby Vision metadata.
-    if ops['generate']:
+    # HLG to Dolby Vision 8.4 (D-549): the data is measured from a throwaway encode (or fixed) and the picture is never changed.
+    if ops['generate'] == 'hlg':
+        # The level, from the picture size and frame rate.
+        level = hdr_dovi_level(stream, analysis, track)
+        # The per-picture data.
+        rpus, made = hlg_dolby_vision_rpus(split, folder, count, analysis, tools['dovi_tool'], report)
+        # What was made.
+        report(f'Made Dolby Vision 8.4 data for {count} pictures ({made}).')
+    # Only when generating Dolby Vision metadata from HDR10 or HDR10+.
+    elif ops['generate']:
         # Path of dovi_tool, the program that builds the Dolby Vision RPU (per-frame metadata) data.
         dovi_tool = tools['dovi_tool']
         # try: level selection can fail on odd frame rates.
@@ -20620,6 +20710,11 @@ def stage_hdr_video(source, stream, analysis, ops, folder, tools, report, update
         except ValueError:
             # Log it and rely on the summary instead.
             LOG.info('dovi_tool info -f did not return JSON. Relying on the summary.')
+    # Removing Dolby Vision from 8.2 (SDR base) or 8.4 (HLG base) keeps the base picture; the picture itself is checked here (D-549).
+    strip_base = (analysis.get('dolby_vision') or {}).get('compatibility') if ops['strip_dolby_vision'] else None
+    # The source's picture must be what the record says.
+    if strip_base in (2, 4):
+        check_dolby_vision_base(strip_base, stream, f'Video track {track}')
     # Removing Dolby Vision from a profile 7 film drops its second layer: a full or unidentified one needs the person's approval (#589).
     if ops['strip_dolby_vision'] and not ops.get('to81') and not ops.get('accept_fel') \
             and (analysis.get('dolby_vision') or {}).get('profile') == 7:
@@ -20655,8 +20750,8 @@ def stage_hdr_video(source, stream, analysis, ops, folder, tools, report, update
         # Profile 8, compatibility 1, RPU present, no enhancement layer, base layer present.
         record = hdr_metadata.dovi_record(8, level, 1, rpu=True, el=False, bl=True)
     elif ops['generate']:
-        # Generating: profile 8, the chosen level, compatibility id 1.
-        record = hdr_metadata.dovi_record(8, level, 1)
+        # Generating: profile 8, the chosen level, compatibility id 1 (HDR10 base) or 4 (HLG base, Dolby Vision 8.4).
+        record = hdr_metadata.dovi_record(8, level, 4 if ops['generate'] == 'hlg' else 1)
     # Stripping Dolby Vision: the output will carry no Dolby Vision record.
     elif ops['strip_dolby_vision']:
         # Set the expected record to None, meaning no Dolby Vision record may be present.
@@ -20726,6 +20821,11 @@ def stage_hdr_video(source, stream, analysis, ops, folder, tools, report, update
         raise RuntimeError(f'The converted HDR file for video track {track} has {len(output)} streams.')
     # Check properties and Dolby Vision record of the converted stream.
     check_staged_stream(f'converted file for video track {track}', staged[0], output[0], expected_record)
+    # Removing 8.2 or 8.4 must leave the same base picture (HLG or SDR); a generated 8.4 must still be HLG.
+    if strip_base in (2, 4):
+        check_dolby_vision_base(strip_base, output[0], f'Converted video track {track}')
+    if ops['generate'] == 'hlg':
+        check_dolby_vision_base(4, output[0], f'Converted video track {track}')
     # The packets read back must equal what was written (hash).
     if stream_packet_digest(converted, 0) != digest:
         # Stop with a plain-English error shown to the user: the file read back differs from the data just written.

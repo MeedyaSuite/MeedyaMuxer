@@ -729,6 +729,9 @@ def predicted_result(analysis, ops):
         formats = [name for name in formats if name != 'dolby-vision']
         # No Dolby Vision details remain.
         dolby_vision = None
+        # An SDR video with only a Dolby Vision 8.2 record is plain SDR once it is removed.
+        if not formats:
+            formats = ['sdr']
     # Removing HDR10+ drops it from the list.
     if ops['strip_hdr10plus']:
         # Drop 'hdr10plus' from the predicted formats.
@@ -1345,6 +1348,22 @@ def _stsd_with_record(stsd, record):
 
 # The four-letter codes of the mastering display and content light level boxes.
 MASTERING_BOX, LIGHT_BOX = b'mdcv', b'clli'
+# The four-letter code of the ambient viewing environment box.
+AMBIENT_BOX = b'amve'
+
+
+# The ambient viewing environment item to write for a video: the source's own when its side data has one, else the usual
+# 10 lux room with the D65 white point (what Apple's encoder writes for HLG, D-549). Returns an ffprobe-style side-data item.
+def ambient_item(items):
+    # The source's own item wins.
+    for item in items or ():
+        # Only a complete one is usable.
+        if item.get('side_data_type') == 'Ambient viewing environment' and all(
+                key in item for key in ('ambient_illuminance', 'ambient_light_x', 'ambient_light_y')):
+            return dict(item)
+    # 10 lux (100000 in steps of 0.0001), white point x 0.3127 and y 0.3290 (15635 and 16450 in steps of 0.00002).
+    return {'side_data_type': 'Ambient viewing environment', 'ambient_illuminance': '100000/10000',
+            'ambient_light_x': '15635/50000', 'ambient_light_y': '16450/50000'}
 
 
 # Round value * scale to the nearest whole number (adding one half before truncating with int).
@@ -1376,6 +1395,12 @@ def hdr_boxes(items):
             # maximum and minimum luminance.
             boxes.append((MASTERING_BOX, struct.pack('>8H2I', *numbers, _scaled(item['max_luminance'], 10000),
                                                      _scaled(item['min_luminance'], 10000))))
+        # Ambient viewing environment (the room the picture was graded for) becomes an amve box (D-549): the light level in
+        # 0.0001 lux as a 32-bit number, then the light's colour x and y in steps of 0.00002 as two 16-bit numbers.
+        elif kind == 'Ambient viewing environment':
+            boxes.append((AMBIENT_BOX, struct.pack('>IHH', _scaled(item['ambient_illuminance'], 10000),
+                                                   _scaled(item['ambient_light_x'], 50000),
+                                                   _scaled(item['ambient_light_y'], 50000))))
         # Content light level metadata becomes a clli box.
         elif kind == 'Content light level metadata':
             # Two big-endian 16-bit numbers: MaxCLL and MaxFALL.

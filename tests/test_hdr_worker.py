@@ -223,6 +223,154 @@ class ConvertedSampleTests(unittest.TestCase):
             worker.verify_converted_samples(self.split, converted, ops, [], [], 4)
 
 
+# ---------------------------------------------------------------- real files: HLG and Dolby Vision 8.4 (D-549)
+
+# Real small clips and the real FFmpeg and dovi_tool (these cases are skipped when a tool or encoder is missing). They prove that
+# adding Dolby Vision 8.4 to an HLG video and removing 8.4 or 8.2 leave the decoded pictures identical, that the three containers
+# carry the right record, and that HDR10+ is refused on an HLG picture. Apple's encoder is used for the measured data; the fixed-data
+# route is tried by making that encoder fail.
+import hashlib  # noqa: E402
+import json  # noqa: E402
+import os  # noqa: E402
+import subprocess  # noqa: E402
+from unittest import mock  # noqa: E402
+from fractions import Fraction as _Fraction  # noqa: E402
+
+import media_fixtures as media  # noqa: E402
+
+# The real Dolby Vision tool, as the other tests look for it.
+REAL_DOVI = '/opt/homebrew/bin/dovi_tool'
+# Everything these cases need.
+HLG_READY = bool(media.FFMPEG and media.has_encoder('libx265') and media.has_encoder('hevc_videotoolbox') and Path(REAL_DOVI).is_file())
+
+
+# A 1 second 640x360 10-bit HLG clip (BT.2020) with B-frames, as an MP4. `transfer` and `tag` let a case make an SDR or PQ clip.
+def make_clip(folder, name='hlg.mp4', transfer='arib-std-b67', primaries='bt2020', matrix='bt2020nc'):
+    path = Path(folder) / name
+    media.run(media.FFMPEG, '-v', 'error', '-nostdin', '-y', '-f', 'lavfi', '-i', 'testsrc2=s=640x360:r=24:d=1',
+              '-vf', f'format=yuv420p10le,setparams=color_primaries={primaries}:color_trc={transfer}:colorspace={matrix}',
+              '-c:v', 'libx265', '-tag:v', 'hvc1', '-x265-params', 'log-level=none:keyint=12:bframes=3', path)
+    return path
+
+
+# A hash of the decoded pictures of the first video stream (what a viewer sees), via FFmpeg's frame checksums.
+def picture_hash(path):
+    out = subprocess.run([media.FFMPEG, '-v', 'error', '-nostdin', '-i', str(path), '-map', '0:v:0', '-f', 'framehash',
+                          '-hash', 'sha256', '-'], capture_output=True, text=True, check=True).stdout
+    # Only the data lines (not the comment lines starting with #), without the timing fields that a container may change.
+    return hashlib.sha256('\n'.join(line.split(',')[-1].strip() for line in out.splitlines() if line and not line.startswith('#')).encode()).hexdigest()
+
+
+# The first video stream's ffprobe dictionary.
+def first_video(path):
+    return [stream for stream in worker.probe(path)['streams'] if stream['codec_type'] == 'video'][0]
+
+
+@unittest.skipUnless(HLG_READY, 'FFmpeg with x265 and Apple\'s HEVC encoder, and dovi_tool, are needed')
+class HlgDolbyVisionTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        scratch = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(scratch.cleanup)
+        cls.scratch = Path(scratch.name)
+        cls.source = make_clip(cls.scratch)
+
+    def setUp(self):
+        self.out = Path(tempfile.mkdtemp(dir=self.scratch))
+
+    # Run the worker on `source` with one conversion on video track 0.
+    def convert(self, source, name, **choice):
+        output = self.out / name
+        worker.remux(source, output, lambda _: None, hdr_conversions={0: hdr.normalize_ops(choice)})
+        return output
+
+    # Scenario: add Dolby Vision 8.4 to an HLG video in MP4, MKV and MOV. The decoded pictures must be identical to the source,
+    # the record must be profile 8 compatibility 4, the video stays HLG, and MP4/MOV carry the ambient viewing environment box.
+    def test_hlg_to_dolby_vision_84_in_every_container(self):
+        wanted = picture_hash(self.source)
+        for extension in ('mp4', 'mkv', 'mov'):
+            with self.subTest(extension=extension):
+                output = self.convert(self.source, f'dv84.{extension}', generate_dolby_vision='hlg')
+                self.assertEqual(picture_hash(output), wanted)
+                video = first_video(output)
+                record = worker.dovi_side_data(video)
+                self.assertIsNotNone(record)
+                self.assertEqual((record['dv_profile'], record['dv_bl_signal_compatibility_id']), (8, 4))
+                self.assertEqual(video['color_transfer'], 'arib-std-b67')
+                # The hvc1 tag is kept for MP4 and MOV.
+                if extension != 'mkv':
+                    self.assertEqual(video['codec_tag_string'], 'hvc1')
+                    self.assertIn(b'amve', Path(output).read_bytes())
+
+    # Scenario: the measured route makes one unit per picture, and when Apple's encoder fails the fixed data is used, with a Run Log
+    # line that says the measured data was unavailable. The picture is identical either way.
+    def test_measured_and_fixed_data(self):
+        folder = self.out / 'work'
+        folder.mkdir()
+        split = folder / 'split.mp4'
+        media.run(media.FFMPEG, '-v', 'error', '-nostdin', '-y', '-i', self.source, '-map', '0:v:0', '-c', 'copy', split)
+        count = int(first_video(split)['nb_frames'])
+        analysis = {'mastering': None, 'content_light': None}
+        lines = []
+        units, made = worker.hlg_dolby_vision_rpus(split, folder, count, analysis, REAL_DOVI, lines.append)
+        self.assertEqual((made, len(units), lines), ('measured', count, []))
+        # Make the encoder fail: the real run function is used for everything else.
+        real = worker.run
+        def failing(*command, **keywords):
+            if 'hevc_videotoolbox' in command:
+                raise RuntimeError('encoder unavailable')
+            return real(*command, **keywords)
+        fixed_folder = self.out / 'fixed'
+        fixed_folder.mkdir()
+        with mock.patch.object(worker, 'run', failing):
+            units, made = worker.hlg_dolby_vision_rpus(split, fixed_folder, count, analysis, REAL_DOVI, lines.append)
+            self.assertEqual((made, len(units)), ('fixed', count))
+            self.assertTrue(lines and 'unavailable' in lines[0] and 'fixed' in lines[0], lines)
+            # And the whole job still works on the fixed data.
+            output = self.convert(self.source, 'fixed.mp4', generate_dolby_vision='hlg')
+        self.assertEqual(picture_hash(output), picture_hash(self.source))
+        self.assertEqual(worker.dovi_side_data(first_video(output))['dv_bl_signal_compatibility_id'], 4)
+
+    # Scenario: remove Dolby Vision 8.4 again. The decoded pictures are identical, no record remains and the video is still HLG.
+    def test_remove_dolby_vision_84_keeps_hlg(self):
+        with84 = self.convert(self.source, 'with84.mkv', generate_dolby_vision='hlg')
+        for extension in ('mp4', 'mkv', 'mov'):
+            with self.subTest(extension=extension):
+                output = self.convert(with84, f'strip84.{extension}', strip_dolby_vision=True)
+                self.assertEqual(picture_hash(output), picture_hash(self.source))
+                video = first_video(output)
+                self.assertIsNone(worker.dovi_side_data(video))
+                self.assertEqual(video['color_transfer'], 'arib-std-b67')
+
+    # Scenario: remove Dolby Vision 8.2 (an SDR base). A real SDR clip is given an 8.2 record and units, then stripped.
+    def test_remove_dolby_vision_82_keeps_sdr(self):
+        sdr = make_clip(self.out, 'sdr.mp4', transfer='bt709', primaries='bt709', matrix='bt709')
+        # Units from dovi_tool, put in with the project's own writer and a compatibility 2 record.
+        count = int(first_video(sdr)['nb_frames'])
+        (self.out / 'g.json').write_text(json.dumps({'cm_version': 'V40', 'profile': '8.1', 'length': count}))
+        media.run(REAL_DOVI, 'generate', '-j', self.out / 'g.json', '-o', self.out / 'g.bin')
+        rpus = hdr.generated_rpu_nals((self.out / 'g.bin').read_bytes(), count)
+        times = worker.packet_times(sdr, 0)[1]
+        ranks = hdr.presentation_ranks([packet[0] for packet in times])
+        length = hdr.read_video_track(sdr)['length_size']
+        off = {'strip_dolby_vision': False, 'strip_hdr10plus': False}
+        with82 = self.out / 'with82.mp4'
+        hdr.rewrite_mp4_samples(sdr, with82, lambda k, sample: hdr.transform_sample(sample, length, off, rpus[ranks[k]])[0],
+                                hdr.dovi_record(8, hdr.dovi_level(640, 360, _Fraction(24)), 2))
+        self.assertEqual(worker.dovi_side_data(first_video(with82))['dv_bl_signal_compatibility_id'], 2)
+        output = self.convert(with82, 'strip82.mkv', strip_dolby_vision=True)
+        self.assertEqual(picture_hash(output), picture_hash(sdr))
+        self.assertIsNone(worker.dovi_side_data(first_video(output)))
+
+    # Scenario: HDR10+ or HDR10 routes on an HLG picture are refused, and nothing is written.
+    def test_hdr10plus_on_hlg_is_refused(self):
+        for choice in ({'generate_dolby_vision': 'hdr10plus'}, {'generate_dolby_vision': 'hdr10'}):
+            with self.subTest(choice=choice):
+                with self.assertRaises((ValueError, RuntimeError)):
+                    self.convert(self.source, 'refused.mp4', **choice)
+                self.assertFalse((self.out / 'refused.mp4').exists())
+
+
 # Allows running this file directly with python3.
 if __name__ == '__main__':
     # unittest.main runs the classes above.
