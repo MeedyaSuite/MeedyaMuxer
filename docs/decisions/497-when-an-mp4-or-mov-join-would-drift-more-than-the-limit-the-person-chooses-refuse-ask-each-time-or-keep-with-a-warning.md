@@ -10,3 +10,4 @@
 **Where:** `src/engine/remux_helper.py` (`join_over_limit`, `JoinDriftPolicy`, `join_drift_policy`, `join_agreed_drift`, `drift_items`, `drift_not_agreed`, `drift_refusal_text`, `predict_join_drift` (items), `check_join_sound`, `lay_out_join`, `judge_written_drift`, `drift_lines`, the `drift` field of offers and of a ready check); `src/engine/mp4_edits.py` (`written_drift`, `drift_refusal` at the cap); `src/apple/JoinSoundDrift.swift` (rules) and `src/apple/MacRemuxHelperApp.swift` (Picker, `approveSoundDrift`, job fields); tests `tests/test_join_mp4_over_limit.py`, `tests/join_sound_drift_check.swift`; plan `docs/plans/join-audio-match.md` section 20.
 **Supersedes:** nothing (it adds to the earlier drift-limit decision; see Related).
 **Related:** D-496, D-060, D-113 (the agreement pattern it follows), D-215, D-305.
+**Refined by:** D-523

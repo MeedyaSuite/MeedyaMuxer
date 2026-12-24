@@ -12,3 +12,4 @@
 **Related:** D-497, D-496, D-113 (stopped for review), D-400 (the saved queue), D-215, D-305.
 
 **Corrected 21 December 2026:** this file first said a "when the queue finishes" action is "not held back". That was untrue: under D-152 the action (sleep, restart, shut down) is skipped while any job waits for review, and D-498 does not change that. The queue now carries on past the drift question; the finish action still waits for the person to review the job.
+**Refined by:** D-523

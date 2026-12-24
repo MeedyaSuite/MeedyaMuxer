@@ -9,3 +9,4 @@
 **Where:** `src/apple/DiscModel.swift`, `DiscEngine.swift`, `DiscSheetModel.swift`, `DiscSheet.swift`, `DiscScenePicker.swift`, wiring in `src/apple/MacRemuxHelperApp.swift`, ISO type in `BuildApp.command`, guide topic Discs in `docs/USER_GUIDE.md`; tests `tests/test_disc_model.py`, `tests/test_disc_sheet_source.py`, `tests/test_disc_wiring.py`. Issues: #635; smaller limits #652, #654 to #658.
 **Supersedes:** nothing.
 **Related:** D-035, D-469, D-475, D-476, D-483 (they still stand).
+**Refined by:** D-543
