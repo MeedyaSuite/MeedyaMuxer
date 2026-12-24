@@ -6657,14 +6657,32 @@ def trust_video_own_shapes(sources, movies):
         # Remember what changed so the join can write it and say it.
         video['own_shape'] = {'wrapper': before, 'video': video['display_aspect_ratio']}
         # The plain note.
-        note = (f'{source.name} is marked {before} in its file wrapper, but its video says '
-                f'{video["display_aspect_ratio"]}; treating it as {video["display_aspect_ratio"]}.')
+        # Both shapes in plain words (16:9, not 853:480) (#679 b).
+        said, truth = plain_display_shape(before), plain_display_shape(video['display_aspect_ratio'])
+        note = (f'{source.name} is marked {said} in its file wrapper, but its video says {truth}; treating it as {truth}.')
         # Keep it with the clip.
         movie.setdefault('shape_notes', []).append(note)
         # And hand it back.
         notes.append(note)
     # All notes.
     return notes
+
+
+# plain_display_shape: a picture shape as people say it (#679 b). Inputs: text such as '853:480' or '16:9'. Output: a name like '16:9'
+# when it is within 1/50 of a well-known shape, else the number to two decimals plus ':1'; the text itself when it cannot be read.
+def plain_display_shape(text):
+    # The exact value, or None when the file did not say.
+    value = picture_shapes.ratio(text)
+    # Unreadable: say what the file said.
+    if value is None:
+        # Unchanged.
+        return str(text)
+    # Display shapes people recognise by name.
+    known = {Fraction(4, 3): '4:3', Fraction(16, 9): '16:9', Fraction(1): '1:1', Fraction(21, 9): '21:9', Fraction(3, 2): '3:2'}
+    # The named shape within 1/50, if any.
+    near = next((name for shape, name in known.items() if abs(value - shape) < Fraction(1, 50)), None)
+    # The name, or the number to two decimals.
+    return near or f'{float(value):.2f}:1'
 
 
 # The display shape the joined MKV must declare because the first clip's wrapper contradicted its video (D-512), as text
@@ -29311,7 +29329,10 @@ def join_refusal_words(result, container='.mkv'):
         # No words needed.
         return None
     # The picture's reasons are the lines that are not about sound; the sound ones are grouped under their track.
-    picture = [line for line in result['why'] if 'video differs' in line or 'subtitle differs' in line or ' tracks. The other clip has' in line]
+    # The picture lines are the ones check_join_clips recorded as not about sound (pictureWhy, #679 a); a result without that
+    # record falls back to matching the wording.
+    picture = (list(result['pictureWhy']) if 'pictureWhy' in result else
+               [line for line in result['why'] if 'video differs' in line or 'subtitle differs' in line or ' tracks. The other clip has' in line])
     # The sound groups: (label, reasons).
     groups = []
     # Menu by menu when there are two or more; else the remaining lines are one group.
@@ -29334,7 +29355,7 @@ def join_refusal_words(result, container='.mkv'):
     # The picture's reasons.
     if picture:
         # Said as one bullet; the sentence about re-encoding is the rule, not the reason.
-        summary.append('• Picture shape: ' + short([line.replace(' Joining does not re-encode video.', '') for line in picture]))
+        summary.append('• Picture and subtitles: ' + short([line.replace(' Joining does not re-encode video.', '') for line in picture]))
     # Each sound group.
     summary.extend(f'• {label}: {short(reasons)}' for label, reasons in groups if reasons)
     # Where the rest is.
@@ -29344,7 +29365,7 @@ def join_refusal_words(result, container='.mkv'):
     # Picture first.
     if picture:
         # Heading, then each reason.
-        report.append('Picture:')
+        report.append('Picture and subtitles:')
         # Each reason, indented.
         report.extend(f'  • {line}' for line in dict.fromkeys(picture))
     # Then each sound group.
@@ -30071,7 +30092,9 @@ def check_join_clips(sources, movies, durations, speakers='keep', container='.mk
     result = {'ready': False, 'differences': differences, 'options': options,
               'askSpeakers': speakers_differ(movies), 'matrixStereo': matrix_found,
               # What blocks each answer, grouped and without repeats (the picture's lines first), for the menus and the run log.
-              'why': list(dict.fromkeys(other_blocks)) + why}
+              'why': list(dict.fromkeys(other_blocks)) + why,
+              # Only the lines that are not about sound, so the refusal words need not guess from wording (#679 a).
+              'pictureWhy': list(dict.fromkeys(other_blocks))}
     # The whole-join question also carries one menu for each output track that differs (D-494); a per-track call does not.
     if only is None:
         # Add the menus (and the matrix lines they found, for the speaker question).
@@ -36343,6 +36366,82 @@ def join_check_space(job, sources, movies, trims, choices):
                                                                keyframes)}
 
 
+# join_refusal_kind: which sort of refusal a join-check failure is, for the app. Inputs: the error and the message text. Output:
+# 'space' (not enough free room), 'format' (the chosen output cannot hold the clips), 'clips' (the clips themselves cannot be used
+# or do not match) or 'other'.
+def join_refusal_kind(error, message):
+    # Not enough room is its own kind.
+    if isinstance(error, NoRoom) or 'free space' in message:
+        # Space.
+        return 'space'
+    # The output format is the problem when the advice names a format or the drift rule of MP4 and MOV.
+    if re.search(r'(?i)\b(use|choose|switch to)\b(?! one or more)[^.]{0,30}\b(MKV|MP4|MOV)\b|cannot be joined (in|into) (MP4|MOV|MKV)|ever allows|sound drift', message):
+        # Format.
+        return 'format'
+    # The clips themselves: missing, unreadable, unsupported, repeated or different from each other.
+    if isinstance(error, (FileNotFoundError, NotADirectoryError)) or re.search(
+            r'(?i)Choose one or more|same file|differs|\bclips?\b|could not be read|cannot be read|unreadable|not a media file|Invalid data', message):
+        # Clips.
+        return 'clips'
+    # Anything else.
+    return 'other'
+
+
+# join_refusal_line: the one machine-readable line the app reads when a join check fails (J1). Inputs: the error and the output
+# extension (such as '.mp4'). Output: 'MEEDYA_JOIN_REFUSED=' plus a one-line JSON {reason, kind, useMKV}. useMKV is true when the
+# output is not MKV and the engine's own advice names MKV, so the app can offer a one-click switch.
+def join_refusal_line(error, extension):
+    # The plain message, cleaned like any other line the engine prints.
+    message = defang(str(error)).strip() or type(error).__name__
+    # Only a non-MKV output can be told to use MKV.
+    use_mkv = extension != '.mkv' and bool(re.search(
+        r'(?i)\b(use|choose|switch to)\b(?! one or more)[^.]{0,30}\bMKV\b|cannot be joined in MP4|MKV as the output', message))
+    # The line, JSON on a single line (json.dumps never writes a newline).
+    return 'MEEDYA_JOIN_REFUSED=' + json.dumps({'reason': message, 'kind': join_refusal_kind(error, message), 'useMKV': use_mkv})
+
+
+# join_clip_facts: the length and average frame rate of each file from its headers only (no decoding). Input: a list of paths.
+# Output: one dict per path: {'path', 'durationSeconds', 'frameRate', 'frameRateText'} or {'path', 'error'} for a file that cannot be
+# read. Never raises for a bad file.
+def join_clip_facts(paths):
+    # One entry per path, in order.
+    facts = []
+    # Each path in turn.
+    for path in paths:
+        # A bad file gives an error entry, not a crash.
+        try:
+            # Header read with a time limit; ffprobe's own JSON.
+            done = subprocess.run([tool('ffprobe'), '-v', 'error', '-show_entries', 'format=duration:stream=codec_type,avg_frame_rate',
+                                   '-of', 'json', str(path)], capture_output=True, text=True, timeout=AURO_LIST_SECONDS)
+            # Non-zero exit: unreadable.
+            if done.returncode != 0:
+                # Say so.
+                raise ValueError(done.stderr.strip().splitlines()[-1] if done.stderr.strip() else 'The file could not be read.')
+            # Parse the answer.
+            data = json.loads(done.stdout or '{}')
+            # The container's duration, if it states one.
+            text = (data.get('format') or {}).get('duration')
+            # Seconds as a float, or None when unknown.
+            seconds = float(text) if text not in (None, 'N/A') else None
+            # The first video stream with a real average rate.
+            rate_text = next((t.get('avg_frame_rate') for t in data.get('streams', [])
+                              if t.get('codec_type') == 'video' and t.get('avg_frame_rate') not in (None, '0/0')), None)
+            # Without a duration or a picture the file is not a usable clip.
+            if seconds is None and not data.get('streams'):
+                # Nothing readable inside.
+                raise ValueError('The file has no readable media.')
+            # The rate as a number (24000/1001 gives 23.976...).
+            rate = float(Fraction(rate_text)) if rate_text else None
+            # The entry.
+            facts.append({'path': str(path), 'durationSeconds': seconds, 'frameRate': rate, 'frameRateText': rate_text})
+        # Any failure for this file only.
+        except Exception as error:
+            # Error entry.
+            facts.append({'path': str(path), 'error': defang(str(error)).strip() or type(error).__name__})
+    # All entries.
+    return facts
+
+
 # Report whether the clips can be joined as they are, without writing any media.
 def run_join_check(job):
     # Inputs: the job dict from the app (sources, destination, optional trims, layout, speakers). Output: one
@@ -36520,6 +36619,8 @@ def run_join_check(job):
     except Exception as error:
         # Record the failure in the run log and tell the app which stage failed.
         report_failure('Checking join inputs', error)
+        # One machine-readable line for the app (J1): why, what kind, and whether MKV is the way out.
+        print(join_refusal_line(error, Path(job.get('destination') or 'x.mkv').suffix.lower()), flush=True)
         # Exit with status 1 so the app knows the check failed.
         raise SystemExit(1)
     finally:
@@ -40422,6 +40523,10 @@ def dispatch():
     elif len(sys.argv) == 3 and sys.argv[1] == '--join-check':
         # Run the check.
         run_join_check(json.loads(sys.argv[2]))
+    # --clip-facts: each file's length and average frame rate from its headers, as one JSON list line (J1).
+    elif len(sys.argv) >= 3 and sys.argv[1] == '--clip-facts':
+        # Print the list; unreadable files carry an error entry.
+        print(json.dumps(join_clip_facts(sys.argv[2:])), flush=True)
     # --web-optimised: the "Web optimised" badge for one file (the Joining tab), by reading box headers only. Prints null for no badge.
     elif len(sys.argv) == 3 and sys.argv[1] == '--web-optimised':
         # Print the badge as JSON.

@@ -78,13 +78,31 @@ class RefusalWordsTests(unittest.TestCase):
         # The words.
         words = worker.join_refusal_words(result, '.mkv')
         # The summary starts plainly and ends by pointing at the Run Log.
-        self.assertTrue(words['summary'].startswith("These clips can't be joined into one MKV:\n• Picture shape: "))
+        self.assertTrue(words['summary'].startswith("These clips can't be joined into one MKV:\n• Picture and subtitles: "))
         self.assertTrue(words['summary'].endswith('Details are in the Run Log.'))
         # The log has the picture group before the two sound groups, each reason once.
         self.assertEqual([line for line in words['report'] if not line.startswith('  ')],
-                         ["These clips can't be joined:", 'Picture:', 'Audio track 2:', 'Audio track 5:'])
+                         ["These clips can't be joined:", 'Picture and subtitles:', 'Audio track 2:', 'Audio track 5:'])
         # No 'Not offered:' prefix and no video line under a sound heading.
         self.assertFalse(any('Not offered' in line for line in words['report']))
+
+    # Scenario (#679 a): a non-sound line the old wording match would miss stays under the picture heading, and a frame-rate difference is not labelled "Picture shape".
+    def test_picture_lines_come_from_the_record_not_the_wording(self):
+        # A subtitle line the old match did not know, recorded as a picture line, and one sound track with no answer.
+        result = {'options': [], 'why': ['a.mkv has no single subtitle track matching b.mkv\'s.', 'Sound reason.'],
+                  'pictureWhy': ['a.mkv has no single subtitle track matching b.mkv\'s.'], 'tracks': []}
+        words = worker.join_refusal_words(result, '.mkv')
+        # It is under the picture heading and not repeated under Sound.
+        self.assertEqual(words['report'], ["These clips can't be joined:", 'Picture and subtitles:', "  • a.mkv has no single subtitle track matching b.mkv's.",
+                                           'Sound:', '  • Sound reason.'])
+        self.assertNotIn('Picture shape', words['summary'])
+
+    # Scenario (#679 b): shapes are said plainly.
+    def test_plain_display_shape(self):
+        self.assertEqual(worker.plain_display_shape('853:480'), '16:9')
+        self.assertEqual(worker.plain_display_shape('4:3'), '4:3')
+        self.assertEqual(worker.plain_display_shape('2:1'), '2.00:1')
+        self.assertEqual(worker.plain_display_shape('N/A'), 'N/A')
 
     # Scenario: an answer exists for every track: nothing is refused.
     def test_no_words_when_answers_exist(self):
