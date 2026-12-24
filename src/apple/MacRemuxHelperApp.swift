@@ -12167,13 +12167,21 @@ struct MacRemuxHelperApp: App {
 
     /// Right-click actions for a listed file.
     /// Builds that file's context menu: properties, chapters, trim, metadata and Show in Finder.
-    /// - Parameter source: the listed input file that was right-clicked.
+    /// - Parameters:
+    ///   - source: the listed input file that was right-clicked.
+    ///   - joinTrim: given only by the Joining list: it opens that clip's own trim player. Remuxing's chapters, trim and
+    ///     Advanced actions are then left out, because they would change a Remuxing file and not the clip.
     // @ViewBuilder lets the function body list several views without wrapping them (they become the context menu items).
     // See https://developer.apple.com/documentation/swiftui/view
     @ViewBuilder
-    private func fileMenu(_ source: URL) -> some View {
+    private func fileMenu(_ source: URL, joinTrim: (() -> Void)? = nil) -> some View {
         // Switches to the Properties tab for this file.
         Button("Show Properties") { workflow.showProperties(of: source) }
+        // Joining: this clip's own trim player; the Remuxing actions below do not apply to a clip.
+        if let joinTrim {
+            // Same player as the scissors button on the clip's row.
+            Button("Trim…", action: joinTrim).disabled(workflow.joinTabLocked)
+        } else {
         // Label gains '(edited)' once the user has changed this file's chapters.
         Button(workflow.editedChapters[source] == nil ? "Chapters…" : "Chapters… (edited)") {
             // forRemux: true edits the chapters that will be used in the remux output, not just viewed.
@@ -12209,6 +12217,7 @@ struct MacRemuxHelperApp: App {
             .disabled(!workflow.canAdvanced(source))
             // What it does and does not do.
             .help(AdvancedHelp.tooltip)
+        }
         // Opens the file in the Metadata tab (read-only view unless the user edits).
         Button("View Metadata") { workflow.showMetadata(of: source) }
             // Disabled while a metadata draft is being edited, or when the file type has no metadata tab.
@@ -13231,8 +13240,12 @@ struct MacRemuxHelperApp: App {
                         auroMenu(entry)
                         // Separator.
                         Divider()
-                        // The same file menu used in Remuxing (properties, chapters, metadata, Finder).
-                        fileMenu(clip)
+                        // The file menu of Remuxing (properties, metadata, Finder), with this clip's own trim in place of Remuxing's actions.
+                        fileMenu(clip) {
+                            // Selects the clip so the player opens on it, then shows the trim player (as the scissors button does).
+                            workflow.joinSelection = entry.id
+                            workflow.trimming = TrimTarget(id: entry.id)
+                        }
                     }
                     // Tag ties the row to the list selection.
                     .tag(entry.id)
