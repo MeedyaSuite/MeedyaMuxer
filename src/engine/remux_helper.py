@@ -2206,6 +2206,46 @@ AUDIO_INPUTS = plain_copy.AUDIO_FILES
 
 # Picture-based subtitle formats (Blu-ray PGS, DVD, DVB) that MP4 and MOV cannot hold.
 BITMAP_SUBTITLE_CODECS = {'hdmv_pgs_subtitle', 'dvd_subtitle', 'dvb_subtitle'}
+# Which picture subtitle formats each output can hold exactly as they are (D-547). MP4 can keep DVD pictures (FFmpeg writes them as
+# 'mp4s' with the palette beside them); MOV cannot hold any, and Blu-ray (PGS) and DVB pictures go in neither.
+PICTURES_HELD_AS_THEY_ARE = {'.mp4': frozenset({'dvd_subtitle'}), '.m4v': frozenset({'dvd_subtitle'}), '.mov': frozenset()}
+# The choices of the job key dvdSubtitlesMP4 (D-547): only text, only the original pictures, or both.
+DVD_SUBTITLE_MODES = ('text', 'keep', 'both')
+# What a DVD disc's picture subtitles do when the job says nothing (the owner's own answer, D-547): an MP4 gets both, a MOV gets text.
+DVD_SUBTITLE_DEFAULT_MODE = 'both'
+
+
+# Whether an output type can hold a picture subtitle format exactly as it is. Input: the codec name and the output extension.
+# Output: True or False.
+def holds_pictures_as_they_are(codec, extension):
+    return codec in PICTURES_HELD_AS_THEY_ARE.get(extension.lower(), frozenset())
+
+
+# The mode a job asks for its DVD picture subtitles (D-547). Input: the job (dict) and the output extension. Output: 'text', 'keep' or
+# 'both'. A missing value means the owner's default; MOV cannot keep pictures, so its answer is always 'text' (the pictures go beside
+# the film as a sidecar). A value that is not one of the three raises ValueError.
+def dvd_subtitle_mode(job, extension):
+    if extension.lower() not in PICTURES_HELD_AS_THEY_ARE or not PICTURES_HELD_AS_THEY_ARE[extension.lower()]:
+        return 'text'
+    value = (job or {}).get('dvdSubtitlesMP4', DVD_SUBTITLE_DEFAULT_MODE)
+    if value not in DVD_SUBTITLE_MODES:
+        raise ValueError('The DVD subtitle choice must be text, keep or both.')
+    return value
+
+
+# A short plain statement of what a format and mode will do with a DVD disc's picture subtitles, for the app to show (D-547).
+# Input: the output extension and the mode (None means the default). Output: one sentence.
+def dvd_subtitle_plan_text(extension, mode=None):
+    extension = extension.lower()
+    if extension == '.mkv':
+        return 'The picture subtitles are kept as they are.'
+    mode = mode if mode in DVD_SUBTITLE_MODES else dvd_subtitle_mode({}, extension)
+    if not PICTURES_HELD_AS_THEY_ARE.get(extension):
+        return ('Text subtitles are made from the picture subtitles (colours and formatting kept where possible), and the pictures '
+                'are saved as separate subtitle files (.idx and .sub) beside the film.')
+    return {'text': 'Text subtitles are made from the picture subtitles; the pictures are saved as files beside the film.',
+            'keep': 'The picture subtitles are copied in as they are; no text subtitles are made.',
+            'both': 'The picture subtitles are copied in as they are, and text subtitles are made from them as well.'}[mode]
 
 
 # The ways a packed 3D layout is said in words, by the name FFprobe gives its Matroska StereoMode. The first group has the
@@ -3012,7 +3052,7 @@ def verify_video_signals(source, destination, before, after, planned, expected, 
 
 
 # Reject unsupported track and container combinations before staging the export.
-def check_mux_compatibility(movie, extension, pgs_sidecars=False, writes_layout=True, stereoscopic='auto'):
+def check_mux_compatibility(movie, extension, pgs_sidecars=False, writes_layout=True, stereoscopic='auto', held_pictures=()):
     # APAC (Apple spatial audio) is refused because FFmpeg and MKVToolNix lose its decoder settings.
     library.refuse_apac(movie)
     # DTS:X Profile 2 (DTS-UHD) cannot be copied safely either (D-310).
@@ -3049,9 +3089,11 @@ def check_mux_compatibility(movie, extension, pgs_sidecars=False, writes_layout=
         unsupported = BITMAP_SUBTITLE_CODECS | {'dvb_teletext'}
         # Tracks that cannot go in: a listed subtitle format (unless it is carried as a separate file), or an attachment
         # or a cover picture that is not a QuickTime picture type and cannot be converted.
+        # held_pictures: stream numbers the job keeps exactly as they are (D-547); only a format the container can hold is let through.
         blockers = [s for s in movie['streams'] if (
             s.get('codec_name') in unsupported and not (
-                pgs_sidecars and s.get('codec_name') in BITMAP_SUBTITLE_CODECS))
+                pgs_sidecars and s.get('codec_name') in BITMAP_SUBTITLE_CODECS)
+            and not (s['index'] in held_pictures and holds_pictures_as_they_are(s.get('codec_name'), extension)))
             or (s['codec_type'] == 'attachment' or (s.get('disposition', {}).get('attached_pic')
                                                     and s.get('codec_name') not in QUICKTIME_PICTURES))
             and not converts_cover(s, extension)]
@@ -3573,6 +3615,9 @@ def apple_audio_copy():
 UNREADABLE_DETAILS = 'recording details that could not be read'
 # Recording details the user agreed may be left behind, and how to ask in the interactive workflow.
 detail_approval = {'accepted': set(), 'confirm': None, 'shown': False, 'named': False, 'movie': None}
+# What the last Remuxing-style job found when it read picture subtitles to text (D-547): 'texts' (how many tracks became text) and
+# 'reader_failed' (the reading could not run at all, with its reason). A disc save that runs the job reads this.
+PICTURE_TEXT_RESULT = {}
 
 
 # The title a library package deliberately put in place of the source's own, or None when it kept it.
@@ -7511,7 +7556,7 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
           remove_added_sei=False, sound_placed_later=False, stream_hdr=None, speaker_fallback=None,
           edited_chapters=None, replace_stereo_hints=False, stereoscopic=None, package_follows=False,
           audio_reencode=None, iamf_in_movie=None, make_chapter_pictures=True, picture_source=None,
-          hide_bars_record=None, afd_record=None, afd_wanted=False, hide_bars_skipped=False):
+          hide_bars_record=None, afd_record=None, afd_wanted=False, hide_bars_skipped=False, held_pictures=None, held_pictures_sidecar=False):
     # Replacing the source in place: check it is still the same file.
     if replace_revision is not None:
         # Make the source a Path so the checks below can use its methods.
@@ -7756,8 +7801,12 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
     # The stream indexes of the CEA caption tracks (c608 and c708) that are copied as they are.
     caption_indices = {stream['index'] for stream in preserved_captions}
     # Bitmap subtitle tracks (PGS and the like) that will be saved beside the file.
+    # held_pictures (D-547): picture subtitle tracks copied into the file as they are (DVD pictures in MP4); they are also saved beside
+    # the file only when held_pictures_sidecar is on (the 'both' choice keeps the originals beside the film too).
+    held_pictures = set(held_pictures or ())
     pgs_tracks = [stream for stream in before['streams'] if
-                  not exclude_subtitles and extension in QUICKTIME_EXTENSIONS and pgs_sidecars and stream.get('codec_name') in BITMAP_SUBTITLE_CODECS]
+                  not exclude_subtitles and extension in QUICKTIME_EXTENSIONS and pgs_sidecars and stream.get('codec_name') in BITMAP_SUBTITLE_CODECS
+                  and (held_pictures_sidecar or stream['index'] not in held_pictures)]
     # A sidecar export cannot replace the source.
     if pgs_tracks and replace_revision is not None:
         # Say why, in plain English, and what to do instead.
@@ -7798,7 +7847,7 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
     # out of the check).
     check_mux_compatibility(dict(before, streams=[stream for stream in before['streams']
                                                   if stream['index'] not in excluded | replaced]),
-                            extension, pgs_sidecars, stereoscopic=choice)
+                            extension, pgs_sidecars, stereoscopic=choice, held_pictures=held_pictures)
     # Map stream index to the stream, for quick lookup later.
     source_streams = {stream['index']: stream for stream in before['streams']}
     # Cover pictures are written separately: FFmpeg turns them into video tracks in MKV and drops them from MP4.
@@ -7890,7 +7939,7 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
         # The track's own index.
         stream_index = stream['index']
         # Skip chapter tracks, bitmap subtitles, captions, excluded tracks and covers; they are handled separately.
-        if stream_index in chapter_indices | pgs_indices | caption_indices | excluded | cover_indices:
+        if stream_index in chapter_indices | (pgs_indices - held_pictures) | caption_indices | excluded | cover_indices:
             # Those tracks are handled by their own steps, so they are not given an ordinary map entry here.
             continue
         # The AAC action for this track: None, 'add' or 'replace'.
@@ -10467,6 +10516,9 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
                         if key in result:
                             # Copy the value into the manifest entry.
                             entry[key] = result[key]
+            # DVD pictures are also saved as .idx and .sub files beside the film (D-547).
+            for entry in manifest:
+                write_vobsub_sidecar(sidecars, entry, report)
             # Move the text sidecars in.
             for path, entry in text_sidecars:
                 # Move the text sidecar into the sidecar folder.
@@ -11551,6 +11603,41 @@ def extract_pgs_sidecars(source, movie, tracks, folder):
                 raise RuntimeError(f'{path.name} changed subtitle packets or timestamps.')
     # Return the manifest so the caller can add OCR and review information.
     return manifest
+
+
+# Save a DVD picture subtitle track as VobSub files (.idx and .sub) beside the film (D-547): the form most players and tools open.
+# The exported Matroska copy of the track is unpacked with MKVToolNix; the colour table and the picture size come with it. The
+# Matroska copy stays too, because it is what the export was proved against.
+# Inputs: folder (the sidecar folder), entry (its manifest dict, updated with vobsub_idx and vobsub_sub), say (progress).
+# Output: True when both files were written and checked, else False with a plain line said; nothing half-written is left.
+def write_vobsub_sidecar(folder, entry, say):
+    # Only DVD pictures have a VobSub form.
+    if entry.get('codec') != 'dvd_subtitle':
+        return False
+    extractor = mkv_tool_path('mkvextract')
+    if not extractor:
+        say(f'The DVD subtitle track {entry["source_stream_index"] + 1} could not be saved as .idx and .sub files because MKVToolNix is '
+            'missing; it is kept as a Matroska subtitle file.')
+        return False
+    stem = folder / Path(entry['file']).stem
+    made = [Path(str(stem) + '.idx'), Path(str(stem) + '.sub')]
+    try:
+        # Track 0 is the only track of the exported file.
+        # The index name is given in full: a name with a dot in it (03.fr) would otherwise lose its last part.
+        run(extractor, 'tracks', str(folder / entry['file']), f'0:{made[0]}')
+        # Both files must exist and the index must carry the colour table; the .sub must hold bytes.
+        if not all(path.is_file() for path in made) or made[1].stat().st_size == 0 or \
+                'palette:' not in made[0].read_text(encoding='utf-8', errors='replace').lower():
+            raise RuntimeError('the files written were incomplete')
+    except (OSError, RuntimeError, subprocess.CalledProcessError) as error:
+        for path in made:
+            path.unlink(missing_ok=True)
+        LOG.warning('VobSub files for %s could not be written.', entry['file'], exc_info=True)
+        say(f'The DVD subtitle track {entry["source_stream_index"] + 1} could not be saved as .idx and .sub files ({error}); it is kept '
+            'as a Matroska subtitle file.')
+        return False
+    entry['vobsub_idx'], entry['vobsub_sub'] = made[0].name, made[1].name
+    return True
 
 
 # Collect the source crop margins without changing video geometry.
@@ -23708,16 +23795,26 @@ def app_version_line():
 # Runs one saved queue job (a remux, copy, trim, audio export...) natively, publishes the verified output, and reports progress through MEEDYA_PROGRESS and MEEDYA_STATISTICS lines for the Swift app.
 # Input: job (dict from the app), batch (True for Run Queue mode without prompts). Output: none. Errors: any failure is reported with the stage name and ends with SystemExit(1).
 # Side effects: writes output files, sidecars and logs, may move the original to the Trash, may install HDR tools, prints progress to standard output.
-def run_native_job(job, batch=False):
-    # Open the run log.
-    log_path, handler = start_run_log()
-    # Tell the user where it is.
-    progress(f'Run log: {log_path}')
-    # Show the version and build line on screen too. start_run_log already wrote it to the Run Log, so it is printed here and
-    # not logged a second time.
-    print(app_version_line(), flush=True)
-    # Say which FFmpeg is used.
-    report_ffmpeg_choice()
+def run_native_job(job, batch=False, nested=False):
+    # A job that is a step inside another job (a disc save made as MP4 or MOV, D-547) writes to that job's log, keeps that job's
+    # approvals and watched file as they were, and puts its progress into the last part of the bar.
+    outer = dict(detail_approval, accepted=set(detail_approval['accepted'])) if nested else None
+    outer_watch = job_control.watched() if nested else None
+    if nested:
+        # The outer job owns the log.
+        log_path, handler = None, None
+    else:
+        # Open the run log.
+        log_path, handler = start_run_log()
+        # Tell the user where it is.
+        progress(f'Run log: {log_path}')
+        # Show the version and build line on screen too. start_run_log already wrote it to the Run Log, so it is printed here and
+        # not logged a second time.
+        print(app_version_line(), flush=True)
+        # Say which FFmpeg is used.
+        report_ffmpeg_choice()
+    # What this job found out about reading picture subtitles to text, for a job that runs this one (D-547).
+    PICTURE_TEXT_RESULT.clear()
     # Emit structured statistics separately from the text transcript.
     # Prints a statistics line for the Swift app. Input: phase (name), fields (optional dict). Output: none. Writes one MEEDYA_STATISTICS=<json> line.
     def statistics(phase, fields=None):
@@ -24030,6 +24127,13 @@ def run_native_job(job, batch=False):
         bitmap = [s for s in subtitles if s.get('codec_name') in BITMAP_SUBTITLE_CODECS]
         # Whether the output is MP4/MOV.
         quicktime = extension in QUICKTIME_EXTENSIONS
+        # DVD picture subtitles (D-547): the job's choice, and the tracks copied into an MP4 as they are. The rest of the picture
+        # subtitles go the text-recognition and sidecar way (a 'keep' choice has no text and no sidecar for the kept tracks).
+        dvd_mode = dvd_subtitle_mode(job, extension)
+        held = {s['index'] for s in bitmap if quicktime and include and dvd_mode in ('keep', 'both')
+                and holds_pictures_as_they_are(s.get('codec_name'), extension)}
+        # The picture tracks that still need text recognition or a sidecar.
+        bitmap = [s for s in bitmap if not (s['index'] in held and dvd_mode == 'keep')]
         # Matroska packaging tools, only for MKV when the job packages.
         matroska_tools = matroska_package_tools() if job.get('package', False) and not quicktime else None
         # Print the track list.
@@ -24038,7 +24142,8 @@ def run_native_job(job, batch=False):
         compatible_streams = [stream for stream in movie['streams'] if include or (
             stream['codec_type'] != 'subtitle' and stream.get('codec_tag_string') not in {'c608', 'c708'})]
         # Check the container can hold these streams.
-        check_mux_compatibility(dict(movie, streams=compatible_streams), extension, bool(include and bitmap), stereoscopic=choice)
+        check_mux_compatibility(dict(movie, streams=compatible_streams), extension, bool(include and bitmap), stereoscopic=choice,
+                                held_pictures=held)
         # A trim copies the file first; the chosen track numbers must still mean the same tracks.
         if chosen_reencodes and cut:
             before_cut = {s['index']: (s.get('codec_name'), s.get('channels')) for s in original_movie['streams']}
@@ -24213,6 +24318,9 @@ def run_native_job(job, batch=False):
 
         # Prints a progress fraction (0 to 1) for the app. Input: value. Output: none. A trimmed job maps it into the part after the cut and never lets it go backwards.
         def fraction(value):
+            # A step inside a disc save fills the last half of the bar (the copy and the join came first).
+            if nested:
+                value = 0.5 + 0.49 * value
             # Only trimmed jobs rescale.
             if cut:
                 # A trimmed job's percentage never goes back (D-146); the plain job's own steps are left as they were.
@@ -24262,6 +24370,8 @@ def run_native_job(job, batch=False):
                     draft_pgs_subtitles(ocr, manifest, stage, extension, singalong_results=singalong_made)
                 # Failure.
                 except (OSError, RuntimeError) as error:
+                    # The reading itself could not run at all (a missing reader or tool): a disc save then falls back to MKV (D-547).
+                    PICTURE_TEXT_RESULT['reader_failed'] = str(error)
                     # Tell the user the originals are kept.
                     progress(f'Bitmap OCR could not finish. The original bitmap sidecars will be kept. {error}')
                 # Each manifest entry.
@@ -24323,6 +24433,8 @@ def run_native_job(job, batch=False):
                     if not entry.get('ocr_draft') or entry.get('ocr_unresolved'):
                         # Tell the user.
                         progress(f'Bitmap track {entry["source_stream_index"] + 1} needs OCR review. Its original is kept.')
+            # How many picture subtitle tracks became text (a disc save reads this, D-547).
+            PICTURE_TEXT_RESULT['texts'] = len(drafts) + len(singalong_text)
             # MKV (D-447): with the setting on, an animated sing-along PGS track also gets a text track (ASS, with the disc colours and
             # every colour change) beside its untouched picture original. Only the ASS goes into the file: an MKV job has no sidecar folder.
             if not quicktime and include and bitmap and singalong_step.enabled(os.environ, singalong_step.MKV_ENV):
@@ -24432,7 +24544,7 @@ def run_native_job(job, batch=False):
                             reviewed_subtitles=drafts, subtitle_positions=positions, cea_companions=cea,
                             exclude_subtitles=not include,
                             update_progress=(lambda value: fraction(remux_share * value)) if package else fraction,
-                            bitmap_ocr_results=bitmap_results,
+                            bitmap_ocr_results=bitmap_results, held_pictures=held, held_pictures_sidecar=dvd_mode == 'both',
                             sort_tracks=True, singalong_text=singalong_text or None, confirm_standard_placement=(
                                 None if batch else confirm_standard_subtitle_placement),
                             hdr_conversions=hdr_ops or None, report_statistics=statistics,
@@ -24834,8 +24946,14 @@ def run_native_job(job, batch=False):
         check_steps.end()
         # Close the cleanup stack (removes staging folders).
         conversion.close()
-        # Close the run log.
-        close_run_log(handler)
+        # A step inside another job gives that job back its approvals and watched file; it never closes the outer log.
+        if nested:
+            detail_approval.clear()
+            detail_approval.update(outer)
+            job_control.watch(outer_watch)
+        else:
+            # Close the run log.
+            close_run_log(handler)
 
 
 # Collect properties that must agree before clips can share an output track.
@@ -38465,6 +38583,72 @@ def put_disc_palette(path, folder, palette, languages, say):
     return f'The disc\'s subtitle colours could not be added ({last_error}); the subtitles use default colours.'
 
 
+# Whether the copied pieces of a disc hold picture subtitles (D-547). Input: the kind of disc ('dvd' or 'bluray') and the listing of the
+# first piece (a DVD's lists only say subtitle, because every DVD subtitle is a picture; a Blu-ray's name the codec). Output: True or False.
+def disc_has_picture_subtitles(kind, streams):
+    return any(s.get('codec_type') == 'subtitle' and (kind == 'dvd' or s.get('codec_name') in BITMAP_SUBTITLE_CODECS) for s in streams)
+
+
+# A name beside the wanted one that is not taken: the same name, then "name (2)", "name (3)" and so on. Input: path. Output: path.
+def free_name_beside(path):
+    path = Path(path)
+    candidate, number = path, 2
+    while os.path.lexists(candidate) or os.path.lexists(candidate.with_name(candidate.name + '.subtitles')):
+        candidate = path.with_name(f'{path.stem} ({number}){path.suffix}')
+        number += 1
+    return candidate
+
+
+# Make the MP4 or MOV of a disc whose joined MKV holds picture subtitles (D-547), and publish it. The Remuxing steps are run on the
+# staged MKV: they read the pictures to text (colours and formatting kept as for Blu-ray), copy the DVD pictures into an MP4 as they are
+# when the choice says so, and save the originals beside the film (.idx and .sub files for DVD). When no text can be made at all (the
+# reading tools are missing) and the choice needs text, the joined MKV is published instead under a free name, with a one-line reason.
+# Inputs: the disc job, the staged MKV, the destination the person chose, the job's staging folder, the DVD choice ('text', 'keep' or
+# 'both'), batch, progress. Output: (the path that was saved, a note or None). Side effects: runs a nested job; may raise SystemExit
+# (that job reports its own failure); moves the new files into place.
+def finish_disc_save_with_pictures(job, joined, destination, stage, dvd_mode, batch, say):
+    # One more copy of the film is made here, so the room for it is checked first.
+    require_room(destination.parent, os.path.getsize(joined), 'making the file from the joined copy')
+    made_in = stage / 'final'
+    made_in.mkdir()
+    final = made_in / destination.name
+    native = {'source': str(joined), 'destination': str(final), 'subtitles': True, 'aac': False, 'titles': '', 'package': False,
+              'overwrite': False, 'audio_changes': True, 'lookup': False, 'trickplay': False, 'catalog_artwork': False,
+              'cea_formats': [], 'hdr_streams': [], 'chapterPictures': False, 'dvdSubtitlesMP4': dvd_mode}
+    # The agreed losses of the disc job carry across under the Remuxing names.
+    if 'acceptedLosses' in job:
+        native['accept_metadata_loss'] = job['acceptedLosses']
+    if 'acceptedLossItems' in job:
+        native['accept_losses'] = job['acceptedLossItems']
+    # A nested job that fails has already reported and exits; that passes straight through.
+    run_native_job(native, batch=True, nested=True)
+    found = dict(PICTURE_TEXT_RESULT)
+    # Text is wanted unless the choice is to keep only the pictures; with none made because the reader could not run, the MKV is saved.
+    if dvd_mode != 'keep' and found.get('reader_failed') and not found.get('texts'):
+        saved = free_name_beside(destination.with_suffix('.mkv'))
+        note = (f'The picture subtitles could not be read into text here ({found["reader_failed"].splitlines()[0][:160]}), so the disc was '
+                f'saved as MKV, which keeps them: {saved.name}')
+        say(note)
+        with job_control.unstoppable():
+            library.publish_file(joined, saved)
+        return saved, note
+    # Publish the film and the folder of subtitle files beside it, together: a failure removes what was placed.
+    sidecars = final.with_name(final.name + '.subtitles')
+    placed = destination.with_name(destination.name + '.subtitles')
+    with job_control.unstoppable():
+        if sidecars.is_dir():
+            if os.path.lexists(placed):
+                raise RuntimeError(f'{placed.name} already exists. Nothing was saved.')
+            shutil.move(str(sidecars), str(placed))
+        try:
+            library.publish_file(final, destination)
+        except BaseException:
+            if placed.is_dir():
+                shutil.rmtree(placed, ignore_errors=True)
+            raise
+    return destination, None
+
+
 # Save one version and one angle of a disc as one file: copy the pieces off the disc with our own reader, join the copies with the
 # ordinary join, write the disc's chapters and languages, and publish. The disc, folder or image is never written to, and the
 # image is released before the join starts.
@@ -38499,6 +38683,8 @@ def run_disc_save_job(job, batch=False):
         if not folder.is_dir():
             raise ValueError('The output folder does not exist.')
         extension = destination.suffix.lower()
+        # DVD picture subtitles in MP4 or MOV (D-547): the choice is checked now, before anything is read.
+        dvd_mode = dvd_subtitle_mode(job, extension)
         version_id = str(job.get('version') or '')
         angle = job.get('angle', 1)
         # A job with a scenes list is the person's own path; one without it is a listed version, exactly as before.
@@ -38610,6 +38796,14 @@ def run_disc_save_job(job, batch=False):
             mounts.close()
             at('Joining the copied pieces')
             joined = stage / ('joined' + extension)
+            # Picture subtitles in an MP4 or MOV take the route through a joined MKV: the join keeps every track in it, and the
+            # Remuxing steps then make the text, copy in what the format can hold and save the pictures beside the film (D-547).
+            via_mkv = extension in QUICKTIME_EXTENSIONS and disc_has_picture_subtitles(kind, first)
+            work_extension = '.mkv' if via_mkv else extension
+            if via_mkv:
+                if os.path.lexists(destination.with_name(destination.name + '.subtitles')):
+                    raise ValueError('The subtitle folder already exists beside the chosen name. Choose a new name.')
+                joined = stage / 'joined.mkv'
             join_job = {'sources': [str(path) for path in files], 'destination': str(joined), 'chapterPictures': False,
                         'trims': [dict(trim) for trim in plan['trims']]}
             join_job.update({key: job[key] for key in ('acceptDetailLoss', 'acceptedLosses', 'acceptedLossItems', 'allowPlainChapters')
@@ -38624,9 +38818,9 @@ def run_disc_save_job(job, batch=False):
             # Never leave a track out silently: everything the copies held must be in the saved file (picture subtitles only
             # where the container can hold them; the join says what it leaves out of MP4 and MOV).
             if layout is not None:
-                disc_save.check_nothing_dropped(layout['ids'], saved['streams'], extension == '.mkv')
+                disc_save.check_nothing_dropped(layout['ids'], saved['streams'], work_extension == '.mkv')
             # The disc's own subtitle colours (DVD picture subtitles in MKV).
-            if kind == 'dvd' and extension == '.mkv':
+            if kind == 'dvd' and work_extension == '.mkv':
                 at('Adding the subtitle colours')
                 # A chosen path uses the colours of its first scene's chain.
                 words = plan.get('palette') if custom else next(iter((version.get('palette') or {}).values()), None)
@@ -38643,13 +38837,21 @@ def run_disc_save_job(job, batch=False):
             if document['editions']:
                 chapter_save.apply_to_output(joined, document, chapter_tools(), progress)
             at('Writing the languages')
-            for note in write_disc_languages(joined, extension, languages, progress):
+            for note in write_disc_languages(joined, work_extension, languages, progress):
                 progress(note)
-            # A request to stop waits while the file is put under its name.
-            with job_control.unstoppable():
-                library.publish_file(joined, destination)
+            saved_note = None
+            if via_mkv:
+                at('Making the picture subtitles into text for the ' + extension[1:].upper())
+                destination, saved_note = finish_disc_save_with_pictures(job, joined, destination, stage, dvd_mode, batch, progress)
+            else:
+                # A request to stop waits while the file is put under its name.
+                with job_control.unstoppable():
+                    library.publish_file(joined, destination)
         print('MEEDYA_PROGRESS=1.000', flush=True)
         saved_report = {'destination': str(destination), 'version': version_id, 'angle': angle, 'duration': duration}
+        # A save that had to become an MKV says so (D-543): the app shows this one line.
+        if saved_note:
+            saved_report['note'] = saved_note
         if custom:
             saved_report['scenes'] = len(resolved)
             progress(f'Saved your own path of {len(resolved)} scenes from the disc: {destination}')

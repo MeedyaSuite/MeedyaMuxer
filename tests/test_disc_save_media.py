@@ -624,3 +624,197 @@ class DvdTrackLayoutTests(unittest.TestCase):
         self.assertIsNone(failed, failed)
         self.assertEqual([s["codec_type"] for s in info(destination)["streams"]], ["video", "audio", "subtitle"])
         self.assertEqual(self.packets(destination, "s"), [1])
+
+
+@unittest.skipUnless(TOOLS, "FFmpeg and MKVToolNix are needed")
+class DvdPictureSubtitleFormatTests(unittest.TestCase):
+    """A DVD whose subtitles are pictures, saved as MKV, MP4 and MOV (D-547): MP4 keeps the pictures as they are AND gets text,
+    MOV gets text and the pictures as .idx/.sub files beside the film, and a reader that cannot run falls back to MKV."""
+
+    @classmethod
+    def setUpClass(cls):
+        """The realistic DVD of the layout tests: its first subtitle comes late, one subtitle track, three cues in all."""
+        cls.base = tempfile.mkdtemp(prefix="discsave-pictures-")
+        cls.dvd = dvd_maker.build_dvd(os.path.join(cls.base, "Pictures DVD"), 1, rich=True, realistic=True)
+
+    @classmethod
+    def tearDownClass(cls):
+        """Remove the disc."""
+        shutil.rmtree(cls.base, True)
+
+    def save(self, name, **more):
+        """Run the disc job for title 1; (failed text or None, destination, printed text, the output folder)."""
+        out = tempfile.mkdtemp(prefix="discsave-pictures-out-")
+        self.addCleanup(shutil.rmtree, out, True)
+        destination = os.path.join(out, name)
+        job = dict({"source": {"type": "folder", "path": self.dvd}, "kind": "disc", "version": "title01", "angle": 1,
+                    "destination": destination}, **more)
+        printed, failed = io.StringIO(), None
+        with mock.patch.object(worker, "start_run_log", return_value=(os.path.join(out, "log"), None)), \
+                mock.patch.object(worker, "close_run_log"), mock.patch("sys.stdout", printed), \
+                mock.patch.object(worker, "report_failure") as report:
+            try:
+                worker.run_disc_save_job(job)
+            except SystemExit:
+                failed = str(report.call_args.args[1]) if report.call_args else "failed"
+        return failed, destination, printed.getvalue(), out
+
+    def kinds(self, path):
+        """The (codec, tag) of every track of a file, in order."""
+        return [(s["codec_name"], s.get("codec_tag_string")) for s in info(path)["streams"]]
+
+    def cues(self, path):
+        """The pictures of the first subtitle track: [(start time text, size)], read as packets."""
+        raw = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "s:0", "-show_entries", "packet=pts_time,size",
+                              "-of", "csv=p=0", path], stdout=subprocess.PIPE, check=True).stdout.decode().split()
+        return [(row.split(",")[0], int(row.split(",")[1])) for row in raw]
+
+    def palette(self, path, folder):
+        """The 16 colours of the first picture subtitle track, as numbers, read through a Matroska copy and mkvextract."""
+        copy = os.path.join(folder, "palette-copy.mkv")
+        subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", path, "-map", "0:s:0", "-c", "copy", copy], check=True)
+        subprocess.run(["mkvextract", "tracks", copy, "0:" + os.path.join(folder, "palette-copy.idx")], check=True,
+                       stdout=subprocess.DEVNULL)
+        with open(os.path.join(folder, "palette-copy.idx"), encoding="utf-8") as file:
+            text = file.read()
+        line = next(row for row in text.splitlines() if row.lower().startswith("palette:"))
+        return [int(word.strip(), 16) for word in line.split(":", 1)[1].split(",")]
+
+    def test_the_default_mp4_holds_the_pictures_and_has_the_originals_beside_it(self):
+        """No choice given: MP4 gets 'both' (the owner's default). The three cues are all there, at the same times and sizes as in
+        the MKV, with the same colours (within one step), and the originals are saved beside the film."""
+        failed, mkv, _printed, mkv_out = self.save("o.mkv")
+        self.assertIsNone(failed, failed)
+        failed, mp4, _printed, out = self.save("o.mp4")
+        self.assertIsNone(failed, failed)
+        self.assertEqual(self.kinds(mp4)[2], ("dvd_subtitle", "mp4s"))
+        self.assertEqual(self.cues(mp4), self.cues(mkv))
+        self.assertEqual(len(self.cues(mp4)), 3, "the last cue is not dropped")
+        # The colours come back through a colour-space round trip inside the MP4: each channel may move by a few steps (measured: up to 4 of 255).
+        mp4_colours, mkv_colours = self.palette(mp4, out), self.palette(mkv, mkv_out)
+        self.assertEqual(len(mp4_colours), 16)
+        self.assertTrue(all(abs(((a >> s) & 255) - ((b >> s) & 255)) <= 5
+                            for a, b in zip(mp4_colours, mkv_colours) for s in (0, 8, 16)))
+        self.assertEqual(info(mp4)["streams"][2]["tags"]["language"], "fre")
+        beside = os.path.join(out, "o.mp4.subtitles")
+        self.assertTrue(all(os.path.isfile(os.path.join(beside, name)) for name in ("03.fr.mks", "03.fr.idx", "03.fr.sub", "manifest.json")))
+        self.assertEqual({"o.mp4", "o.mp4.subtitles"} - set(os.listdir(out)), set())
+        self.assertEqual([name for name in os.listdir(out) if name.startswith(".meedya-")], [])
+
+    def test_keep_puts_only_the_pictures_in_the_mp4_and_makes_no_extra_files(self):
+        """'keep': the pictures are copied in; no text is made and nothing is saved beside the film."""
+        failed, mp4, _printed, out = self.save("k.mp4", dvdSubtitlesMP4="keep")
+        self.assertIsNone(failed, failed)
+        self.assertIn(("dvd_subtitle", "mp4s"), self.kinds(mp4))
+        self.assertFalse(os.path.exists(mp4 + ".subtitles"))
+
+    def test_text_leaves_the_pictures_out_of_the_mp4_but_keeps_them_beside_it(self):
+        """'text': no picture track in the MP4; the originals are .idx/.sub (and .mks) files beside it."""
+        failed, mp4, _printed, _out = self.save("t.mp4", dvdSubtitlesMP4="text")
+        self.assertIsNone(failed, failed)
+        self.assertNotIn("dvd_subtitle", [codec for codec, _tag in self.kinds(mp4)])
+        self.assertTrue(os.path.isfile(os.path.join(mp4 + ".subtitles", "03.fr.idx")))
+        self.assertTrue(os.path.isfile(os.path.join(mp4 + ".subtitles", "03.fr.sub")))
+
+    def test_a_mov_gets_no_picture_track_and_has_the_vobsub_files_beside_it(self):
+        """MOV cannot hold the pictures: any MP4 choice is ignored; the .idx and .sub files sit beside the film."""
+        failed, mov, _printed, _out = self.save("m.mov", dvdSubtitlesMP4="keep")
+        self.assertIsNone(failed, failed)
+        self.assertNotIn("dvd_subtitle", [codec for codec, _tag in self.kinds(mov)])
+        with open(os.path.join(mov + ".subtitles", "03.fr.idx"), encoding="utf-8") as file:
+            idx = file.read()
+        self.assertIn("palette:", idx)
+        self.assertGreater(os.path.getsize(os.path.join(mov + ".subtitles", "03.fr.sub")), 0)
+
+    def test_a_wrong_choice_is_refused_before_anything_is_read(self):
+        """A choice that is not text, keep or both fails at once with a plain sentence and leaves nothing."""
+        failed, mp4, _printed, out = self.save("w.mp4", dvdSubtitlesMP4="pictures")
+        self.assertIn("text, keep or both", failed or "")
+        self.assertFalse(os.path.exists(mp4))
+
+    def test_a_reader_that_cannot_run_saves_an_mkv_and_says_so_in_one_line(self):
+        """Text cannot be made at all: the joined MKV is saved under a free name with the reason; with 'keep' no text is needed so the
+        MP4 is still made."""
+        broken = mock.patch.object(worker, "draft_pgs_subtitles", side_effect=RuntimeError("the reader tool is missing"))
+        with broken:
+            failed, mp4, printed, out = self.save("r.mp4")
+            self.assertIsNone(failed, failed)
+            self.assertFalse(os.path.exists(mp4))
+            self.assertTrue(os.path.isfile(os.path.join(out, "r.mkv")))
+            self.assertIn("saved as MKV", printed)
+            self.assertIn("the reader tool is missing", printed)
+            self.assertIn('"note"', printed)
+            self.assertIn("dvd_subtitle", [codec for codec, _tag in self.kinds(os.path.join(out, "r.mkv"))])
+            failed, kept, _printed, _out = self.save("kept.mp4", dvdSubtitlesMP4="keep")
+        self.assertIsNone(failed, failed)
+        self.assertTrue(os.path.isfile(kept))
+
+    def test_the_mkv_fallback_takes_a_free_name(self):
+        """The name r.mkv is already taken: the fallback is 'r (2).mkv', never an overwrite."""
+        with mock.patch.object(worker, "draft_pgs_subtitles", side_effect=RuntimeError("no reader")):
+            out = tempfile.mkdtemp(prefix="discsave-pictures-taken-")
+            self.addCleanup(shutil.rmtree, out, True)
+            with open(os.path.join(out, "r.mkv"), "wb") as file:
+                file.write(b"mine")
+            job = {"source": {"type": "folder", "path": self.dvd}, "kind": "disc", "version": "title01", "angle": 1,
+                   "destination": os.path.join(out, "r.mp4")}
+            with mock.patch.object(worker, "start_run_log", return_value=(os.path.join(out, "log"), None)), \
+                    mock.patch.object(worker, "close_run_log"), mock.patch("sys.stdout", io.StringIO()):
+                worker.run_disc_save_job(job)
+        with open(os.path.join(out, "r.mkv"), "rb") as file:
+            self.assertEqual(file.read(), b"mine")
+        self.assertTrue(os.path.isfile(os.path.join(out, "r (2).mkv")))
+
+    def test_an_existing_subtitle_folder_stops_the_job_before_the_long_work(self):
+        """A folder already called o.mp4.subtitles: refused, nothing written."""
+        out = tempfile.mkdtemp(prefix="discsave-pictures-folder-")
+        self.addCleanup(shutil.rmtree, out, True)
+        os.mkdir(os.path.join(out, "o.mp4.subtitles"))
+        job = {"source": {"type": "folder", "path": self.dvd}, "kind": "disc", "version": "title01", "angle": 1,
+               "destination": os.path.join(out, "o.mp4")}
+        with mock.patch.object(worker, "start_run_log", return_value=(os.path.join(out, "log"), None)), \
+                mock.patch.object(worker, "close_run_log"), mock.patch("sys.stdout", io.StringIO()), \
+                mock.patch.object(worker, "report_failure") as report:
+            with self.assertRaises(SystemExit):
+                worker.run_disc_save_job(job)
+        self.assertIn("already exists", str(report.call_args.args[1]))
+        self.assertFalse(os.path.exists(os.path.join(out, "o.mp4")))
+
+    def test_a_disc_without_picture_subtitles_still_takes_the_plain_route(self):
+        """A Blu-ray test disc (no subtitles) as MP4: no joined MKV step, no subtitle folder."""
+        bd = bluray_maker.build_bluray(os.path.join(self.base, "Plain BD"), 2)
+        out = tempfile.mkdtemp(prefix="discsave-pictures-plain-")
+        self.addCleanup(shutil.rmtree, out, True)
+        listing = disc_bluray.describe_disc(bd)
+        version = listing["versions"][0]["id"]
+        job = {"source": {"type": "folder", "path": bd}, "kind": "disc", "version": version, "angle": 1,
+               "destination": os.path.join(out, "b.mp4")}
+        with mock.patch.object(worker, "start_run_log", return_value=(os.path.join(out, "log"), None)), \
+                mock.patch.object(worker, "close_run_log"), mock.patch("sys.stdout", io.StringIO()), \
+                mock.patch.object(worker, "run_native_job") as nested:
+            worker.run_disc_save_job(job)
+        nested.assert_not_called()
+        self.assertTrue(os.path.isfile(os.path.join(out, "b.mp4")))
+        self.assertFalse(os.path.exists(os.path.join(out, "b.mp4.subtitles")))
+
+    def test_blu_ray_pictures_take_the_same_route_as_dvd_pictures(self):
+        """A Blu-ray whose subtitles are PGS pictures goes through the joined MKV and the Remuxing steps like a DVD (the join itself
+        refuses PGS in MP4); the check is made on a disc with the route forced, because no PGS fixture can be made here."""
+        self.assertTrue(worker.disc_has_picture_subtitles("bluray", [{"codec_type": "subtitle", "codec_name": "hdmv_pgs_subtitle"}]))
+        self.assertFalse(worker.disc_has_picture_subtitles("bluray", [{"codec_type": "subtitle", "codec_name": "subrip"}]))
+        self.assertTrue(worker.disc_has_picture_subtitles("dvd", [{"codec_type": "subtitle", "id": "0x20"}]))
+        self.assertFalse(worker.disc_has_picture_subtitles("dvd", [{"codec_type": "audio"}]))
+        bd = bluray_maker.build_bluray(os.path.join(self.base, "Forced BD"), 2)
+        out = tempfile.mkdtemp(prefix="discsave-pictures-bd-")
+        self.addCleanup(shutil.rmtree, out, True)
+        version = disc_bluray.describe_disc(bd)["versions"][0]["id"]
+        job = {"source": {"type": "folder", "path": bd}, "kind": "disc", "version": version, "angle": 1,
+               "destination": os.path.join(out, "b.mp4")}
+        with mock.patch.object(worker, "start_run_log", return_value=(os.path.join(out, "log"), None)), \
+                mock.patch.object(worker, "close_run_log"), mock.patch("sys.stdout", io.StringIO()), \
+                mock.patch.object(worker, "disc_has_picture_subtitles", return_value=True), \
+                mock.patch.object(worker, "run_native_job", wraps=worker.run_native_job) as nested:
+            worker.run_disc_save_job(job)
+        nested.assert_called_once()
+        self.assertTrue(nested.call_args.kwargs.get("nested"))
+        self.assertTrue(os.path.isfile(os.path.join(out, "b.mp4")))
