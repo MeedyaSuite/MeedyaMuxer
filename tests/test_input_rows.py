@@ -75,10 +75,10 @@ class SourceRules(unittest.TestCase):
         remove = APP[APP.index('func removeSelectedSource()'):]
         self.assertLess(remove.index('firstResponder is NSText'), remove.index('removeSource(source)'))
 
-    def test_command_i_opens_the_options_of_the_selected_row(self):
-        # Scenario: Command-I is a menu item that opens the same sheet as the Edit Options… button, for the selected row.
-        self.assertRegex(APP, r'Button\("Edit Options for Selected File…"\)[\s\S]{0,200}\.keyboardShortcut\("i"\)')
-        self.assertIn('func openEditor(for source: URL)', APP)
+    def test_command_i_shows_the_properties_of_the_selected_row(self):
+        # Scenario: Command-I is a menu item that shows the Properties of the selected row; Edit Options stays on the row button and the menu.
+        self.assertRegex(APP, r'Button\("Show Properties for Selected File"\)[\s\S]{0,200}\.keyboardShortcut\("i"\)')
+        self.assertIn('func showProperties(of source: URL)', APP)
         self.assertIn('Button("Edit Options…") { workflow.openEditor(for: source) }', ROW)
 
     def test_a_removed_row_is_not_left_selected(self):

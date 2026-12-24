@@ -9,7 +9,7 @@ import UniformTypeIdentifiers
 
 extension MacRemuxHelperApp {
     /// One block for every listed file. The first reports its height, so that the list never shows less than a whole row.
-    /// A row can be selected (click, arrow keys); Delete removes the selected one and Command-I opens its options (D-533).
+    /// A row can be selected (click, arrow keys); Delete removes the selected one and Command-I shows its Properties (D-533).
     @ViewBuilder var inputRows: some View {
         // Planned output file names for every runnable source, computed once per refresh and looked up per row.
         let names = workflow.plannedOutputs(workflow.runnable)

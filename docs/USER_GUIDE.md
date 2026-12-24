@@ -76,7 +76,7 @@ Each file in the Input Files list that is an MP4, M4A, M4V or MOV shows a **Web 
 
 Each file in the Input Files list has a **"..." menu** at the right of its row. It holds Show Properties, Chapters, Trim, Advanced, View Metadata and Show in Finder, the same as a right-click on the row. When the window is too narrow for the row's buttons (**Trim…**, **Chapters…**, **Edit Options…**, **Advanced…**, **Queue File** and the remove button), the row **folds** them into the "..." menu, which then also holds **Edit Options…**, **Queue This File** and **Remove from List**, so nothing is out of reach. A wide window shows the buttons as before. A row is locked until its own file has been read, as before.
 
-Click a row to **select** it (it gets an outline). The **Up** and **Down arrow keys** move the selection, **Delete** removes the selected file from the list (the file itself is never deleted), and **Command-I** opens **Edit Options…** for the selected file; the same command is on the **Jobs** menu. **Delete** does nothing while you are typing in an output name box, so it can never remove a row while you correct a name. This was checked on stand-in rows in a window that was never shown, at four widths, and on the source; the keys were not pressed on a real window.
+Click a row to **select** it (it gets an outline). The **Up** and **Down arrow keys** move the selection, **Delete** removes the selected file from the list (the file itself is never deleted), and **Command-I** shows the **Properties** of the selected file; the same command is on the **Jobs** menu. **Edit Options…** stays on the row's button and its **…** menu. **Delete** does nothing while you are typing in an output name box, so it can never remove a row while you correct a name. This was checked on stand-in rows in a window that was never shown, at four widths, and on the source; the keys were not pressed on a real window.
 
 ### Adding folders, and files that cannot be used
 
@@ -1199,7 +1199,7 @@ On macOS 27.3 or later, MeedyaMuxer can show the running job in the menu bar (it
 ## Keyboard shortcuts
 
 - **Command-O**: open or add files
-- **Up** and **Down arrow keys**, **Delete**, **Command-I**: in the Remuxing list, select a file, remove the selected file from the list, and open its options
+- **Up** and **Down arrow keys**, **Delete**, **Command-I**: in the Remuxing list, select a file, remove the selected file from the list, and show its Properties
 - **Command-1** to **Command-5**: Remuxing, Joining, Queue, Properties, Metadata
 - **Shift-Command-A**: queue ready files
 - **Command-R**: run the queue

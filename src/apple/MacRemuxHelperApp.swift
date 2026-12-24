@@ -3058,7 +3058,7 @@ final class Workflow: ObservableObject {
     private var droppedNoteShowing = 0
     /// The one quiet line naming what was skipped by the last add, shown under the tabs on every tab (D-546). Nil when there is none.
     @Published var droppedNote: String?
-    /// The Input Files row that is selected (a click or the arrow keys); Delete removes it and Command-I opens its options (D-533).
+    /// The Input Files row that is selected (a click or the arrow keys); Delete removes it and Command-I shows its Properties (D-533).
     @Published var selectedSource: URL?
     /// The row the keyboard moved the selection to, which then takes the keyboard focus so the next arrow key works.
     @Published var keyboardFocusRow: URL?
@@ -4721,11 +4721,11 @@ final class Workflow: ObservableObject {
         editor = QueueEditorSelection(source: source)
     }
 
-    /// Command-I: open the options of the selected row. True when there is such a row and it can be opened.
-    var canEditSelectedSource: Bool {
-        // A listed, read row, and no job running over the options.
+    /// Command-I: show the Properties of the selected row. True when there is a selected row still in the list and no options sheet open.
+    var canShowPropertiesOfSelectedSource: Bool {
+        // A listed row, and no options sheet open over the window.
         guard let source = selectedSource, sources.contains(source) else { return false }
-        return inspections[source] != nil && editor == nil
+        return editor == nil
     }
 
     func removeSource(_ source: URL) {
@@ -5361,7 +5361,7 @@ final class Workflow: ObservableObject {
 
     /// Open a listed file on the Properties tab.
     /// - Parameter source: the file to show. The Properties tab reads it when it appears (see showPendingFile).
-    fileprivate func showProperties(of source: URL) {
+    func showProperties(of source: URL) {
         // Put the file in the waiting slot.
         pendingProperties = source
         // Switch tabs.
@@ -11086,12 +11086,12 @@ private struct AppCommands: Commands {
         }
         // The Jobs menu: start, queue, join, stop and housekeeping commands.
         CommandMenu("Jobs") {
-            // Command-I opens the options of the row selected in the Remuxing list (D-533).
-            Button("Edit Options for Selected File…") {
-                if let source = workflow.selectedSource { workflow.openEditor(for: source) }
+            // Command-I shows the Properties of the row selected in the Remuxing list (D-533).
+            Button("Show Properties for Selected File") {
+                if let source = workflow.selectedSource { workflow.showProperties(of: source) }
             }
             .keyboardShortcut("i")
-            .disabled(editing || workflow.tab != .remuxing || !workflow.canEditSelectedSource)
+            .disabled(editing || workflow.tab != .remuxing || !workflow.canShowPropertiesOfSelectedSource)
             Divider()
             // Run the current files now. Needs `canRemuxNow` (ready files, tools present, nothing running).
             Button("Remux Now") { workflow.remuxNow() }
