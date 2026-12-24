@@ -64,7 +64,7 @@ class Faults(unittest.TestCase):
         self.assertIn('fileMenu(clip) {', APP)
         menu = body(APP, 'func fileMenu(_ source: URL, joinTrim: (() -> Void)? = nil) -> some View {')
         # With joinTrim the Remuxing actions (chapters, trim of a remux file, Advanced) are in the other branch.
-        self.assertLess(menu.index('if let joinTrim'), menu.index('trimmingRemux'))
+        self.assertLess(menu.index('if let joinTrim'), menu.index('openTrim(of'))
         self.assertLess(menu.index('} else {'), menu.index('Chapters…'))
         self.assertLess(menu.index('Chapters…'), menu.index('Advanced…'))
 

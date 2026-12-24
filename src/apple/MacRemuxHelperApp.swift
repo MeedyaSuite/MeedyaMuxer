@@ -2802,7 +2802,7 @@ final class Workflow: ObservableObject, ListUndoSource {
     private var pendingProperties: URL?
     private var pendingMetadata: URL?
     // The chapter editor, and the chapters edited for a remux (by source file), written into its new output.
-    @Published fileprivate var chapterTarget: ChapterTarget? { didSet { syncClaims() } }
+    @Published fileprivate var chapterTarget: ChapterTarget? { didSet { syncClaims(); questionGateMayHaveOpened() } }
     @Published var editedChapters: [URL: ChapterDocument] = [:]
     // The per-file choice "make pictures for chapters without one" from the chapter editor (D-370); absent means the setting. Not remembered for other files.
     @Published var chapterPictureChoice: [URL: Bool] = [:]
@@ -2915,7 +2915,7 @@ final class Workflow: ObservableObject, ListUndoSource {
     // The clip highlighted in the list.
     @Published fileprivate var joinSelection: UUID?
     // The clip open in the trim player.
-    @Published fileprivate var trimming: TrimTarget?
+    @Published fileprivate var trimming: TrimTarget? { didSet { questionGateMayHaveOpened() } }
     // Start and End typed for each clip.
     @Published fileprivate var joinRanges: [UUID: ClipRange] = [:] {
         // Only a real change clears the start notes.
@@ -2923,7 +2923,7 @@ final class Workflow: ObservableObject, ListUndoSource {
     }
     // An optional section for each file of the Remux list (D-154), and the file open in the trim player.
     @Published var remuxRanges: [URL: ClipRange] = [:]
-    @Published var trimmingRemux: RemuxTrimTarget?
+    @Published var trimmingRemux: RemuxTrimTarget? { didSet { questionGateMayHaveOpened() } }
     // Whether Start and End are in time or frames.
     @Published fileprivate var joinUnit = SavedChoices.choice(SavedChoices.joinUnit, from: ["time", "frames"]) {
         // Persist the unit.
@@ -3047,7 +3047,7 @@ final class Workflow: ObservableObject, ListUndoSource {
             return "the chapter editor is open or has chapters waiting"
         }
         // A file window is open.
-        if trimming != nil || editor != nil { return "a window for a file is open" }
+        if trimming != nil || trimmingRemux != nil || editor != nil { return "a window for a file is open" }
         // Metadata edits are unsaved.
         if metadataDraft.editing || metadataDraft.hasEdits { return "metadata changes are not saved" }
         // Nothing blocks the move.
@@ -3121,6 +3121,8 @@ final class Workflow: ObservableObject, ListUndoSource {
     private var statusBeforeQuestion: String?
     /// The status line's words while a question is open.
     private static let questionStatus = "A lookup question is waiting for you"
+    /// The status line's words while a question or the next job waits behind a window of the app that is open (D-528).
+    private static let editorWaitStatus = "Waiting for you: close the editor to continue"
     /// Files whose cosmetic details the setting agreed to, for the jobs about to be made.
     private var agreedBySetting: Set<URL> = []
     // Latest FFmpeg figures for the running job.
@@ -3194,7 +3196,7 @@ final class Workflow: ObservableObject, ListUndoSource {
     @Published var customNames: [URL: String] = [:]
 
     // The per-file options editor that is open, if any.
-    @Published var editor: QueueEditorSelection?
+    @Published var editor: QueueEditorSelection? { didSet { questionGateMayHaveOpened() } }
     // Working copy of options being edited in the editor, applied on confirmation.
     @Published var draft = QueueOptions()
     /// The "Use for Other Files…" sheet opened from a file's row menu (D-532): the file whose saved changes are copied.
@@ -3387,6 +3389,31 @@ final class Workflow: ObservableObject, ListUndoSource {
 
     /// The files of the waiting jobs and of the running one, for the clash rule.
     private var queuedFiles: [QueueFiles] { (pendingJobs + (activeJob.map { [$0] } ?? [])).map(\.files) }
+    /// The files of the jobs that wait or are stopped for review (not the running one), for the file-use rules (D-528).
+    private var waitingFiles: [QueueFiles] { pendingJobs.map(\.files) + stoppedReviews.map(\.job.files) }
+
+    /// True when Trim and Chapters of the input list may be used: nothing runs, or a queue runs (D-528). A job run from a tab does not count.
+    var editsAllowedNow: Bool { !running || queueRunning }
+
+    /// Why a listed file may not be opened for Trim or Chapters now, or nil: the running job uses it, or a waiting or running job
+    /// would move it to the Trash or replace it (D-528). `replacing` is true for the editor that rewrites the file itself.
+    func fileUseRefusal(_ file: URL, replacing: Bool) -> String? {
+        FileUseRules.openRefusal(file: file, running: activeJob?.files, waiting: waitingFiles, replacing: replacing)
+    }
+
+    /// Says a refusal on the status line and in the Run Log.
+    private func sayRefusal(_ words: String) {
+        status = words
+        transcript.append(words + "\n")
+    }
+
+    /// Opens the Trim window of the input list on a file, unless a job of the queue uses it (D-528).
+    func openTrim(of source: URL) {
+        guard editsAllowedNow else { return }
+        if let words = fileUseRefusal(source, replacing: false) { sayRefusal(words); return }
+        trimmingRemux = RemuxTrimTarget(clip: JoinClip(url: source))
+    }
+
     /// The sizes of the running job's source and of those waiting, for the whole queue's time left.
     /// Bytes of the running job's source and the total of those waiting; nil unless a multi-job queue run is under way, so the whole-queue estimate is only shown when it makes sense.
     fileprivate var queueBytes: (current: Double, waiting: Double)? {
@@ -5661,7 +5688,10 @@ final class Workflow: ObservableObject, ListUndoSource {
     /// - Parameters: source the file; forRemux true to edit the chapters the next remux will write, false to edit the file's own chapters in place. Does nothing while busy or when the worker is missing.
     func showChapters(of source: URL, forRemux: Bool) {
         // The chapter editor runs the worker, so it needs the script and an idle app.
-        guard let script = engine, !running, !inspecting, !joining else { return }
+        // While a queue runs, the chapters of a listed file (for the next remux) may be edited; a file's own chapters may not (D-528).
+        guard let script = engine, forRemux ? editsAllowedNow : !running, !inspecting, !joining else { return }
+        // A file a job of the queue uses stays as it is (D-528).
+        if let words = fileUseRefusal(source, replacing: !forRemux) { sayRefusal(words); return }
         // The editor claims its file, so one another copy is using is not opened (D-326).
         if let words = claimRefusal([.init(path: source.path, role: .editor, what: "the chapter editor")]) {
             status = words
@@ -5689,6 +5719,9 @@ final class Workflow: ObservableObject, ListUndoSource {
             target.queueClash = { [weak self] file in
                 // No workflow, no queue to ask.
                 guard let self else { return nil }
+                // A job that claimed the file since the editor opened, or a file that has gone, refuses the save and keeps the edits (D-528).
+                if let words = FileUseRules.saveRefusal(file: file, jobs: self.queuedFiles + self.stoppedReviews.map(\.job.files),
+                                                        exists: FileManager.default.fileExists(atPath: file.path), replacing: true) { return words }
                 // The file is read and replaced, as a queued job that replaces it would.
                 return QueueJobRules.clash(new: QueueFiles(inputs: [file], removes: [file]), existing: self.queuedFiles + self.stoppedReviews.map(\.job.files))
                     .map(QueueJobRules.clashMessage)
@@ -6480,6 +6513,29 @@ final class Workflow: ObservableObject, ListUndoSource {
         }
         // A fresh question, with the app behind another one: ask for attention, never take the front.
         if arrival == .opened, let question = catalogAsk.question { askForAttention(file: question.file) }
+        // A question cannot show over an open editor or trim window: say so, and bounce the Dock, so the queue is not waiting silently (D-528).
+        if isOpen && !catalogSheetVisible {
+            status = Self.editorWaitStatus
+            if !NSApplication.shared.isActive { NSApplication.shared.requestUserAttention(.criticalRequest) }
+        }
+    }
+
+    /// A window of the app has closed: when a question was waiting behind it, the question's own words replace "close the editor".
+    private func questionGateMayHaveOpened() {
+        if status == Self.editorWaitStatus, catalogSheetVisible { status = Self.questionStatus }
+    }
+
+    /// True when a window of the app that would be disturbed by this job starting is open on one of its files: a file the job
+    /// moves or replaces, or (for the editor that rewrites the file itself) one it reads (D-528).
+    private func editorHolds(_ job: QueuedRemux) -> Bool {
+        var held = false
+        if let target = chapterTarget {
+            held = FileUseRules.startBlocked(job: job.files, openFiles: [target.source], replacing: target.purpose == .replaceFile)
+        }
+        if !held, let trim = trimmingRemux {
+            held = FileUseRules.startBlocked(job: job.files, openFiles: [trim.clip.url], replacing: false)
+        }
+        return held
     }
 
     /// Bounces the Dock icon until the person comes back and posts one notification, but only when the app is not in front.
@@ -6689,7 +6745,7 @@ final class Workflow: ObservableObject, ListUndoSource {
         // Unsaved tag edits.
         if metadataDraft.editing || metadataDraft.hasEdits { return "metadata changes are not saved" }
         // A trim window or an options sheet for a file is open.
-        if trimming != nil || editor != nil { return "a window for a file is open" }
+        if trimming != nil || trimmingRemux != nil || editor != nil { return "a window for a file is open" }
         // Sleep, restart or shut down would end the other copy's work (D-326).
         if let other = ThisCopy.finishBlocker { return other }
         // Nothing is holding work.
@@ -9287,6 +9343,15 @@ final class Workflow: ObservableObject, ListUndoSource {
             var timeMachineNowAnswer: TimeMachineAnswer? = nil
             // Continue while a single job remains or, in a queue run, jobs are waiting.
             while !next.isEmpty || (includesWaiting && !pendingJobs.isEmpty) {
+                // The job about to start is looked at again against the open windows: one that would trash or replace a file being
+                // edited waits until the window is closed, with a line saying so and one Dock bounce (D-528).
+                var bounced = false
+                while let upcoming = next.first ?? (includesWaiting ? pendingJobs.first : nil), editorHolds(upcoming), !stopRequested {
+                    status = Self.editorWaitStatus
+                    if !bounced, !NSApplication.shared.isActive { NSApplication.shared.requestUserAttention(.criticalRequest) }
+                    bounced = true
+                    try? await Task.sleep(nanoseconds: 1_000_000_000)
+                }
                 // Take the file's own jobs first, in order, then remove from the front of the waiting list.
                 let job = next.isEmpty ? pendingJobs.removeFirst() : next.removeFirst()
                 aloneNext = next
@@ -11727,8 +11792,8 @@ struct MacRemuxHelperApp: App {
             // forRemux: true edits the chapters that will be used in the remux output, not just viewed.
             workflow.showChapters(of: source, forRemux: true)
         }
-        // Needs idle app and a finished inspection of this file (the chapter list comes from it).
-        .disabled(workflow.running || workflow.inspecting || workflow.inspections[source] == nil)
+        // Needs an idle app or a running queue (D-528) and a finished inspection of this file (the chapter list comes from it).
+        .disabled(!workflow.editsAllowedNow || workflow.inspecting || workflow.inspections[source] == nil)
         // Offer a way back only if the user has edited the chapters.
         if workflow.editedChapters[source] != nil {
             // Removing the stored edit makes the remux use the file's own chapters again.
@@ -11742,10 +11807,10 @@ struct MacRemuxHelperApp: App {
         // Label gains '(set)' once a trim range exists for this file.
         Button(workflow.trimRange(source) == nil ? "Trim…" : "Trim… (set)") {
             // Opens the trim sheet for this file (RemuxTrimTarget wraps it as a JoinClip, the same type Joining uses).
-            workflow.trimmingRemux = RemuxTrimTarget(clip: JoinClip(url: source))
+            workflow.openTrim(of: source)
         }
-        // Needs idle app and a finished inspection (duration and frame rate are needed to trim).
-        .disabled(workflow.running || workflow.isUnsettled(source) || workflow.inspections[source] == nil)
+        // Needs an idle app or a running queue (D-528) and a finished inspection (duration and frame rate are needed to trim).
+        .disabled(!workflow.editsAllowedNow || workflow.isUnsettled(source) || workflow.inspections[source] == nil)
         // Offer Clear Trim only when a trim is set.
         if workflow.trimRange(source) != nil {
             // Removes this file's stored trim range so the whole file is remuxed.

@@ -250,3 +250,63 @@ enum PutBack {
         return .allowed
     }
 }
+
+/// Whether Trim and Chapters may be used on a file while a queue runs, and whether an editor's save may go ahead (D-528).
+/// The other copies of the app are kept out by FileClaims; these rules cover the jobs of this copy.
+enum FileUseRules {
+    /// The sentence for a file the running job reads or writes.
+    static func runningWords(_ file: URL) -> String {
+        "The running job is using \(file.lastPathComponent). Wait for it to finish, or choose a file it is not using."
+    }
+
+    /// The sentence for a file a job would move to the Trash or replace.
+    static func goneWords(_ file: URL) -> String {
+        "A job in the queue would move \(file.lastPathComponent) to the Trash or replace it, so it cannot be edited now."
+    }
+
+    /// The sentence for a save that the queue now forbids; the edits stay in the editor.
+    static func saveWords(_ file: URL) -> String {
+        "Not saved: a job in the queue now uses \(file.lastPathComponent). Your edits are kept; save again when the queue is done."
+    }
+
+    /// The sentence for a save whose file has gone.
+    static func missingWords(_ file: URL) -> String {
+        "Not saved: \(file.lastPathComponent) is no longer where it was. Your edits are kept."
+    }
+
+    /// True when the job touches the file in any way (reads it, moves it or replaces it).
+    private static func uses(_ job: QueueFiles, _ file: URL) -> Bool {
+        let name = QueueJobRules.key(file)
+        return (job.inputs + job.removes).contains { QueueJobRules.key($0) == name }
+    }
+
+    /// True when the job moves the file to the Trash or replaces it.
+    private static func removes(_ job: QueueFiles, _ file: URL) -> Bool {
+        let name = QueueJobRules.key(file)
+        return job.removes.contains { QueueJobRules.key($0) == name }
+    }
+
+    /// Why a file may not be opened for Trim or Chapters now, or nil.
+    /// - Parameters: `running` the job running now (nil when none); `waiting` the jobs that wait or stopped for review;
+    ///   `replacing` true when the editor would rewrite the file itself (Chapters in place), so any job reading it also blocks.
+    static func openRefusal(file: URL, running: QueueFiles?, waiting: [QueueFiles], replacing: Bool) -> String? {
+        if let running, uses(running, file) { return runningWords(file) }
+        for job in waiting + (running.map { [$0] } ?? []) where removes(job, file) { return goneWords(file) }
+        if replacing, waiting.contains(where: { uses($0, file) }) { return goneWords(file) }
+        return nil
+    }
+
+    /// Why an editor's save must be refused now, or nil. Checked again at save time, because a job may have claimed the file
+    /// since the editor opened. `exists` is whether the file is still on the disk.
+    static func saveRefusal(file: URL, jobs: [QueueFiles], exists: Bool, replacing: Bool) -> String? {
+        if !exists { return missingWords(file) }
+        if jobs.contains(where: { removes($0, file) || (replacing && uses($0, file)) }) { return saveWords(file) }
+        return nil
+    }
+
+    /// True when `job` would start while an editor is open on a file it moves, replaces, or (for an in-place editor) reads;
+    /// the job then waits until the editor is closed.
+    static func startBlocked(job: QueueFiles, openFiles: [URL], replacing: Bool) -> Bool {
+        openFiles.contains { removes(job, $0) || (replacing && uses(job, $0)) }
+    }
+}

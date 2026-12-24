@@ -284,9 +284,9 @@ extension MacRemuxHelperApp {
     /// The buttons at the right of an input row: Trim, Chapters, Edit Options, Advanced, Queue File and Remove.
     @ViewBuilder func inputRowButtons(_ source: URL) -> some View {
         // Opens the trim sheet; RemuxTrimTarget wraps the file as a JoinClip, the same type Joining uses, so one trim player serves both.
-        Button("Trim…") { workflow.trimmingRemux = RemuxTrimTarget(clip: JoinClip(url: source)) }
+        Button("Trim…") { workflow.openTrim(of: source) }
             // Disabled until inspected, while running or inspecting, or when the target format copies the file whole (copiesWhole), because a section cannot be cut from a whole-file copy.
-            .disabled(workflow.inspections[source] == nil || workflow.running
+            .disabled(workflow.inspections[source] == nil || !workflow.editsAllowedNow
                       || workflow.inspections[source]?.copiesWhole(workflow.effectiveOptions(for: source).format) == true)
             // Tooltip: the trim always produces a separate file and the sound is copied unchanged (no re-encode).
             .help("Keep only a section of this file. The new file is always a separate one, and the sound is copied exactly.")
@@ -294,8 +294,8 @@ extension MacRemuxHelperApp {
             .accessibilityLabel("Trim \(source.lastPathComponent) to a section")
         // Opens the chapter editor for the chapters that will go into the new file (forRemux: true).
         Button("Chapters…") { workflow.showChapters(of: source, forRemux: true) }
-            // Needs a finished inspection (chapters come from it) and an idle app.
-            .disabled(workflow.inspections[source] == nil || workflow.running)
+            // Needs a finished inspection (chapters come from it) and an idle app or a running queue (D-528).
+            .disabled(workflow.inspections[source] == nil || !workflow.editsAllowedNow)
             // VoiceOver label naming the file.
             .accessibilityLabel("Edit the chapters of the new file made from \(source.lastPathComponent)")
         // Opens the per-file options sheet.
