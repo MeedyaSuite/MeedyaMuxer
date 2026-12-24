@@ -91,4 +91,37 @@ enum OptionResolver {
         // The same rule as a saved sheet, with the batch as the starting point.
         recorded(earlier: nil, before: batch, after: full, fields: fields)
     }
+
+    /// The names of the options a record changes, in the field table's order (for the "Custom" tooltip and the copy sheet).
+    static func changedNames<Options>(_ record: OptionOverride<Options>, fields: [OptionField<Options>]) -> [String] {
+        // Field order keeps the list steady from one look to the next (a Set has no order).
+        fields.map(\.name).filter { record.changed.contains($0) }
+    }
+
+    /// What copying one file's own changes onto another file gives (D-532). Only options the person changed are carried; an option
+    /// that `skip` says cannot be copied sensibly is left out and named in `leftOut`. The other file's own earlier changes stay,
+    /// except where the copied ones replace them.
+    /// - Parameters:
+    ///   - source: the changes of the file being copied from.
+    ///   - earlier: the record the other file already has, or nil.
+    ///   - fields: the field table.
+    ///   - skip: asked with an option's name and the source's values; true means "do not copy this".
+    /// - Returns: the other file's new record (nil when it still has no changes) and the names that were left out.
+    static func carried<Options>(from source: OptionOverride<Options>, onto earlier: OptionOverride<Options>?,
+                                 fields: [OptionField<Options>], skip: (String, Options) -> Bool)
+        -> (record: OptionOverride<Options>?, leftOut: [String]) {
+        // Start from the other file's record, or an empty one that borrows the source's values.
+        var record = earlier ?? OptionOverride(changed: [], values: source.values)
+        var leftOut: [String] = []
+        // Walk the field table so the order is always the same.
+        for field in fields where source.changed.contains(field.name) {
+            // A choice tied to one file's own tracks is not copied.
+            if skip(field.name, source.values) { leftOut.append(field.name); continue }
+            // Carry the name and the value.
+            record.changed.insert(field.name)
+            field.copy(source.values, &record.values)
+        }
+        // No record at all when nothing is changed.
+        return (record.isEmpty ? nil : record, leftOut)
+    }
 }

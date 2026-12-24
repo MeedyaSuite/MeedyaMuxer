@@ -27,6 +27,12 @@ struct QueueFileEditor: View {
     let preview: (QueueOptions, String?) -> PlannedOutput?
     // Called with the typed name (nil to go back to the automatic name).
     let saveName: (String?) -> Void
+    /// "Use for Other Files…" (D-532): what this file's changes would be (given the sheet's working copy), the other listed files, and the copy.
+    let copyRecord: (QueueOptions) -> FileOverride?
+    let otherFiles: [(file: URL, ready: Bool)]
+    let copyTo: (FileOverride, [URL]) -> [URL: [String]]
+    /// The "Use for Other Files…" sheet, open while it is set.
+    @State private var copyOffer: FileOverride?
     // The name typed in the field, if any; only kept when the person types one.
     @State private var typedName: String? = nil
     /// Set when a format change made the Stereoscopic choice not allowed and it went back to Auto; shown under the menu.
@@ -355,6 +361,11 @@ struct QueueFileEditor: View {
             HStack {
                 // Remove this file's override so it uses the batch defaults again, then close.
                 Button("Use Batch Defaults") { apply(nil); dismiss() }
+                // Copy this file's own changes to other files the person ticks (D-532); needs another file and a change to copy.
+                Button("Use for Other Files…") { copyOffer = copyRecord(options) }
+                    .disabled(otherFiles.isEmpty || copyRecord(options) == nil)
+                    .help(otherFiles.isEmpty ? "There is no other file in the list."
+                          : "Give other files the options you changed for this one. Choices tied to this file's own tracks are not copied.")
                 // Space between the left button and the others.
                 Spacer()
                 // Close without saving; the Escape key does the same.
@@ -372,5 +383,69 @@ struct QueueFileEditor: View {
         .onAppear { typedName = initialName }
         // Lets the user resize the sheet; the size is remembered under 'queueFileOptions' (see ResizableSheet.swift).
         .resizableSheet(minWidth: 560, minHeight: 680, autosaveName: "queueFileOptions")
+        // The tick list for Use for Other Files… (D-532).
+        .sheet(isPresented: Binding(get: { copyOffer != nil }, set: { if !$0 { copyOffer = nil } })) {
+            if let record = copyOffer {
+                UseForOtherFilesSheet(source: source, record: record, files: otherFiles, copy: copyTo)
+            }
+        }
+    }
+}
+
+/// The sheet behind "Use for Other Files…" (D-532): says what will be copied and what will not, and lists the other files with ticks.
+struct UseForOtherFilesSheet: View {
+    /// The file the options come from.
+    let source: URL
+    /// The changes being copied.
+    let record: FileOverride
+    /// The other listed files; a file not read yet cannot be ticked.
+    let files: [(file: URL, ready: Bool)]
+    /// Does the copy; returns what was left out for each file.
+    let copy: (FileOverride, [URL]) -> [URL: [String]]
+    /// The files ticked.
+    @State private var ticked: Set<URL> = []
+    @Environment(\.dismiss) private var dismiss
+
+    /// What is copied, in plain words, in the field table's order, leaving out what is never copied.
+    private var copied: [String] {
+        OptionResolver.changedNames(record, fields: QueueOptions.fields)
+            .filter { !QueueOptions.isTiedToOwnTracks($0, record.values) }.compactMap { QueueOptions.optionLabels[$0] }
+    }
+
+    /// What is never copied, said once: the changes this file has that are tied to its own tracks, and the things that are not options.
+    static let notCopiedNotice = "Not copied: choices for single tracks (HDR choices for one video track, sound re-encodes, ALAC donor tracks), "
+        + "the channels chosen from a recording, a picture shape chosen by number, typed output names, trims and chapters."
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            // Heading naming the file.
+            Text("Use for Other Files").font(.headline)
+            Text("Give the files you tick the options you changed for \(source.lastPathComponent). Their other options stay as they are.")
+                .font(.callout)
+            // What will be copied.
+            Text("Copied: " + (copied.isEmpty ? "nothing" : copied.joined(separator: ", ")) + ".").font(.callout)
+            // What will not.
+            Text(Self.notCopiedNotice).font(.caption).foregroundStyle(.secondary)
+            // The files with ticks.
+            List(files, id: \.file) { entry in
+                Toggle(isOn: Binding(get: { ticked.contains(entry.file) },
+                                     set: { on in if on { ticked.insert(entry.file) } else { ticked.remove(entry.file) } })) {
+                    Text(entry.file.lastPathComponent + (entry.ready ? "" : " (still being read)")).lineLimit(1).truncationMode(.middle)
+                }
+                .disabled(!entry.ready)
+            }
+            .frame(minHeight: 140)
+            .accessibilityLabel("Other files")
+            HStack {
+                Button("Tick All") { ticked = Set(files.filter(\.ready).map(\.file)) }
+                Spacer()
+                Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
+                // Copies to the ticked files, in the list's order.
+                Button("Copy Options") { _ = copy(record, files.map(\.file).filter(ticked.contains)); dismiss() }
+                    .keyboardShortcut(.defaultAction).disabled(ticked.isEmpty || copied.isEmpty)
+            }
+        }
+        .padding(20)
+        .frame(minWidth: 460, minHeight: 360)
     }
 }

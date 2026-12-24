@@ -81,6 +81,24 @@ struct OptionResolverCheck {
         let restored = OptionResolver.recorded(full: Toy(format: "MOV", keep: false, replace: true, tracks: []), against: batch, fields: fields)
         check(restored?.changed == ["replace"], "a restored job records only the differences")
 
+        // 9. Copying one file's changes onto another file (D-532): only the person's own changes travel, a skipped one is named,
+        // the other file's own earlier changes stay unless replaced, and nothing changed leaves no record.
+        let mine = OptionResolver.recorded(earlier: nil, before: batch,
+                                           after: Toy(format: "MKV", keep: batch.keep, replace: true, tracks: [4]), fields: fields)!
+        check(OptionResolver.changedNames(mine, fields: fields) == ["format", "replace", "tracks"], "changed names come in field-table order")
+        let skipTracks: (String, Toy) -> Bool = { name, _ in name == "tracks" }
+        let carried = OptionResolver.carried(from: mine, onto: nil, fields: fields, skip: skipTracks)
+        check(carried.record?.changed == ["format", "replace"], "a choice that cannot be copied is not carried")
+        check(carried.leftOut == ["tracks"], "the skipped choice is named")
+        let others = OptionResolver.recorded(earlier: nil, before: batch, after: Toy(format: batch.format, keep: !batch.keep, replace: batch.replace, tracks: []), fields: fields)
+        let merged = OptionResolver.carried(from: mine, onto: others, fields: fields, skip: skipTracks)
+        check(merged.record?.changed == ["format", "keep", "replace"], "the other file's own change stays")
+        check(merged.record.map { OptionResolver.resolve(batch: batch, override: $0, fields: fields).keep == !batch.keep } == true, "its own value stays")
+        check(merged.record.map { OptionResolver.resolve(batch: batch, override: $0, fields: fields).format == "MKV" } == true, "the copied value applies")
+        check(OptionResolver.carried(from: mine, onto: nil, fields: fields, skip: { _, _ in true }).record == nil, "everything skipped: no record")
+        // The source record is not changed by the copy.
+        check(mine.changed == ["format", "replace", "tracks"], "the source record is left as it was")
+
         if failures == 0 { print("OK") } else { print("\(failures) failed"); exit(1) }
     }
 }

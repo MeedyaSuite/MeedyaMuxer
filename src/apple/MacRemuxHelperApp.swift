@@ -3197,6 +3197,8 @@ final class Workflow: ObservableObject {
     @Published var editor: QueueEditorSelection?
     // Working copy of options being edited in the editor, applied on confirmation.
     @Published var draft = QueueOptions()
+    /// The "Use for Other Files…" sheet opened from a file's row menu (D-532): the file whose saved changes are copied.
+    @Published var copyOfferFromMenu: QueueEditorSelection?
 
     /// The union of what every inspected file contains (for example "video", "audio", "subtitle"); decides which option groups are worth showing.
     var mediaTypes: Set<String> {
@@ -3225,6 +3227,56 @@ final class Workflow: ObservableObject {
         let before = effectiveOptions(for: source)
         // No record at all when nothing is changed, so the file shows "Batch Defaults".
         overrides[source] = OptionResolver.recorded(earlier: overrides[source], before: before, after: chosen, fields: QueueOptions.fields)
+    }
+
+    /// The record "Use for Other Files…" copies from one file: the changes the sheet would save (when the sheet is open, `chosen` is its
+    /// working copy), or the file's saved changes when called from the row menu (`chosen` nil). Nil when nothing is changed (D-532).
+    func recordToCopy(from source: URL, chosen: QueueOptions? = nil) -> FileOverride? {
+        // From the row menu: what the file already has.
+        guard let chosen else { return overrides[source] }
+        // From the sheet: the same record Save for This File would make.
+        return OptionResolver.recorded(earlier: overrides[source], before: effectiveOptions(for: source), after: chosen, fields: QueueOptions.fields)
+    }
+
+    /// The other listed files that could receive options, with whether each has been read yet (an unread file cannot be checked).
+    func filesForOptionCopy(excluding source: URL) -> [(file: URL, ready: Bool)] {
+        sources.filter { $0 != source }.map { ($0, inspections[$0] != nil) }
+    }
+
+    /// Copy one file's own changes onto the chosen files (D-532). Each file keeps its own earlier changes except where a copied one
+    /// replaces them. Track-tied choices are never copied, and a format a file cannot hold is left out for that file.
+    /// - Returns: for each file, the names (in plain words) of the changes that were left out, only for files where something was.
+    @discardableResult
+    func copyOptions(_ record: FileOverride, to targets: [URL]) -> [URL: [String]] {
+        var leftOut: [URL: [String]] = [:]
+        for target in targets {
+            // Whether this file can have the copied format.
+            let canHoldFormat: Bool = {
+                guard let info = inspections[target] else { return false }
+                return info.formats(for: effectiveOptions(for: target)).contains(record.values.format)
+            }()
+            let result = OptionResolver.carried(from: record, onto: overrides[target], fields: QueueOptions.fields) { name, values in
+                QueueOptions.isTiedToOwnTracks(name, values) || (name == "format" && !canHoldFormat)
+            }
+            overrides[target] = result.record
+            // A copied format replaces an automatic one, as a format the person picked does.
+            if let record = result.record, record.changed.contains("format") { automaticFormats[target] = nil }
+            // Only the file-specific refusals are worth telling per file; track-tied ones are told once in the sheet.
+            let said = result.leftOut.filter { !QueueOptions.isTiedToOwnTracks($0, record.values) }
+            if !said.isEmpty { leftOut[target] = said.compactMap { QueueOptions.optionLabels[$0] } }
+        }
+        // One plain line in the status bar.
+        status = "Copied the options to \(targets.count) \(targets.count == 1 ? "file" : "files")."
+            + (leftOut.isEmpty ? "" : " Left out where the file cannot have them: " + leftOut.map { $0.key.lastPathComponent + " (" + $0.value.joined(separator: ", ") + ")" }.joined(separator: "; ") + ".")
+        return leftOut
+    }
+
+    /// The tooltip of the "Custom" badge: what this file changed compared with Batch Defaults (D-532).
+    func customTooltip(for source: URL) -> String {
+        // No changes: the badge says Batch Defaults and needs no explanation here.
+        guard let record = overrides[source] else { return "This file follows Batch Defaults." }
+        let names = OptionResolver.changedNames(record, fields: QueueOptions.fields).compactMap { QueueOptions.optionLabels[$0] }
+        return "Differs from Batch Defaults: " + names.joined(separator: ", ") + "."
     }
 
     /// Give a file a different format automatically (the batch format cannot hold it, or the person accepted a lossless format
@@ -13079,6 +13131,14 @@ struct MacRemuxHelperApp: App {
                     }.padding(20)
                 }
             }
+            // "Use Options for Other Files…" from a row menu (D-532).
+            .sheet(item: $workflow.copyOfferFromMenu) { selection in
+                if let record = workflow.recordToCopy(from: selection.source) {
+                    UseForOtherFilesSheet(source: selection.source, record: record,
+                                          files: workflow.filesForOptionCopy(excluding: selection.source),
+                                          copy: { workflow.copyOptions($0, to: $1) })
+                }
+            }
             // Per-file options sheet shown when editor is set.
             .sheet(item: $workflow.editor) { selection in
                 // Only if the file has been inspected.
@@ -13096,7 +13156,11 @@ struct MacRemuxHelperApp: App {
                                     // preview: computes the output name for given options and typed name.
                                     preview: { workflow.previewOutput(selection.source, options: $0, typed: $1) },
                                     // saveName: stores the typed name.
-                                    saveName: { workflow.customNames[selection.source] = $0 })
+                                    saveName: { workflow.customNames[selection.source] = $0 },
+                                    // Use for Other Files…: what would be copied, who can receive it, and the copy itself (D-532).
+                                    copyRecord: { workflow.recordToCopy(from: selection.source, chosen: $0) },
+                                    otherFiles: workflow.filesForOptionCopy(excluding: selection.source),
+                                    copyTo: { workflow.copyOptions($0, to: $1) })
                     // Guide button.
                     .overlay(alignment: .topTrailing) { GuideButton(topic: "Remuxing").padding(6) }
                 }

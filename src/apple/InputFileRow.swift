@@ -182,6 +182,8 @@ extension MacRemuxHelperApp {
                 )
                 // Keep the badge at its natural size.
                 .fixedSize()
+                // Custom says what differs from Batch Defaults (D-532).
+                .help(workflow.customTooltip(for: source))
             // The "Web optimised" badge, when the file is an MP4/M4A/M4V/MOV (read-only; nothing is changed).
             if let badge = workflow.inspections[source]?.webOptimised?.value {
                 // Same small badge as the Properties tab, with the tooltip and VoiceOver explanation.
@@ -298,6 +300,10 @@ extension MacRemuxHelperApp {
         .disabled(workflow.inspections[source] == nil)
         // VoiceOver label naming the file.
         .accessibilityLabel("Edit options for \(source.lastPathComponent)")
+        // Gives other files the options this file has changed (D-532); needs a change to copy and another file.
+        Button("Use Options for Other Files…") { workflow.copyOfferFromMenu = QueueEditorSelection(source: source) }
+            .disabled(workflow.overrides[source] == nil || workflow.sources.count < 2)
+            .accessibilityLabel("Use the options of \(source.lastPathComponent) for other files")
         // Goes through every choice for this file one question at a time (the interactive worker).
         Button("Advanced…") { workflow.advanced(source) }
             // Not while running or inspecting, and only for video files.

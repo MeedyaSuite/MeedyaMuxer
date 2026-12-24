@@ -110,6 +110,33 @@ struct QueueOptions {
         OptionField("speakerFallback", \.speakerFallback)
     ]
 
+    /// Plain words for each option, by its field name: the "Custom" tooltip and the "Use for Other Files" sheet name changes with these.
+    /// tests/test_option_resolver.py checks that every field has a label.
+    static let optionLabels: [String: String] = [
+        "format": "Output format", "includeSubtitles": "Keep subtitles", "cea608": "CEA-608 captions", "cea708": "CEA-708 captions",
+        "aac": "AAC copies", "addALAC": "ALAC copy", "addFLAC": "FLAC copy", "iamf": "Eclipsa Audio (IAMF) copy",
+        "iamfInMovie": "Eclipsa Audio inside the movie", "audioChanges": "Audio changes", "package": "Full output package",
+        "overwrite": "Replace a same-format output", "trashSourceAfterExport": "Move the original to the Trash after export",
+        "lookup": "Catalog lookup", "trickplay": "Trickplay images", "catalogArtwork": "Catalog artwork", "musicLookup": "Look Up Music",
+        "renameVideo": "Rename the video track", "renameAudio": "Rename audio tracks", "renameSubtitles": "Rename subtitle tracks",
+        "hdr": "HDR choices", "measureEveryScene": "Measure every scene", "hdrByStream": "HDR choices for single video tracks",
+        "hdrAddScope": "Add Dolby Vision to", "reencodeByStream": "Sound re-encodes", "programmes": "Channels",
+        "pictureShape": "Picture shape", "stereoscopic": "Stereoscopic", "speakerFallback": "Speaker fallback"
+    ]
+
+    /// The options tied to one file's own tracks or channels, which "Use for Other Files" never copies (D-532): another file has other tracks.
+    static let tiedToOwnTracks: Set<String> = ["hdrByStream", "reencodeByStream", "programmes"]
+
+    /// True when this option, with the values being copied, is tied to the copied-from file and must not be copied (D-532).
+    /// A picture shape of "choose:N" names one of that file's own shapes; "longest" and "first" mean the same for any file.
+    static func isTiedToOwnTracks(_ name: String, _ values: QueueOptions) -> Bool {
+        // The always-tied options.
+        if tiedToOwnTracks.contains(name) { return true }
+        // A specific numbered shape belongs to that one file.
+        if name == "pictureShape", let shape = values.pictureShape, shape.hasPrefix("choose:") { return true }
+        return false
+    }
+
     /// The choice that applies: this file's own, or the setting.
     var effectiveSpeakerFallback: String { speakerFallback ?? SpeakerFallback.setting() }
 
