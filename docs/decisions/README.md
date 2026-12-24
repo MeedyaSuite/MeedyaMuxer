@@ -549,3 +549,4 @@ machine-detectable:
 | [D-546](546-dropped-files-that-cannot-be-used-are-named-in-one-quiet-line-and-the-rest-are-added.md) | 2026-12-24 | Dropped files that cannot be used are named in one quiet line and the rest are added | in force |
 | [D-547](547-dvd-subtitles-in-mp4-keep-the-pictures-and-add-text-in-mov-add-text-and-keep-the-pictures-beside-the-file.md) | 2026-12-24 | DVD subtitles: MP4 keeps the pictures and adds text; MOV adds text and keeps the pictures beside the file | in force |
 | [D-548](548-the-musicbrainz-settings-tick-cannot-be-overridden-by-a-single-file.md) | 2026-12-24 | The MusicBrainz tick in Settings cannot be overridden by a single file | in force |
+| [D-549](549-the-hdr-section-has-one-adaptive-add-dolby-vision-switch-named-for-the-source-and-hides-options-that-do-not-apply.md) | 2026-12-24 | The HDR section has one adaptive Add Dolby Vision switch named for the source and hides options that do not apply | in force |
