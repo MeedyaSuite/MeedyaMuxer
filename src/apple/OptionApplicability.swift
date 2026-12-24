@@ -352,6 +352,8 @@ struct HDRPlan: Equatable {
     var convertTo81 = false
     /// Add HDR10+ made by measuring the picture (D-552).
     var addHDR10Plus = false
+    /// True when Add HDR10+ was asked for but is skipped because the film is Dolby Vision 7 and is not also being changed to 8.1.
+    var hdr10PlusSkippedForProfile7 = false
     /// The track's full second layer (FEL) would be lost and the person must approve that for this file. A second layer that
     /// could not be identified counts as full.
     var losesFullLayer = false
@@ -1054,11 +1056,17 @@ enum OptionRules {
         // unless it is also being changed to 8.1 (the worker refuses it otherwise, S2).
         plan.addHDR10Plus = choices.addHDR10Plus && !plan.stripHDR10Plus && !plan.stripDolbyVision
             && (facts.dolbyVision?.profile != 7 || plan.convertTo81) && facts.eligible.contains(addHDR10PlusAction)
+        // Say why a requested HDR10+ add was left out for a profile 7 film (shown as a small note).
+        plan.hdr10PlusSkippedForProfile7 = choices.addHDR10Plus && !plan.stripHDR10Plus && !plan.stripDolbyVision
+            && facts.dolbyVision?.profile == 7 && !plan.convertTo81 && facts.eligible.contains(addHDR10PlusAction)
         // Removing Dolby Vision from a profile 7 film drops its second layer; a full (or unidentified) one is a loss.
         let fullLayerKept = plan.convertTo81 || (plan.stripDolbyVision && facts.dolbyVision?.profile == 7)
         plan.losesFullLayer = fullLayerKept && facts.elType != "MEL"
         return plan
     }
+
+    /// The note shown when Add HDR10+ is skipped for a Dolby Vision 7 film.
+    static let hdr10PlusSkippedForProfile7Note = "HDR10+ is not added to this Dolby Vision 7 film unless it is also changed to 8.1."
 
     /// The kind word of the "full second layer" loss row.
     static let fullLayerKind = "dolby-vision-full-layer"

@@ -762,6 +762,8 @@ struct OptionRulesCheck {
         let film7 = track(["dolby-vision", "hdr10"], dv: #"{"profile":7,"compatibility":6}"#, eligible: ["strip-dv", "dv-to-81", "add-hdr10plus"])
         var plusOnly = HDRChoices(); plusOnly.set(\.addHDR10Plus, to: true)
         expect(!OptionRules.hdrPlan(facts: film7, choices: plusOnly).addHDR10Plus, "S2: profile 7 without the 8.1 change gets no HDR10+ add")
+        expect(OptionRules.hdrPlan(facts: film7, choices: plusOnly).hdr10PlusSkippedForProfile7, "S2: the skipped profile 7 film gets a reason note")
+        expect(!OptionRules.hdrPlan(facts: track(["hdr10"], eligible: ["add-hdr10plus"]), choices: plusOnly).hdr10PlusSkippedForProfile7, "S2: a plain HDR10 file has no skip note")
         expect(OptionRules.hdrPlan(facts: track(["hdr10"], eligible: ["add-hdr10plus"]), choices: plusOnly).addHDR10Plus, "S2: a plain HDR10 file in the same batch still gets it")
         var plusAnd81 = plusOnly; plusAnd81.set(\.dolbyVision7To81, to: true)
         expect(OptionRules.hdrPlan(facts: film7, choices: plusAnd81).addHDR10Plus && OptionRules.hdrPlan(facts: film7, choices: plusAnd81).convertTo81, "S2: profile 7 with the 8.1 change gets both")

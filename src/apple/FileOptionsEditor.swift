@@ -242,6 +242,10 @@ struct QueueFileEditor: View {
                             if let note = options.skippedDolbyVision81Note(for: inspection) {
                                 Text(note).font(.caption).foregroundStyle(.secondary)
                             }
+                            // A note when Add HDR10+ is skipped for a Dolby Vision 7 film.
+                            if let note = options.skippedHDR10PlusNote(for: inspection) {
+                                Text(note).font(.caption).foregroundStyle(.secondary)
+                            }
                             // A note when a Dolby Vision conversion is skipped for this file, if any.
                             if let note = options.skippedDolbyVisionNote(for: inspection) {
                                 // Small secondary text.

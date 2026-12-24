@@ -247,6 +247,15 @@ struct QueueOptions {
         return "Dolby Vision will be added to \(count) video tracks. The video is read once for all of them, then each track is rewritten and checked on its own, so the job takes longer. Each extra track adds time."
     }
 
+    /// The note when Add HDR10+ is skipped for a Dolby Vision 7 film in this file, or nil.
+    func skippedHDR10PlusNote(for info: QueueInspection) -> String? {
+        // True when any video track's plan skipped the HDR10+ add for profile 7.
+        let skipped = info.videoHdr.contains { video in
+            OptionRules.hdrPlan(facts: video.facts, choices: resolvedHDR(for: video, among: info.videoHdr), measureEveryScene: measureEveryScene).hdr10PlusSkippedForProfile7
+        }
+        return skipped ? OptionRules.hdr10PlusSkippedForProfile7Note : nil
+    }
+
     /// Explain why a requested change of Dolby Vision 7 to 8.1 will be skipped for this file (the worker's own reason is quoted).
     func skippedDolbyVision81Note(for info: QueueInspection) -> String? {
         let skipped = info.videoHdr.compactMap { video -> String? in
