@@ -2886,6 +2886,9 @@ final class Workflow: ObservableObject, ListUndoSource {
     /// The file or folder the worker said (MEEDYA_SAVED, with this run's token) it had put in place during the latest run,
     /// or nil. A Stop that arrives after it came after the job finished (D-315, #506).
     private var savedByWorker: String?
+    /// Where a disc save really put its file, and the one-line note it gave (for example why the save became an MKV), from the
+    /// worker's MEEDYA_DISC_SAVED line with this run's token.
+    private var discSavedByWorker: (path: String, note: String?)?
     // True while files are being inspected; its didSet updates the keep-awake hold (refreshAwake) first.
     @Published private(set) var inspecting = false {
         didSet {
@@ -4865,6 +4868,14 @@ final class Workflow: ObservableObject, ListUndoSource {
     /// Put removed rows back, merging with what is listed now: a file added again since keeps its newer entry, a file that is gone or
     /// changed stays out, and a typed output name another file now uses is not given back. The reasons go in one line.
     private func restoreFiles(_ step: UndoStep) {
+        // A row whose trim was typed in the other unit (Time/Frame) cannot come back with its trim, and without it the whole file
+        // would be remuxed, with trash or replace applying. Like Edit on a waiting job, Undo refuses and keeps the step.
+        for memory in step.files where memory.trim != nil {
+            if ListUndoRules.trim(memory.trim, currentUnit: joinUnit, typedSections: typedTrimSections) == .leaveOut {
+                showDroppedNote("\(memory.source.lastPathComponent) cannot come back: its trim was typed in the other unit (Time/Frame). Change the unit back, then press Undo.")
+                return
+            }
+        }
         _ = listUndo.pop()
         var notes: [String] = []
         var back = 0
@@ -4897,6 +4908,8 @@ final class Workflow: ObservableObject, ListUndoSource {
             blankMemories[source] = memory.blank
             auroDetection[source] = memory.auro
             if memory.auroUnchecked { auroUnchecked.insert(source) }
+            // A file with lossless sound is checked for Auro-3D again if no result came back with it, as in `restore(_:)`.
+            if auroDetection[source] == nil && hasLosslessAudio(source) { detectAuro([source]) }
             if memory.failed {
                 inspectionFailures.append(source)
                 failureReasons[source] = memory.failureReason
@@ -4922,21 +4935,28 @@ final class Workflow: ObservableObject, ListUndoSource {
             return
         }
         // Clashes that may pass (another job removed, a name freed) keep the step, so Undo can be pressed again.
+        // The job and the jobs that went with it come back together, each checked against the jobs that are waiting now.
+        let together = [memory] + memory.companions
         let others = pendingJobs + (activeJob.map { [$0] } ?? [])
-        switch PutBack.decide(files: job.files, destinationKey: memory.destinationKey, existing: others.map(\.files), reservedKeys: reservedDestinations) {
-        case .clash(let file):
-            showDroppedNote(QueueJobRules.clashMessage(file))
-            return
-        case .nameTaken:
-            showDroppedNote("Another waiting job already saves under the name \(job.outputName), so \(job.name) was not brought back yet.")
-            return
-        case .allowed: break
+        for each in together {
+            switch PutBack.decide(files: each.job.files, destinationKey: each.destinationKey, existing: others.map(\.files), reservedKeys: reservedDestinations) {
+            case .clash(let file):
+                showDroppedNote(QueueJobRules.clashMessage(file))
+                return
+            case .nameTaken:
+                showDroppedNote("Another waiting job already saves under the name \(each.job.outputName), so \(job.name) was not brought back yet.")
+                return
+            case .allowed: break
+            }
+            if let words = claimRefusal(claimWants(each.job)) { showDroppedNote(words); return }
         }
-        if let words = claimRefusal(claimWants(job)) { showDroppedNote(words); return }
         _ = listUndo.pop()
-        reservedDestinations.insert(memory.destinationKey)
-        addedFacts[job.id] = memory.added
-        pendingJobs.insert(job, at: min(memory.index, pendingJobs.count))
+        // In their old order, so each lands at the place it had.
+        for each in together.sorted(by: { $0.index < $1.index }) {
+            reservedDestinations.insert(each.destinationKey)
+            addedFacts[each.job.id] = each.added
+            pendingJobs.insert(each.job, at: min(each.index, pendingJobs.count))
+        }
         if queueRunning { updateQueueProgress() }
         showDroppedNote(ListUndoRules.summary(title: step.title, restored: 1, notes: []))
     }
@@ -5009,11 +5029,26 @@ final class Workflow: ObservableObject, ListUndoSource {
         // Nothing that needs the worker to be idle may be changed under it.
         guard canChangeWaitingJobs else { return }
         // Find the job; ignore if gone.
-        guard let index = pendingJobs.firstIndex(where: { $0.id == id }) else { return }
+        guard var index = pendingJobs.firstIndex(where: { $0.id == id }) else { return }
         // The person's own removal can be undone (D-534); taking a job back to its tab to edit it cannot, as it comes back from there.
         if undoable {
             let job = pendingJobs[index]
-            keepForUndo(UndoStep(kind: .removeJob, job: UndoJob(job: job, index: index, destinationKey: job.destinationKey, added: addedFacts[job.id])))
+            var memory = UndoJob(job: job, index: index, destinationKey: job.destinationKey, added: addedFacts[job.id])
+            // The IAMF copy of a remux goes and comes back with it: it reads the file the remux may trash, so alone it would
+            // always clash on Undo. Places are noted before anything is removed.
+            if job.jobKind != .iamfCopy {
+                for (place, other) in pendingJobs.enumerated() where other.jobKind == .iamfCopy && other.source == job.source {
+                    memory.companions.append(UndoJob(job: other, index: place, destinationKey: other.destinationKey, added: addedFacts[other.id]))
+                }
+            }
+            keepForUndo(UndoStep(kind: .removeJob, job: memory))
+            for companion in memory.companions {
+                reservedDestinations.remove(companion.destinationKey)
+                pendingJobs.removeAll { $0.id == companion.job.id }
+            }
+            // The list moved up where the copies stood.
+            guard let moved = pendingJobs.firstIndex(where: { $0.id == id }) else { return }
+            index = moved
         }
         // remove(at:) returns the job; its destination key is freed so another job may use that output name.
         reservedDestinations.remove(pendingJobs.remove(at: index).destinationKey)
@@ -6313,13 +6348,22 @@ final class Workflow: ObservableObject, ListUndoSource {
 
     /// A remux or join can be stopped. Tool setup and metadata work cannot.
     /// Waiting for tools to be set up and reading metadata cannot be stopped, so the Stop control is disabled for them; stopping is also refused while a stop is already under way.
-    var canStop: Bool { running && !stopping && (activeJob != nil || joining) }
+    var canStop: Bool { running && !stopping && (activeJob != nil || joining || waitingForEditor) }
+    /// True while the queue waits for a window of the app (an editor) to close before it starts the next job; Stop cancels the waiting.
+    @Published private(set) var waitingForEditor = false
 
     /// Ask, then end the running remux or join. The worker removes what it had not finished.
     /// Confirms with the person first (Keep Running is the default button) and does nothing when stopping is not possible. If the job changed while the question was open it asks again about the new one.
     func stopJob() {
         // Nothing stoppable is running.
         guard canStop else { return }
+        // The queue is only waiting for an editor to close: nothing runs, so Stop just ends the waiting, without a question.
+        if waitingForEditor {
+            stopRequested = true
+            stopping = true
+            status = "Stopping…"
+            return
+        }
         // Remember which job the question is about.
         let job = activeJob?.id
         // Standard confirmation dialog.
@@ -8946,6 +8990,8 @@ final class Workflow: ObservableObject, ListUndoSource {
         var left: [String] = []
         // Set when the person cancelled the choice of an output folder: asking again for every file would be a nuisance.
         var folderRefused = false
+        // How many of these files were really added to the waiting list by this start.
+        var addedNow = 0
         for file in runnable {
             if folderRefused {
                 notQueuedReasons[file] = "No output folder was chosen."
@@ -8956,6 +9002,7 @@ final class Workflow: ObservableObject, ListUndoSource {
             let statusBefore = status
             appendToQueue([file])
             // Nothing was added: say why, and keep the file listed.
+            if pendingJobs.count > waitingBefore { addedNow += 1 }
             if pendingJobs.count == waitingBefore {
                 let reason = status != statusBefore && status.contains("not queued") ? status : "A question was cancelled or the file could not be checked."
                 notQueuedReasons[file] = reason
@@ -8964,7 +9011,8 @@ final class Workflow: ObservableObject, ListUndoSource {
                 if !useSourceFolder && outputFolder == nil { folderRefused = true }
             }
         }
-        guard !pendingJobs.isEmpty else {
+        // Older waiting jobs are not started when every question was cancelled: Run Now started nothing the person asked for.
+        guard addedNow > 0 else {
             status = "Nothing was queued. " + (left.isEmpty ? "" : "\(left.count == 1 ? "1 file stays" : "\(left.count) files stay") in the list with the reason.")
             return
         }
@@ -9194,8 +9242,14 @@ final class Workflow: ObservableObject, ListUndoSource {
                     status = Self.editorWaitStatus
                     if !bounced, !NSApplication.shared.isActive { NSApplication.shared.requestUserAttention(.criticalRequest) }
                     bounced = true
+                    waitingForEditor = true
                     try? await Task.sleep(nanoseconds: 1_000_000_000)
                 }
+                waitingForEditor = false
+                // Stop pressed while waiting: nothing has started, so the run ends here with its jobs still waiting.
+                if bounced && stopRequested { stopped = true; break }
+                // The waiting list can have been emptied while the loop waited for a window; then there is nothing left to take.
+                if next.isEmpty && pendingJobs.isEmpty { break }
                 // Take the file's own jobs first, in order, then remove from the front of the waiting list.
                 let job = next.isEmpty ? pendingJobs.removeFirst() : next.removeFirst()
                 aloneNext = next
@@ -9320,9 +9374,14 @@ final class Workflow: ObservableObject, ListUndoSource {
                     // Only add a folder that is not already there.
                     if !lastOutputFolders.contains(job.folder) { lastOutputFolders.append(job.folder) }
                     // Record the finished job with the name it was saved as.
-                    finishedJobs.append(FinishedJob(name: job.name, state: .done, note: "Saved as " + job.outputName
-                        + (job.jobKind == .join && joinWarned ? ". A start is not exact; see the Run Log." : ""),
-                        savedPath: job.folder.appendingPathComponent(job.outputName).path, logPath: workerLogPath))
+                    // A disc save may have become an MKV: the worker's own destination and note are what happened (D-543, D-547).
+                    let discSaved = job.jobKind == .discSave ? discSavedByWorker : nil
+                    let savedPath = discSaved?.path ?? job.folder.appendingPathComponent(job.outputName).path
+                    let savedName = discSaved.map { URL(fileURLWithPath: $0.path).lastPathComponent } ?? job.outputName
+                    finishedJobs.append(FinishedJob(name: job.name, state: .done, note: "Saved as " + savedName
+                        + (job.jobKind == .join && joinWarned ? ". A start is not exact; see the Run Log." : "")
+                        + (discSaved?.note.map { ". " + $0 } ?? ""),
+                        savedPath: savedPath, logPath: workerLogPath))
                     // The Joining tab offers its own result.
                     if aloneJoin { joinedFile = job.folder.appendingPathComponent(job.outputName) }
                     outcome = .done
@@ -9600,6 +9659,7 @@ final class Workflow: ObservableObject, ListUndoSource {
         var sawDrift = false
         // A new run has saved nothing yet.
         savedByWorker = nil
+        discSavedByWorker = nil
         // Files whose catalogue lookup is held for review during this job.
         var heldByThisJob: [HeldLookup] = []
         // Create a time estimator that learns from past runs stored in UserDefaults.
@@ -9778,6 +9838,14 @@ final class Workflow: ObservableObject, ListUndoSource {
                 } else if line.hasPrefix("MEEDYA_SAVED=\(runToken):") {
                     // Keep the path for the queue loop.
                     savedByWorker = String(line.dropFirst("MEEDYA_SAVED=\(runToken):".count))
+                // A disc save is in place; only this run's token counts. Its real file name and note replace the planned ones.
+                } else if line.hasPrefix("MEEDYA_DISC_SAVED=\(runToken):") {
+                    // The report is JSON after the token; a bad line is ignored.
+                    let body = Data(line.dropFirst("MEEDYA_DISC_SAVED=\(runToken):".count).utf8)
+                    if let report = (try? JSONSerialization.jsonObject(with: body)) as? [String: Any],
+                       let path = report["destination"] as? String, !path.isEmpty {
+                        discSavedByWorker = (path, (report["note"] as? String).flatMap { $0.isEmpty ? nil : $0 })
+                    }
                 // Stopped-job line without this run's token: not the worker's, so it is ignored (and said so).
                 } else if line.hasPrefix("MEEDYA_UNAGREED_LOSSES=") && !line.hasPrefix("MEEDYA_UNAGREED_LOSSES=\(runToken):") {
                     // No token: this is text from a file's own tags or names, not the worker's list.
@@ -11262,7 +11330,7 @@ private struct AppCommands: Commands {
 
     // The per-file options sheet is editing a listed file, so job commands wait for it to close.
     // True while any per-file sheet (options editor, trim, chapter editor) is open. Menu job commands use it to disable themselves.
-    private var editing: Bool { workflow.editor != nil || workflow.trimming != nil || workflow.chapterTarget != nil }
+    private var editing: Bool { workflow.editor != nil || workflow.trimming != nil || workflow.trimmingRemux != nil || workflow.chapterTarget != nil }
 
     // The menu structure. CommandGroup(replacing:/after:) swaps or extends a standard macOS menu section; CommandMenu adds a new menu.
     var body: some Commands {

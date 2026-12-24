@@ -52,7 +52,7 @@ class UndoWiring(unittest.TestCase):
         self.assertLess(clear.index('keepListForUndo()'), clear.index('sources.removeAll()'))
         remove = function('func removeSource(_ source: URL) {', 1500)
         self.assertLess(remove.index('keepForUndo('), remove.index('removeSources([source], discarding: true)'))
-        job = function('func removePendingJob(', 1500)
+        job = function('func removePendingJob(', 3000)
         self.assertLess(job.index('keepForUndo('), job.index('pendingJobs.remove(at: index)'))
         self.assertIn('workflow.removePendingJob(job.id, undoable: true)', (ROOT / 'src' / 'apple' / 'QueuePane.swift').read_text(encoding='utf-8'))
 
@@ -73,7 +73,7 @@ class UndoWiring(unittest.TestCase):
         self.assertIn('for dropped in listUndo.push(step) { releaseUndoStep(dropped) }', APP)
         self.assertIn('Workflow.shared.releaseUndoSteps()', APP)
         # Removing a waiting job still never lets go of a folder by itself.
-        self.assertNotIn('releaseChapterFolder', function('func removePendingJob(', 1500))
+        self.assertNotIn('releaseChapterFolder', function('func removePendingJob(', 3000))
 
     # Scenario: Undo waits behind an open window or a locked queue, and the chapter editor and typing go first.
     def test_undo_order_and_refusals(self):
@@ -88,9 +88,10 @@ class UndoWiring(unittest.TestCase):
 
     # Scenario: a job comes back with the checks of Put Back, and the saved facts of its inputs are compared.
     def test_a_job_comes_back_with_put_back_checks(self):
-        job = function('private func restoreJob(', 3200)
-        for needed in ('PutBack.decide(', 'claimRefusal(claimWants(job))', 'FileFacts.live.saved', 'reservedDestinations.insert(memory.destinationKey)',
-                       'addedFacts[job.id] = memory.added', 'min(memory.index, pendingJobs.count)'):
+        job = function('private func restoreJob(', 4200)
+        for needed in ('PutBack.decide(', 'claimRefusal(claimWants(each.job))', 'FileFacts.live.saved', 'reservedDestinations.insert(each.destinationKey)',
+                       'addedFacts[each.job.id] = each.added', 'min(each.index, pendingJobs.count)',
+                       'let together = [memory] + memory.companions'):
             self.assertIn(needed, job)
 
     # Scenario: rows come back without overwriting newer entries, and the typed name and the trim follow their rules.

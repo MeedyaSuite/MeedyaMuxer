@@ -87,6 +87,8 @@ struct JobMemory<Job, Added> {
     var destinationKey: String
     /// The files' size and time taken when it was added (D-400), kept so Undo can tell if an input changed since.
     var added: Added?
+    /// Jobs removed together with this one and brought back together with it (the IAMF copy that goes with a remux).
+    var companions: [JobMemory<Job, Added>] = []
 }
 
 /// What an Undo step undoes.
