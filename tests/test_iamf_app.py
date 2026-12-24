@@ -83,7 +83,7 @@ class OptionPins(unittest.TestCase):
 
     # Scenario: the tick box is in the video panel and the audio-export panel, with the owner's wording.
     def test_row_in_both_panels(self):
-        self.assertEqual(APP.count('option("Also make an Eclipsa Audio (IAMF) copy", \\.iamf, .iamf,'), 2)
+        self.assertEqual(APP.count('option(OptionText.iamf, \\.iamf, .iamf,'), 2)
 
     # Scenario: the row summary says so when the copy will be made.
     def test_row_summary_mentions_the_copy(self):
@@ -177,7 +177,7 @@ class GuidePins(unittest.TestCase):
     # Scenario: the guide section names the tick box, the settings, the order and the limits of what was tried.
     def test_section(self):
         section = GUIDE.split('### Eclipsa Audio (IAMF) copy\n', 1)[1].split('\n### ', 1)[0]
-        for words in ('Also make an Eclipsa Audio (IAMF) copy', '_IAMF', 'IAMF sound coding', 'Follow the source',
+        for words in ('Also save a separate Eclipsa Audio (IAMF) copy', '_IAMF', 'IAMF sound coding', 'Follow the source',
                       'Allow approximate speaker mixes from Atmos and DTS:X', 'Make the IAMF Copy', 'Skip the IAMF Copy',
                       'There is no AAC choice', 'just before the file', 'have not been played on a real IAMF device'):
             self.assertIn(words, section)

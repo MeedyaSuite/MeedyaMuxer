@@ -21749,7 +21749,7 @@ def companion_plans(movie, languages):
     return plans
 
 
-# What the "Add AAC Companions" options would do for a file, worked out by the same function the run uses (#388, D-233).
+# What the AAC copy options would do for a file, worked out by the same function the run uses (#388, D-233).
 # Inputs: movie (ffprobe dict), languages (stream language map as in the run), layouts (the AAC encoder's channel layouts
 # as a set, or None when no usable encoder was found). Output: None when the answer cannot be known (an AAC track could be
 # made but no encoder was found), else a JSON-ready dict:

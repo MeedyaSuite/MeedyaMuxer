@@ -527,7 +527,7 @@ class Wiring(unittest.TestCase):
         # The reason moved into the option rules (#388); the panel still shows the row for MOV, greyed, through them.
         self.assertIn('Not available in MOV: MOV cannot hold FLAC.', (ROOT / 'src/apple/OptionApplicability.swift').read_text())
         # The panel's FLAC row is declared through the option rules.
-        self.assertIn('option("Add FLAC Companions", \\.addFLAC, .flac,', APP)
+        self.assertIn('option(OptionText.flac, \\.addFLAC, .flac,', APP)
 
 
 # Run the tests when this file is executed directly.

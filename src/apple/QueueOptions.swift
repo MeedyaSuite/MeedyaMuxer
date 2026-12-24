@@ -34,9 +34,9 @@ struct QueueOptions {
     var addALAC = false
     // Also add a FLAC companion track (not possible in MOV).
     var addFLAC = false
-    /// Also make an Eclipsa Audio (IAMF) copy: a separate file beside the output (D-309). Off until ticked.
+    /// The separate Eclipsa Audio (IAMF) copy: a separate file beside the output (D-309). Off until ticked.
     var iamf = false
-    /// Put the Eclipsa Audio (IAMF) sound inside the movie as an extra track, last and never the default (D-309, #345). MP4 only.
+    /// The Eclipsa Audio (IAMF) sound inside the movie as an extra track, last and never the default (D-309, #345). MP4 only.
     var iamfInMovie = false
     // Allow audio parameter changes at all; the rules in OptionRules may switch this off for a given file.
     var audioChanges = true
@@ -132,7 +132,7 @@ struct QueueOptions {
         let sent = OptionRules.effective(choice(), facts: info.optionFacts(trimmed: trimmed)) // what is actually sent
         // Structs are value types, so this is an independent copy; the stored options stay untouched.
         var copy = self // the copy that is returned
-        // Only ever switch a choice OFF (never on), so the didSet on `aac` cannot turn Allow AAC Parameter Changes back on.
+        // Only ever switch a choice OFF (never on), so the didSet on `aac` cannot turn the small-changes AAC option back on.
         // The next lines only ever switch choices off (see the comment above), never on.
         if !sent.keepSubtitles { copy.includeSubtitles = false } // nothing to keep
         if !sent.cea608 { copy.cea608 = false } // no CEA-608 to add

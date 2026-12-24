@@ -371,10 +371,10 @@ class AppRuleTests(unittest.TestCase):
     def test_tick_box_is_off_by_default_and_beside_the_separate_copy(self):
         self.assertIn('    var iamfInMovie = false\n', self.APP)
         self.assertIn('var iamfInMovie = false // default off', self.RULES)
-        label = 'option("Put the Eclipsa Audio (IAMF) sound inside the movie as an extra track", \\.iamfInMovie, .iamfInMovie,'
+        label = 'option(OptionText.iamfInMovie, \\.iamfInMovie, .iamfInMovie,'
         self.assertEqual(self.APP.count(label), 1)
-        self.assertIn('option("Also make an Eclipsa Audio (IAMF) copy", \\.iamf, .iamf,', self.APP)
-        self.assertLess(self.APP.index('option("Also make an Eclipsa Audio (IAMF) copy", \\.iamf, .iamf,', self.APP.index(label) - 4000),
+        self.assertIn('option(OptionText.iamf, \\.iamf, .iamf,', self.APP)
+        self.assertLess(self.APP.index('option(OptionText.iamf, \\.iamf, .iamf,', self.APP.index(label) - 4000),
                         self.APP.index(label))
 
     # Scenario: the rule greys the tick box for MKV and MOV with a plain reason, and only the rule decides what is sent.

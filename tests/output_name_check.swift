@@ -146,7 +146,7 @@ struct OutputNameCheck {
         expect(tagged.name.hasSuffix(".3D.HSBS_remux.mkv") && tagged.canUse, "3D word survives a shortened name")
         expect(OutputNamer.defaultPlan(pattern: "{name}_remux", source: "Film", extension: "mkv", folder: folder.path,
                                        tag: ".3D.MVC", taken: { _ in false }).name == "Film.3D.MVC_remux.mkv", "3D word placed after the name")
-        // MKV to MKV with Replace Same-Format Sources off (D-519): the copy gets a new free name, so the source's own name is never taken.
+        // MKV to MKV with replace the original when the format stays the same off (D-519): the copy gets a new free name, so the source's own name is never taken.
         let sourceTaken: (String) -> Bool = { $0 == "Film.mkv" }
         let freshCopy = OutputNamer.defaultPlan(pattern: "{name}_remux", source: "Film", extension: "mkv", folder: folder.path, taken: sourceTaken)
         expect(freshCopy.name == "Film_remux.mkv" && freshCopy.canUse, "a same-format copy is a new name beside the source")

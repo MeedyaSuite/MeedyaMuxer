@@ -130,7 +130,7 @@ struct QueueFileEditor: View {
             // No plan available.
             if outcomes == nil {
                 // If a companion type is already on, the plan is missing; otherwise tell how to turn one on.
-                Text(options.addALAC || options.addFLAC ? "The plan for this file is not available." : "Turn on Add ALAC Companions or Add FLAC Companions to see what each lossless track gets.")
+                Text(options.addALAC || options.addFLAC ? "The plan for this file is not available." : "Turn on \"\(OptionText.alac.title)\" or \"\(OptionText.flac.title)\" to see what each lossless track gets.")
                     .font(.caption).foregroundStyle(.secondary)
             // A plan exists, but it has nothing to make.
             } else if lines.isEmpty {

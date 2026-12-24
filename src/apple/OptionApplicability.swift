@@ -397,34 +397,34 @@ struct OptionChoice: Equatable {
     var renameAudio = false // default off
     /// Rename Subtitle and Caption Tracks.
     var renameSubtitles = false // default off
-    /// Add AAC Companions When Needed.
+    /// AAC copy (OptionText.aac).
     var aac = true // default on: AAC companions are added when needed
-    /// Allow AAC Parameter Changes.
+    /// small AAC changes (OptionText.audioChanges).
     var audioChanges = true // default on: parameter changes are allowed
-    /// Add ALAC Companions.
+    /// ALAC copy (OptionText.alac).
     var addALAC = false // default off
-    /// Add FLAC Companions.
+    /// FLAC copy (OptionText.flac).
     var addFLAC = false // default off
-    /// Also make an Eclipsa Audio (IAMF) copy (D-309): a separate file, never on unless the person ticks it.
+    /// separate IAMF copy (OptionText.iamf) (D-309): a separate file, never on unless the person ticks it.
     var iamf = false // default off
-    /// Put the Eclipsa Audio (IAMF) sound inside the movie as an extra track (D-309, #345): MP4 only, never on unless ticked.
+    /// IAMF sound inside the MP4 (OptionText.iamfInMovie) (D-309, #345): MP4 only, never on unless ticked.
     var iamfInMovie = false // default off
     /// What to do when ALAC cannot hold the speakers (the effective setting: this file's own, or the global one).
     var speakerFallback = "flac-and-alac-wide" // raw setting value from the app's settings; "flac-and-alac-wide" is the default fallback
-    /// Replace Same-Format Sources.
+    /// replace the original (OptionText.replaceSources).
     var overwrite = false // default off (D-519): a same-format result gets a new name unless Settings or the file turns replacing on
-    /// Move Source to Trash After Export.
+    /// move the original to the Trash (OptionText.trashSource).
     var trashSource = false // default off: the Trash step is opt-in
-    /// Save Tagged Media and Sidecars.
+    /// tags, artwork and library files (OptionText.package).
     var package = true // default on: tagged media and sidecars are saved
-    /// Look Up Catalog Metadata.
+    /// catalog lookup (OptionText.lookup).
     var lookup = true // default on
-    /// Download Catalog Artwork.
+    /// catalog artwork (OptionText.catalogArtwork).
     var catalogArtwork = true // default on
     /// Look Up Music (MusicBrainz). Ticked by default; the per-file tick is only there to turn it off, and the Settings tick
     /// is the global switch (#391, D-217, D-243, D-246).
     var musicLookup = true // default on; see the doc comment above for who owns the global switch
-    /// Generate Jellyfin Trickplay.
+    /// Jellyfin previews (OptionText.trickplay).
     var trickplay = true // default on; only effective when the package is saved
     /// Where a batch-wide "Add Dolby Vision" reaches (HDRAddScope): "main" or "every" (the effective value for this file).
     var hdrAddScope = HDRAddScope.main // default: the main video only (D-362)
@@ -531,7 +531,7 @@ enum OptionRules {
     /// AAC: nothing to add.
     static let noAACNeeded = "No AAC copy is needed: every language already has a matching AAC track." // AAC reason text
     /// AAC: the only copies need a change that is not allowed.
-    static let noAACWithoutChange = "The only AAC copies needed would change rate, precision or speaker labels. Turn on Allow AAC Parameter Changes to make them." // AAC reason text; points at the setting that would unlock the copy
+    static let noAACWithoutChange = "The only AAC copies needed would change rate, precision or speaker labels. Turn on \"\(OptionText.audioChanges.title)\" to make them." // AAC reason text; points at the setting that would unlock the copy
     /// AAC changes: nothing would change.
     static let noAACChange = "No AAC copy for this file needs a change of rate, precision or speaker labels." // AAC reason text
     /// IAMF: this FFmpeg cannot write IAMF files.
@@ -554,7 +554,7 @@ enum OptionRules {
     static let flacNotInMOV = "Not available in MOV: MOV cannot hold FLAC." // FLAC reason text
     /// FLAC where no companion is ever made.
     static let flacNotInFormat = "FLAC copies are not made in this format." // FLAC reason text
-    /// Replace Same-Format Sources: different container.
+    /// replace the original (OptionText.replaceSources): different container.
     static let replaceNeedsSameFormat = "Only applies when the new file is the same format as the original (MKV to MKV)." // Replace reason text
     /// Replace/Trash/Package: trimmed file.
     static let trimmedReplace = "A trimmed file is always a new file; the original stays." // Replace reason text; D-156 is the decision that a trim never replaces the original
@@ -565,9 +565,9 @@ enum OptionRules {
     /// Trash: the original is already replaced.
     static let alreadyReplaced = "The original is already replaced through the Trash." // Trash reason text
     /// Lookup: package off.
-    static let lookupNeedsPackage = "Turn on Save Tagged Media and Sidecars to look up catalog metadata." // Lookup reason text
+    static let lookupNeedsPackage = "Turn on \"\(OptionText.package.title)\" to look up film and TV details." // Lookup reason text
     /// Artwork: lookup off or package off.
-    static let artworkNeedsLookup = "Turn on Look Up Catalog Metadata to download artwork." // Artwork reason text
+    static let artworkNeedsLookup = "Turn on \"\(OptionText.lookup.title)\" to download artwork." // Artwork reason text
     /// Music lookup: not an audio export.
     static let musicLookupOff = "MusicBrainz is unticked in Settings, Catalogs" // NOTE: the doc comment above says "not an audio export" but the text says the Settings tick is off; the text matches how it is used in applicability(of:)
     /// Music lookup: OGG tagging is not built yet.
@@ -576,11 +576,11 @@ enum OptionRules {
     /// The audio output formats a music lookup applies to (the same three as `MediaTypes.audioOutputs` in the app).
     static let musicFormats: Set<String> = ["M4A", "MP3", "FLAC"] // Set literal: M4A, MP3 and FLAC; OGG is excluded earlier by musicLookupNoOGG
     /// Trickplay: package off or trimmed.
-    static let trickplayNeedsPackage = "Turn on Save Tagged Media and Sidecars to make previews." // Trickplay reason text
+    static let trickplayNeedsPackage = "Turn on \"\(OptionText.package.title)\" to make previews." // Trickplay reason text
     /// Picture shape for MP4 and MOV.
     static let shapeMKVOnly = "MP4 and MOV keep every picture shape; this choice is for MKV only." // Picture shape reason text
     /// Speaker setting with no ALAC.
-    static let fallbackNeedsALAC = "Turn on Add ALAC Companions to choose this." // Speaker reason text
+    static let fallbackNeedsALAC = "Turn on \"\(OptionText.alac.title)\" to choose this." // Speaker reason text
     /// Speaker setting with nothing to choose.
     static let noSpeakerChoice = "No lossless track here has speakers ALAC cannot hold." // Speaker reason text
     /// Channels with one channel.
@@ -641,24 +641,24 @@ enum OptionRules {
             return lossless("alac", facts: facts, choice: choice) // rule 11
         case .flac: // FLAC companions
             return lossless("flac", facts: facts, choice: choice) // rule 12
-        case .replaceSources: // Replace Same-Format Sources
+        case .replaceSources: // replace the original (OptionText.replaceSources)
             if facts.trimmed { return .doesNotApply(trimmedReplace) } // a trim never replaces
             if facts.copiesWhole(choice.format) { return .doesNotApply(wholeCopyReplace) } // complete copies are new files
             if inMovieApplies(facts, choice) { return .doesNotApply(iamfInMovieNewFile) } // the IAMF sound inside the movie is a new file (D-309, D-331)
             // The job replaces only when the worker's container name is exactly the output format (plannedOutput in the app).
             return sameContainer(facts, choice) ? .applies : .doesNotApply(replaceNeedsSameFormat) // same format only
-        case .trashSource: // Move Source to Trash After Export
+        case .trashSource: // move the original to the Trash (OptionText.trashSource)
             if facts.trimmed { return .doesNotApply(trimmedReplace) } // the original stays with a trim
             if inMovieApplies(facts, choice) { return .doesNotApply(iamfInMovieNewFile) } // the original is never moved with the IAMF sound inside the movie
             // A replacement already sends the original to the Trash, so this option adds nothing.
             let replacing = choice.overwrite && !facts.copiesWhole(choice.format) && sameContainer(facts, choice)
             return replacing ? .doesNotApply(alreadyReplaced) : .applies // Replacing already sends the original to the Trash, so the option has nothing left to do
-        case .package: // Save Tagged Media and Sidecars
+        case .package: // tags, artwork and library files (OptionText.package)
             return facts.trimmed ? .doesNotApply(trimmedPackage) : .applies // MKVToolNix is not inspected: stays enabled
-        case .lookup: // Look Up Catalog Metadata
+        case .lookup: // catalog lookup (OptionText.lookup)
             if facts.trimmed { return .doesNotApply(trimmedPackage) } // no package, no lookup
             return choice.package ? .applies : .doesNotApply(lookupNeedsPackage) // greyed under package
-        case .catalogArtwork: // Download Catalog Artwork
+        case .catalogArtwork: // catalog artwork (OptionText.catalogArtwork)
             if facts.trimmed || !choice.package || !choice.lookup { return .doesNotApply(artworkNeedsLookup) } // chain
             return .applies // Artwork is allowed only when the whole chain above (package, lookup) is on
         case .musicLookup: // Music lookup
@@ -806,7 +806,7 @@ enum OptionRules {
 
     // MARK: AAC (rows 9 and 10)
 
-    /// Add AAC Companions When Needed: some AAC track would be made under the person's own choice of "Allow AAC
+    /// AAC copy (OptionText.aac): some AAC track would be made under the person's own choice of "Allow AAC
     /// Parameter Changes", which is the list the job uses (`queued_aac_companions` with `audio_changes`).
     private static func aac(facts: OptionFacts, choice: OptionChoice) -> Applicability {
         if !facts.capabilities.contains("audio") { return .doesNotApply(noAudio) } // no audio, no companion
@@ -820,10 +820,10 @@ enum OptionRules {
         return .doesNotApply(plan.skipReason ?? noAACNeeded) // the worker's own reason when it gave one
     }
 
-    /// Allow AAC Parameter Changes: the plan differs when changes are allowed.
+    /// small AAC changes (OptionText.audioChanges): the plan differs when changes are allowed.
     private static func audioChanges(facts: OptionFacts, choice: OptionChoice) -> Applicability {
         if !facts.capabilities.contains("audio") { return .doesNotApply(noAudio) } // no audio
-        if !choice.aac { return .doesNotApply("Turn on Add AAC Companions to allow parameter changes.") } // needs AAC on
+        if !choice.aac { return .doesNotApply("Turn on \"\(OptionText.aac.title)\" to allow small changes.") } // needs AAC on
         // guard-let unwraps the plan and both lists (named `with` and `without`); any missing means not checked
         guard let plan = facts.aacPlan, let with = plan.withChanges, let without = plan.withoutChanges else {
             return .unknown("") // not checked

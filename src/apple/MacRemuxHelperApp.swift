@@ -505,12 +505,12 @@ struct RemuxSettings: View {
                         + "that moves or replaces the original. The file still shows the warning, and the Run Log lists "
                         + "what was not kept.")
             // Trash-the-source switch for new batches.
-            Toggle("Move Source to Trash After Export", isOn: $trashSource)
+            Toggle(OptionText.trashSource.title, isOn: $trashSource)
             // Says it applies only after a verified export.
             SettingNote(summary: "Applies to new batches. The source goes to the Trash after a verified export.",
                         detail: "Applies to new batches. The app moves the source to Trash after it publishes a verified export. Same-format replacement has its own option.")
             // Replace-same-format-sources switch for new batches (D-519); a file's own Edit Options choice still wins (D-518).
-            Toggle("Replace Same-Format Sources (Move Originals to Trash)", isOn: $replaceSameFormat)
+            Toggle(OptionText.replaceSources.title, isOn: $replaceSameFormat)
             // Says when it applies and what it never touches.
             SettingNote(summary: "Off unless you turn it on. Applies to new batches; a file's own Edit Options choice wins.",
                         detail: "Off by default, so a copy in the same format gets a new name and your original stays where it is. "
@@ -11810,7 +11810,7 @@ struct MacRemuxHelperApp: App {
                 // Locked during a join.
                 .disabled(workflow.joinTabLocked)
                 // Switch: tag the joined file from online catalogs; the value is kept in joinLookup (a stored property of this view).
-                Toggle("Look Up Catalog Metadata", isOn: $joinLookup)
+                Toggle(OptionText.lookup.title, isOn: $joinLookup)
                     // Locked during a join.
                     .disabled(workflow.joinTabLocked)
                     // Tooltip: tags go only into the joined file, never into the sources.

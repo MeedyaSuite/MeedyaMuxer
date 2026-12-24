@@ -500,13 +500,13 @@ struct OptionRulesCheck {
         expect(judge(.iamfInMovie, iamfRefused) == .doesNotApply("track 1 cannot be converted: it is stereo, so an IAMF copy would add nothing."), "the worker's reason is shown for the in-movie sound too")
         expect(judge(.iamfInMovie, iamfNoChecker) == .doesNotApply(OptionRules.iamfNeedsChecker), "no checker, no IAMF sound inside the movie")
         expect(judge(.iamfInMovie, iamfTrimmed) == .doesNotApply(OptionRules.iamfNotTrimmed), "a trimmed file gets no IAMF sound inside the movie")
-        // Build 84 review: an MP4 source with the sound inside the movie and Replace Same-Format Sources on (the default) is a NEW file.
+        // Build 84 review: an MP4 source with the sound inside the movie and replace the original when the format stays the same on (the default) is a NEW file.
         let mp4Source = facts(#"{"container":"MP4","capabilities":["audio","iamf-create","iamf-check","iamf-opus"],"iamfPlan":{"available":true,"track":1,"kind":"exact","statement":"S","layout":"5.1","coding":"24-bit uncompressed audio","estimatedBytes":1000,"refusals":[],"checker":"own read-back"}}"#)
-        // D-519: Replace Same-Format Sources is off in a fresh choice, so an MKV source copied to MKV is a new file and the source is untouched.
+        // D-519: replace the original when the format stays the same is off in a fresh choice, so an MKV source copied to MKV is a new file and the source is untouched.
         let mkvSource = facts(#"{"container":"MKV","capabilities":["audio"]}"#)
         var mkvCopy = OptionChoice()
         mkvCopy.format = "MKV"
-        expect(!mkvCopy.overwrite, "Replace Same-Format Sources is off by default (D-519)")
+        expect(!mkvCopy.overwrite, "replace the original when the format stays the same is off by default (D-519)")
         expect(!OptionRules.replacesInPlace(facts: mkvSource, choice: mkvCopy, isAudio: false, reencodesSound: false), "MKV to MKV with Replace off is a new file, not a replacement")
         mkvCopy.overwrite = true
         expect(OptionRules.replacesInPlace(facts: mkvSource, choice: mkvCopy, isAudio: false, reencodesSound: false), "a file's own Replace tick still replaces")

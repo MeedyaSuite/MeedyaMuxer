@@ -134,7 +134,7 @@ class GuideCoverageTests(unittest.TestCase):
             'Shortest first and last chapter',
             'How many chapters',
             # IAMF sound inside the movie (D-309, #345): the Metadata and Remux tick box.
-            'Put the Eclipsa Audio (IAMF) sound inside the movie as an extra track',
+            'Also put Eclipsa Audio (IAMF) sound inside the MP4',
             # Dolby Vision on more than one video track (D-362): Settings, Remuxing picker and its second choice.
             'Add Dolby Vision to',
             'Every video track that can take it',

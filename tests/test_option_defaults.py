@@ -90,7 +90,7 @@ class ReplaceSameFormatSetting(unittest.TestCase):
     # Scenario: Settings, Remuxing has a switch for replacing same-format sources, off until turned on (D-519).
     def test_settings_toggle_exists_and_defaults_off(self):
         self.assertIn('@AppStorage(OptionDefaults.replaceSameFormatKey) private var replaceSameFormat = false', APP)
-        self.assertIn('Toggle("Replace Same-Format Sources (Move Originals to Trash)", isOn: $replaceSameFormat)', APP)
+        self.assertIn('Toggle(OptionText.replaceSources.title, isOn: $replaceSameFormat)', APP)
 
     # Scenario: the rules' own default matches, and an audio output still never trashes its original (D-030).
     def test_rules_default_and_audio_exclusion(self):
