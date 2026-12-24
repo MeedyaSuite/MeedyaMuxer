@@ -20584,8 +20584,8 @@ def hlg_dolby_vision_rpus(split, folder, count, analysis, dovi_tool, report):
         # The throwaway encode: Main 10, 4 Mbit/s (only its data is used), no B-frames so its RPUs come out in display order, HLG colour tags.
         throwaway, measured = folder / 'throwaway.hevc', folder / 'throwaway-rpu.bin'
         # Ask FFmpeg (Apple's hardware encoder; -n never overwrites).
-        run(tool('ffmpeg'), '-v', 'error', '-nostdin', '-n', '-i', str(split), '-map', '0:v:0', '-c:v', 'hevc_videotoolbox',
-            '-profile:v', 'main10', '-b:v', '4M', '-bf', '0', '-color_primaries', 'bt2020', '-color_trc', 'arib-std-b67',
+        run(tool('ffmpeg'), '-v', 'error', '-nostdin', '-n', '-ignore_editlist', '1', '-i', str(split), '-map', '0:v:0', '-c:v', 'hevc_videotoolbox',
+            '-fps_mode', 'passthrough', '-profile:v', 'main10', '-b:v', '4M', '-bf', '0', '-color_primaries', 'bt2020', '-color_trc', 'arib-std-b67',
             '-colorspace', 'bt2020nc', '-f', 'hevc', str(throwaway))
         # Pull the Dolby Vision data out of it.
         run(dovi_tool, 'extract-rpu', '-i', str(throwaway), '-o', str(measured))

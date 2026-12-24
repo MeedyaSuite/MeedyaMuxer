@@ -351,6 +351,21 @@ class HlgDolbyVisionTests(unittest.TestCase):
         again = self.convert(stripped, 'round3.mp4', generate_dolby_vision='hlg')
         self.assertEqual(worker.dovi_side_data(first_video(again))['dv_bl_signal_compatibility_id'], 4)
 
+    # Scenario (build 99 note 1): a variable-frame-rate HLG clip (19 pictures with gaps) must give 19 measured units, not fall back to fixed data.
+    def test_variable_frame_rate_measures_every_picture(self):
+        vfr = self.out / 'vfr.mp4'
+        drops = '+'.join(f'eq(n,{n})' for n in (3, 4, 9, 13, 20))
+        media.run(media.FFMPEG, '-v', 'error', '-nostdin', '-y', '-f', 'lavfi', '-i', 'testsrc2=s=640x360:r=24:d=1',
+                  '-vf', f"select='not({drops})',format=yuv420p10le,setparams=color_primaries=bt2020:color_trc=arib-std-b67:colorspace=bt2020nc",
+                  '-fps_mode', 'vfr', '-c:v', 'libx265', '-tag:v', 'hvc1', '-x265-params', 'log-level=none:keyint=12:bframes=0', vfr)
+        count = int(first_video(vfr)['nb_frames'])
+        self.assertEqual(count, 19)
+        folder = self.out / 'vfrwork'
+        folder.mkdir()
+        lines = []
+        units, made = worker.hlg_dolby_vision_rpus(vfr, folder, count, {'mastering': None, 'content_light': None}, REAL_DOVI, lines.append)
+        self.assertEqual((made, len(units), lines), ('measured', 19, []))
+
     # Scenario: remove Dolby Vision 8.4 again. The decoded pictures are identical, no record remains and the video is still HLG.
     def test_remove_dolby_vision_84_keeps_hlg(self):
         with84 = self.convert(self.source, 'with84.mkv', generate_dolby_vision='hlg')
