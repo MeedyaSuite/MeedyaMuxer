@@ -51,6 +51,7 @@ SHEETS = {
     'SuggestChaptersSheet': 'suggestChapters',
     'TrimPlayerView': 'trimPlayer',
     'QueueFileEditor': 'queueFileOptions',
+    'UseForOtherFilesSheet': 'useForOtherFiles',
     'CatalogQuestionSheet': 'catalogQuestion',
     'DiscSheet': 'discSheet',
 }

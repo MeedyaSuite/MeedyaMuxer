@@ -73,7 +73,7 @@ class TimeMachineSourceRules(unittest.TestCase):
         self.assertIn('askTimeMachineSoon(for: jobs)', function('private func appendToQueue('))
         self.assertIn('askTimeMachineSoon(for: [job])', function('private func keepJoinForQueue('))
         self.assertIn('askTimeMachineSoon(for: [metadataJob])', APP[APP.index('func queueMetadataSave('):])
-        self.assertIn('await askTimeMachineForWaitingJobs()', function('func runQueue()'))
+        self.assertIn('await askTimeMachineForWaitingJobs()', function('func runQueue(keepingLog'))
         loop = function('private func startRun(')
         self.assertLess(loop.index('prepareTimeMachine('), loop.index('success = await run(script'))
         self.assertIn('runNow: !includesWaiting', loop)

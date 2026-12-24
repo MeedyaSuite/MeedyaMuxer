@@ -446,6 +446,7 @@ struct UseForOtherFilesSheet: View {
             }
         }
         .padding(20)
-        .frame(minWidth: 460, minHeight: 360)
+        // The size can be changed and is remembered (the shared rule for sheets).
+        .resizableSheet(minWidth: 460, minHeight: 360, autosaveName: "useForOtherFiles")
     }
 }
