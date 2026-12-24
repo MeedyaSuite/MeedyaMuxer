@@ -902,6 +902,163 @@ class SevenPointOneCompanionTests(unittest.TestCase):
         self.assertEqual(FALLBACKS, ('flac-and-alac-wide', 'flac', 'alac-wide', 'alac-downmix', 'skip'))
 
 
+# D-517: a 5.1(side) or 5.0(side) track gets its ALAC copy when the option is ticked, with no Advanced approval, because
+# the only change is the speaker label (5.1(side) to 5.1). A bit-depth drop or an unasked downmix is still refused, and
+# a sound track that starts a few milliseconds late must still be copied into MP4 and MOV (it used to fail the whole job).
+@unittest.skipUnless(FFMPEG and shutil.which('ffprobe'), 'FFmpeg is required')
+class SideSurroundLabelTests(unittest.TestCase):
+    # Generates the sources once: 24-bit side-surround sound in MOV, and late-starting stereo PCM in MKV.
+    @classmethod
+    def setUpClass(cls):
+        # One folder for everything, removed at the end.
+        cls.folder = Path(tempfile.mkdtemp(prefix='companions517-'))
+        # Delete it afterwards.
+        cls.addClassCleanup(shutil.rmtree, cls.folder, True)
+        # 5.1(side) and 5.0(side) at 24 bits.
+        for name, channels, layout, bits in (('side51', 6, '5.1(side)', 24), ('side50', 5, '5.0(side)', 24)):
+            # The tone file.
+            wav = cls.folder / f'{name}.wav'
+            # A different tone in each channel, so any moved channel shows.
+            make_wav(wav, channels=channels, layout=layout, bits=bits)
+            # The movie holding it as PCM.
+            make_clip(cls.folder / f'{name}.mov', wav, f'pcm_s{bits}le')
+        # Stereo sound that starts late, at three offsets in seconds: FLAC in MKV (for MP4) and PCM in MOV (for MP4 and MOV).
+        for offset in ('0.001', '0.005', '0.021'):
+            # itsoffset delays the sound input only; the same arguments make both files.
+            for codec, extra, name in (('flac', ('-sample_fmt', 's32', '-bits_per_raw_sample', '24'), 'mkv'),
+                                       ('pcm_s24le', (), 'mov')):
+                # Make the file.
+                run(FFMPEG, '-v', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc2=s=320x180:r=24:d=2', '-itsoffset',
+                    offset, '-f', 'lavfi', '-i', 'sine=frequency=300:sample_rate=48000:duration=2,'
+                    'aformat=sample_fmts=s32:channel_layouts=stereo', '-map', '0:v', '-map', '1:a', '-c:v', 'libx264',
+                    '-pix_fmt', 'yuv420p', '-c:a', codec, *extra, cls.folder / f'late{offset}.{name}')
+        # 5.1(side) and 5.0(side) as FLAC in MKV, which keeps the side names (MKV cannot hold them for PCM).
+        for name in ('side51', 'side50'):
+            # Copy the sound of the MOV into FLAC at 24 bits.
+            run(FFMPEG, '-v', 'error', '-y', '-i', cls.folder / f'{name}.mov', '-map', '0', '-c:v', 'copy', '-c:a', 'flac',
+                '-sample_fmt', 's32', '-bits_per_raw_sample', '24', cls.folder / f'{name}.mkv')
+
+    # Runs one real job (the same way the 7.1 tests do) and returns (output path, worker text, exit status).
+    def job(self, source, extension, codecs=('alac',), **more):
+        # Fresh folder so outputs never clash.
+        folder = Path(tempfile.mkdtemp(dir=self.folder))
+        # Output file; its extension picks the container.
+        output = folder / f'out.{extension}'
+        # The job the app would send.
+        job = {'source': str(source), 'destination': str(output), 'subtitles': True, 'aac': False,
+               'audio_changes': False, 'titles': [], 'lossless_codecs': list(codecs), **more}
+        # Everything the worker prints.
+        printed = io.StringIO()
+        # 0 unless the worker exits with a code.
+        status = 0
+        # Skip the tool check and forbid Apple's encoder, as the other tests do.
+        with patch('sys.stdout', printed), patch('sys.stderr', printed), \
+                patch.object(worker, 'check_dependencies', return_value=True), \
+                patch.object(worker, 'stage_apple_alac', side_effect=AssertionError('Apple ALAC used')):
+            # The worker reports failure by exiting.
+            try:
+                # Run the real worker in-process.
+                worker.run_native_job(job, batch=True)
+            # Keep the code for the assertions.
+            except SystemExit as stopped:
+                # The exit code.
+                status = stopped.code
+        # Output, text, status.
+        return output, printed.getvalue(), status
+
+    # Scenario: the plan for a 5.1(side) and a 5.0(side) track allows the ALAC copy with one note and no Advanced text,
+    # whatever the speaker setting says; a lowered bit depth or an unasked downmix still blocks it. A failure means the option is greyed again
+    # or a depth drop sneaks through.
+    def test_a_label_only_rename_is_allowed_and_a_depth_drop_is_not(self):
+        # The plan's view of each track.
+        layouts = worker.encoder_layouts('alac')
+        # 5.1(side) and 5.0(side) at 24 bits.
+        for name, plain in (('side51', '5.1'), ('side50', '5.0')):
+            # The audio track of the clip.
+            track = worker.probe(self.folder / f'{name}.mov')['streams'][1]
+            # The settings each give the same answer.
+            for fallback in (None, *worker.SPEAKER_FALLBACKS):
+                # Name the case on failure.
+                with self.subTest(name=name, fallback=fallback):
+                    # Plan the copy.
+                    targets, skipped, _ = worker.plan_track_companions(
+                        track, worker.probe(self.folder / f'{name}.mov'), {'alac'}, '.mp4', fallback,
+                        {'alac': layouts, 'flac': worker.encoder_layouts('flac')}, {})
+                    # The copy is planned.
+                    self.assertIn('alac', targets, skipped)
+                    # It is relabelled and says so, in plain words, with no Advanced wording.
+                    self.assertEqual(targets['alac']['layout'], plain)
+                    # The note.
+                    self.assertEqual(targets['alac']['changes'], (f'Speaker labels: {track["channel_layout"]} → {plain}. '
+                                                                   'Every channel is kept.',))
+        # A rename together with any other change (a lowered bit depth) is never agreed by ticking the option.
+        two = {'channels': 6, 'layout': '5.1', 'changes': ('Speaker labels: 5.1(side) → 5.1. Every channel is kept.',
+                                                           'Bit depth: 32 → 24 bits.')}
+        # Refused, whatever the setting.
+        self.assertFalse(worker.authorised_change('alac', two, None, '5.1(side)', 6))
+        # A rename that also drops a channel (an unasked downmix) is refused too.
+        mix = {'channels': 2, 'layout': 'stereo', 'changes': ('Downmix: 5.1 → stereo.',)}
+        # Refused.
+        self.assertFalse(worker.authorised_change('alac', mix, None, '5.1(side)', 6))
+        # A 7.1 relabelled to 7.1(wide) still needs its own setting, as before (D-109).
+        wide = {'channels': 8, 'layout': '7.1(wide)', 'changes': (worker.WIDE_CHANGE,)}
+        # No setting: refused; the wide setting: allowed.
+        self.assertFalse(worker.authorised_change('alac', wide, None, '7.1', 8))
+        # The wide setting allows it.
+        self.assertTrue(worker.authorised_change('alac', wide, 'alac-wide', '7.1', 8))
+
+    # Scenario: real jobs into MP4, MOV and MKV. The ALAC copy has the plain label, the same decoded samples channel for
+    # channel, and the Run Log carries the note. A failure means a channel moved or the note is missing.
+    def test_side_surround_sound_gets_an_identical_alac_copy_in_every_container(self):
+        # Both layouts.
+        for name, plain in (('side51', '5.1'), ('side50', '5.0')):
+            # Each container the copies go into (MKV is made from the MOV source too).
+            for extension in ('mp4', 'mov', 'mkv'):
+                # Name the case on failure.
+                with self.subTest(name=name, extension=extension):
+                    # MKV is made from the FLAC-in-MKV file (MOV cannot copy FLAC); the others from the PCM MOV.
+                    reference = self.folder / f'{name}.{"mkv" if extension == "mkv" else "mov"}'
+                    # Run the job.
+                    output, text, status = self.job(reference, extension)
+                    # It must succeed.
+                    self.assertFalse(status, text)
+                    # The audio tracks.
+                    audio = [t for t in tracks(output) if t['codec_type'] == 'audio']
+                    # Original and copy.
+                    self.assertEqual([t['codec_name'] for t in audio][-1], 'alac')
+                    # The copy carries the plain label.
+                    self.assertEqual(audio[-1]['channel_layout'], plain)
+                    # Identical samples.
+                    self.assertEqual(decoded(output, audio[-1]['index']), decoded(reference, 1))
+                    # The Run Log note.
+                    self.assertIn(f'ALAC copy. Speaker labels: {plain}(side) → {plain}. Every channel is kept.', text)
+
+    # Scenario: sound that starts 1, 5 or 21 ms late must still get its ALAC copy in MP4 and MOV (the check once failed
+    # the whole job with "ALAC PCM differs": the reader cut the end off the written track). The comparison is not
+    # loosened: the copy must have the same decoded samples as the source.
+    def test_sound_that_starts_late_still_gets_an_identical_alac_copy_in_mp4_and_mov(self):
+        # Three offsets.
+        for offset in ('0.001', '0.005', '0.021'):
+            # FLAC in MKV into MP4, and PCM in MOV into MP4 and MOV.
+            for kind, extension in (('mkv', 'mp4'), ('mov', 'mp4'), ('mov', 'mov')):
+                # Name the case on failure.
+                with self.subTest(offset=offset, source=kind, extension=extension):
+                    # The late source.
+                    source = self.folder / f'late{offset}.{kind}'
+                    # Run the job.
+                    output, text, status = self.job(source, extension)
+                    # It must succeed.
+                    self.assertFalse(status, text)
+                    # The audio tracks.
+                    audio = [t for t in tracks(output) if t['codec_type'] == 'audio']
+                    # An ALAC copy exists.
+                    self.assertEqual(audio[-1]['codec_name'], 'alac')
+                    # Every stored sample equals the source's (the edit list is ignored on the written side only).
+                    self.assertEqual(
+                        worker.decoded_pcm_hash(output, audio[-1]['index'], ignore_editlist=True),
+                        worker.decoded_pcm_hash(source, 1))
+
+
 # The track title a player would show: the user-facing title tag, else name,
 # else the handler name (the first that is set). Returns a string or None.
 # Defined after the test class; fine because it is only called at test run time.

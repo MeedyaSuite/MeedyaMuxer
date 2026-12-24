@@ -1482,11 +1482,17 @@ def copied_stream_hash(path, index):
 
 
 # Hash decoded PCM so equivalent lossless encodings can be compared.
-def decoded_pcm_hash(path, index, codec='pcm_s32le', audio_filter=None, decoder=None):
+# Hashes the sound of one track after decoding it to raw PCM. ignore_editlist (MP4 and MOV output only) reads every stored
+# sample and not only the ones the file's play-time list shows: when sound starts a few milliseconds late, FFmpeg's reader
+# cuts that much off the END of the track while the data is all there, so two sides that hold the same samples hashed
+# differently. Nothing is loosened: all stored samples are compared, none are skipped.
+def decoded_pcm_hash(path, index, codec='pcm_s32le', audio_filter=None, decoder=None, ignore_editlist=False):
     # An optional audio filter to apply before hashing, as FFmpeg arguments.
     filters = ('-af', audio_filter) if audio_filter else ()
     # An optional decoder to force for this stream, as FFmpeg arguments.
     decoder_option = (f'-c:{index}', decoder) if decoder else ()
+    # Read every stored sample of an MP4 or MOV, not the play-time list (see the note above the function).
+    decoder_option += ('-ignore_editlist', '1') if ignore_editlist else ()
     # Decode the track to raw PCM audio in the chosen sample format (default 32-bit signed little endian), and let
     # FFmpeg's hash muxer print a SHA-256 of that sound.
     digest = run(tool('ffmpeg'), '-v', 'error', '-xerror', '-nostdin', *decoder_option, '-i', str(path),
@@ -9907,7 +9913,8 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
                 if (not output_hash.get(written['index']) or
                         decoded_pcm_hash(source, donor_index, pcm_codec, target['filter']) !=
                         decoded_pcm_hash(partial, written['index'], pcm_codec,
-                                         decoder='alac_at' if index in apple_inputs else None)):
+                                         decoder='alac_at' if index in apple_inputs else None,
+                                         ignore_editlist=Path(partial).suffix.lower() in QUICKTIME_EXTENSIONS)):
                     # Refuse: the decoded sound of the companion differs from the source's, so it is not lossless.
                     raise ValueError(f'{codec.upper()} PCM differs from source track {original["index"] + 1}.')
                 # Words for the message when the sound went through a relabelling or a mix.
@@ -22374,13 +22381,19 @@ def flac_mp4_reason(track):
 # or the downmix, and nothing else (a lowered bit depth or rate is never agreed by a setting).
 # Says whether the single change a companion target makes is one the user's speaker setting allows (D-109): the 7.1 wide relabel or the downmix, and nothing else.
 # Input: codec, target (dict with 'changes' and 'layout'), speaker_fallback (setting name). Output: True or False. No side effects.
-def authorised_change(codec, target, speaker_fallback):
+def authorised_change(codec, target, speaker_fallback, source_layout=None, source_channels=None):
     # The list of changes the target would make.
     changes = target['changes']
     # Only ALAC, and only exactly one change, can be authorised.
     if codec != 'alac' or len(changes) != 1:
         # Return False: only a single ALAC-related change can be pre-approved.
         return False
+    # D-517: a speaker-label rename alone (5.1(side) to 5.1, 5.0(side) to 5.0) keeps every channel and the original stays
+    # beside the copy, so ticking the ALAC option is the agreement; no speaker setting is needed.
+    if (source_layout and source_channels == target['channels'] and target['layout'] != source_layout
+            and changes[0].startswith('Speaker labels:') and join_same_speakers(source_layout, target['layout'])):
+        # Allowed without Advanced.
+        return True
     # With a "wide" setting, the one change must be the wide relabel and the layout 7.1(wide).
     if speaker_fallback in WIDE_FALLBACKS:
         # Both conditions must hold.
@@ -22423,7 +22436,7 @@ def plan_track_companions(track, movie, wanted, extension, speaker_fallback, lay
             # Record the skip with the reason the parameters could not be made.
             return skipped.append((codec, reason))
         # Any change must be allowed by the speaker setting.
-        if target['changes'] and not authorised_change(codec, target, speaker_fallback):
+        if target['changes'] and not authorised_change(codec, target, speaker_fallback, layout, track.get('channels')):
             # Skip, telling the user to use Advanced to approve the changes.
             return skipped.append((codec, ' '.join(target['changes']) + ' Use Advanced to approve these changes.'))
         # Auro-3D tracks cannot be copied where this would lose Auro.
@@ -22644,7 +22657,7 @@ def plan_lossless_companions(movie, wanted, extension, speaker_fallback, report,
                 name = sound_kinds.title_with_kinds(name, stereo_findings(movie, track))
             adds.append({'codec': codec, 'layout': target['layout'], 'title': name,
                          'encoder': companion_encoder(codec, target), 'upToBytes': companion_upper_bytes(
-                             track, target, movie)})
+                             track, target, movie), 'changes': list(target['changes'])})
             # Remember the target for the run.
             result['targets'][(index, codec)] = target
         # Add the outcome for this track.
@@ -22654,8 +22667,14 @@ def plan_lossless_companions(movie, wanted, extension, speaker_fallback, report,
     result['alac'] = {index for index in alac if (index, 'alac') in result['targets']}
     # Same for FLAC.
     result['flac'] = {index for index in flac if (index, 'flac') in result['targets']}
-    # Report skips to the user.
+    # Report skips to the user (and, D-517, the speaker-label note of each copy that carries one).
     for outcome in result['outcomes']:
+        # Go through each copy that will be made.
+        for item in outcome['adds']:
+            # A copy that renames its speakers says so in the Run Log, once per copy.
+            if item.get('changes'):
+                # For example: Track 2: ALAC copy. Speaker labels: 5.1(side) → 5.1. Every channel is kept.
+                report(f'Track {outcome["track"]}: {item["codec"].upper()} copy. {" ".join(item["changes"])}')
         # Go through each skipped codec with its reason.
         for item in outcome['skipped']:
             # Skip messages that are not "already has" or "Another track" are worth reporting.
