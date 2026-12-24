@@ -557,7 +557,7 @@ enum OptionRules {
     /// Replace Same-Format Sources: different container.
     static let replaceNeedsSameFormat = "Only applies when the new file is the same format as the original (MKV to MKV)." // Replace reason text
     /// Replace/Trash/Package: trimmed file.
-    static let trimmedReplace = "A trimmed file is always a new file; the original stays (D-156)." // Replace reason text; D-156 is the decision that a trim never replaces the original
+    static let trimmedReplace = "A trimmed file is always a new file; the original stays." // Replace reason text; D-156 is the decision that a trim never replaces the original
     /// Package: trimmed file.
     static let trimmedPackage = "A trimmed file is saved without tags and sidecars in this version." // Package reason text
     /// Replace: whole copy.
@@ -571,7 +571,7 @@ enum OptionRules {
     /// Music lookup: not an audio export.
     static let musicLookupOff = "MusicBrainz is unticked in Settings, Catalogs" // NOTE: the doc comment above says "not an audio export" but the text says the Settings tick is off; the text matches how it is used in applicability(of:)
     /// Music lookup: OGG tagging is not built yet.
-    static let musicLookupNoOGG = "Tagging OGG files is not built yet (#395), so they are not looked up." // #395 is the issue for OGG tagging
+    static let musicLookupNoOGG = "Tagging OGG files is not built yet, so they are not looked up." // #395 is the issue for OGG tagging
     static let musicLookupAudioOnly = "Music lookup is for audio exports (M4A, MP3, FLAC). Videos are not searched in MusicBrainz here." // NOTE: this constant has no doc comment of its own; it is the reason used when the output is a video format
     /// The audio output formats a music lookup applies to (the same three as `MediaTypes.audioOutputs` in the app).
     static let musicFormats: Set<String> = ["M4A", "MP3", "FLAC"] // Set literal: M4A, MP3 and FLAC; OGG is excluded earlier by musicLookupNoOGG

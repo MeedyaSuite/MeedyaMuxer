@@ -74,7 +74,7 @@ struct JobProgressView: View {
                     // Only for a stall, and only when the worker said it was alive in the last 6 seconds: then the app is not frozen.
                     if case .stalled = left, let age = estimator.beatAge(now: now), age < 6 {
                         // Reassurance for the person.
-                        Text("The worker is still answering, so the app is not frozen; this step simply has not moved.")
+                        Text("The job is still running, so the app is not frozen; this step simply has not moved.")
                             .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) // small grey text
                     }
                     // For a queue run: also estimate the whole queue.

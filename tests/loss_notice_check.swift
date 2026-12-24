@@ -391,13 +391,13 @@ struct LossNoticeCheck {
 
         // The queue's last line does not count a job stopped for review as finished.
         // With one job stopped for review out of three, two finished.
-        expect(LossNotice.queueResult(count: 3, failures: 0, reviews: 1) == "Finished 2 job(s). 1 stopped for details to review.", "queue 3")
+        expect(LossNotice.queueResult(count: 3, failures: 0, reviews: 1) == "Finished 2 jobs. 1 stopped for details to review.", "queue 3")
         // With one job and it stopped, none finished.
         expect(LossNotice.queueResult(count: 1, failures: 0, reviews: 1) == "No job finished. 1 stopped for details to review.", "queue 1")
         // With no reviews the line is plain.
-        expect(LossNotice.queueResult(count: 2, failures: 0, reviews: 0) == "Finished 2 job(s).", "queue plain")
+        expect(LossNotice.queueResult(count: 2, failures: 0, reviews: 0) == "Finished 2 jobs.", "queue plain")
         // Failures and reviews are both reported.
-        expect(LossNotice.queueResult(count: 3, failures: 1, reviews: 1) == "1 of 3 jobs failed. See the log. 1 stopped for details to review.", "queue failed")
+        expect(LossNotice.queueResult(count: 3, failures: 1, reviews: 1) == "1 of 3 jobs failed. See the Run Log. 1 stopped for details to review.", "queue failed")
 
         // Files with the same name in different folders keep separate rows and say which folder.
         // Two items from files with the same name in different folders.

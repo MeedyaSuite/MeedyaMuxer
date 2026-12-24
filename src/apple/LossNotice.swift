@@ -452,9 +452,9 @@ enum LossNotice {
         // Clamp at zero so odd counts cannot show a negative number.
         let finished = max(0, count - failures - reviews)
         // Nested conditional expression: failures first, then "no job finished", otherwise the count of finished jobs.
-        var line = failures > 0 ? "\(failures) of \(count) jobs failed. See the log."
+        var line = failures > 0 ? "\(failures) of \(count) \(count == 1 ? "job" : "jobs") failed. See the Run Log."
             // Second and third branches of the expression above.
-            : finished == 0 && reviews > 0 ? "No job finished." : "Finished \(finished) job(s)."
+            : finished == 0 && reviews > 0 ? "No job finished." : "Finished \(finished) \(finished == 1 ? "job" : "jobs")."
         // Add how many stopped for review.
         if reviews > 0 { line += " \(reviews) stopped for details to review." }
         // The finished line.

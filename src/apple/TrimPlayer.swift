@@ -2273,7 +2273,7 @@ struct TrimPlayerView: View {
         // The last frame the user asked for (the clip's last when no end).
         let wantedLast = end.map { timeline.frame(atOrBefore: $0 - 0.001) } ?? timeline.count - 1
         // The headline: frame numbers counted from 1, and the times.
-        Text("The join will keep frames \(first + 1) to \(last + 1) (\(ClipTimeline.label(nanoseconds: Int64((from * 1e9).rounded()))) to "
+        Text("The new file will keep frames \(first + 1) to \(last + 1) (\(ClipTimeline.label(nanoseconds: Int64((from * 1e9).rounded()))) to "
              + "\(ClipTimeline.label(nanoseconds: Int64((to * 1e9).rounded())))).")
             .monospacedDigit()  // digits of equal width
         // The explanation of an exact start, in small grey text.
@@ -2293,7 +2293,9 @@ struct TrimPlayerView: View {
             if first != wanted, case .keyframe(let message) = method {
                 // Message and button side by side.
                 HStack {
-                    Text(message).font(.caption).foregroundStyle(.orange)  // orange small text
+                    // Warning icon in orange; the words stay in the normal text colour so they can be read (contrast).
+                    Label { Text(message) } icon: { Image(systemName: "exclamationmark.triangle").foregroundStyle(.orange) }
+                        .font(.caption)  // small text
                         .fixedSize(horizontal: false, vertical: true)  // wrap instead of being cut off
                     // Offer to move the start to the next keyframe, where a copy is exact.
                     if let next = timeline.nextKeyframe(after: wanted) {
@@ -2312,8 +2314,9 @@ struct TrimPlayerView: View {
             // The end is later than chosen because of reordered pictures.
             if last != wantedLast {
                 // Warn that the cut will end later than chosen.
-                Text("This video stores pictures out of order here, so the end is \(last - wantedLast) frame(s) later.")
-                    .font(.caption).foregroundStyle(.orange)  // small orange text
+                Label { Text("This video stores pictures out of order here, so the end is \(last - wantedLast) \(last - wantedLast == 1 ? "frame" : "frames") later.") }
+                    icon: { Image(systemName: "exclamationmark.triangle").foregroundStyle(.orange) }  // orange icon, normal text colour
+                    .font(.caption)  // small text
             }
         }
     }

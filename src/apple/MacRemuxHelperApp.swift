@@ -1571,7 +1571,7 @@ private struct QueueOptions {
         }
         guard !skipped.isEmpty else { return nil }
         let detail = Set(skipped).count == 1 ? skipped[0] : "See the per-track options for details."
-        let tracks = info.videoHdr.count > 1 ? " on \(skipped.count) video track(s)" : ""
+        let tracks = info.videoHdr.count > 1 ? " on \(skipped.count) video \(skipped.count == 1 ? "track" : "tracks")" : ""
         return "Change Dolby Vision 7 to 8.1 skipped\(tracks). \(detail)"
     }
 
@@ -1613,7 +1613,7 @@ private struct QueueOptions {
         // One shared reason is quoted; several different ones point to the per-track options.
         let detail = reasons.count == 1 ? skipped[0] : "See the per-track options for details."
         // Name the number of tracks only when there is more than one video track.
-        let tracks = info.videoHdr.count > 1 ? " on \(skipped.count) video track(s)" : ""
+        let tracks = info.videoHdr.count > 1 ? " on \(skipped.count) video \(skipped.count == 1 ? "track" : "tracks")" : ""
         // Final one-line note.
         return "Add Dolby Vision skipped\(tracks). \(detail)"
     }
@@ -4206,9 +4206,9 @@ final class Workflow: ObservableObject {
                 }
             }
             if !settled.waiting.isEmpty || !settled.failed.isEmpty || cameBack > 0 {
-                status = (settled.waiting.isEmpty ? "" : "\(settled.waiting.count) job(s) from last time are waiting in the queue. Nothing starts until you press Run Queue. ")
-                    + (settled.failed.isEmpty ? "" : "\(settled.failed.count) job(s) from last time could not be brought back: see Finished Jobs. ")
-                    + (cameBack == 0 ? "" : "\(cameBack) job(s) that stopped or failed last time are listed again; nothing runs until you choose.")
+                status = (settled.waiting.isEmpty ? "" : "\(settled.waiting.count) \(settled.waiting.count == 1 ? "job" : "jobs") from last time \(settled.waiting.count == 1 ? "is" : "are") waiting in the queue. Nothing starts until you press Run Queue. ")
+                    + (settled.failed.isEmpty ? "" : "\(settled.failed.count) \(settled.failed.count == 1 ? "job" : "jobs") from last time could not be brought back: see Finished Jobs. ")
+                    + (cameBack == 0 ? "" : "\(cameBack) \(cameBack == 1 ? "job that stopped or failed last time is" : "jobs that stopped or failed last time are") listed again; nothing runs until you choose.")
             }
         }
         // What came back is written again, in the current format.
@@ -5166,7 +5166,7 @@ final class Workflow: ObservableObject {
             // Do not overwrite the status of a running job.
             if !running {
                 // Summary line for the person.
-                status = inspectionFailures.isEmpty ? "Ready to add to queue." : "Could not inspect \(inspectionFailures.count) file(s)."
+                status = inspectionFailures.isEmpty ? "Ready to add to queue." : "Could not inspect \(inspectionFailures.count) \(inspectionFailures.count == 1 ? "file" : "files")."
             }
         }
     }
@@ -5224,7 +5224,7 @@ final class Workflow: ObservableObject {
                 status = "Ready to add to queue."
             } else {
                 // Some left, some failed.
-                status = "Could not inspect \(inspectionFailures.count) file(s)."
+                status = "Could not inspect \(inspectionFailures.count) \(inspectionFailures.count == 1 ? "file" : "files")."
             }
         }
     }
@@ -5461,7 +5461,7 @@ final class Workflow: ObservableObject {
     /// Back to the Remux list, with its options. Its IAMF copy goes with it, because the options ask for it again.
     private func editRemuxJob(_ job: QueuedRemux) {
         guard !sources.contains(job.source) else {
-            status = "\(job.name) is already in the Remux list. Remove it there first."
+            status = "\(job.name) is already in the Input Files list. Remove it there first."
             return
         }
         guard job.inspection != nil else { return }
@@ -5752,7 +5752,7 @@ final class Workflow: ObservableObject {
             // Run the worker; the closure ignores line-by-line output.
             let success = await run(script, arguments: [source.path], name: source.lastPathComponent) { _ in }
             // Result message.
-            status = success ? "Ready for another file." : "The operation failed. See the log."
+            status = success ? "Ready for another file." : "The operation failed. See the Run Log."
             // Unlock.
             running = false
         }
@@ -7769,7 +7769,7 @@ final class Workflow: ObservableObject {
         // A queue run is under way.
         if running {
             // Log it.
-            transcript.append("Added \(jobs.count) job(s) to the queue.\n")
+            transcript.append("Added \(jobs.count) \(jobs.count == 1 ? "job" : "jobs") to the queue.\n")
             // Recalculate the bar for the longer queue.
             updateQueueProgress()
         } else {
@@ -9675,7 +9675,7 @@ final class Workflow: ObservableObject {
                 if stopRequested {
                     // Different first sentence depending on whether the current job was cut short.
                     queueResult = (stopped ? "Queue stopped." : "The last job was not cut short. Queue stopped.")
-                        + " \(pendingJobs.count) job(s) waiting."
+                        + " \(pendingJobs.count) \(pendingJobs.count == 1 ? "job" : "jobs") waiting."
                         + (failures > 0 ? " \(failures) failed." : "")
                 }
                 // Show the summary in the status line.
@@ -9698,7 +9698,7 @@ final class Workflow: ObservableObject {
                 // Review text explains where the file went and how to run it again.
                 status = reviews > 0 ? "Remux stopped for details to review. Nothing was saved. The file has left the list: "
                     + "use Stopped for review to run it again, or add it again to choose another format."
-                    : failures > 0 ? "Remux failed. See the log." : "Remux finished."
+                    : failures > 0 ? "Remux failed. See the Run Log." : "Remux finished."
             }
             // Stopped: reset the progress bar.
             if stopped { progressValue = 0 }
@@ -11531,7 +11531,8 @@ private struct QueueFileEditor: View {
                 // The reason under the menu, so it is readable without hovering.
                 if let off = off { Text(off).font(.caption).foregroundStyle(.secondary) }
                 // A choice that went back to Auto after a format change says so.
-                if let note = stereoNote { Text(note).font(.caption).foregroundStyle(.orange) }
+                // Warning icon in orange; the words keep the normal text colour so they can be read.
+                if let note = stereoNote { Label { Text(note) } icon: { Image(systemName: "exclamationmark.triangle").foregroundStyle(.orange) }.font(.caption) }
             }
             // A new output format may refuse the saved choice: it goes back to Auto and says why.
             .onChange(of: options.format) { format in
@@ -11991,6 +11992,16 @@ private struct RemuxLogPane: View {
                 Text("Run Log").font(.headline)
                 // Pushes the checkbox to the right edge.
                 Spacer()
+                // Copies the whole log to the clipboard, so it can be pasted into a report.
+                Button("Copy") {
+                    // Replace whatever is on the clipboard with the log text.
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(transcript, forType: .string)
+                }
+                // Nothing to copy while the log is empty.
+                .disabled(transcript.isEmpty)
+                // Tooltip.
+                .help("Copy the whole Run Log")
                 // Checkbox bound to `follow`.
                 Toggle("Follow Output", isOn: $follow).toggleStyle(.checkbox)
             }
@@ -12001,7 +12012,7 @@ private struct RemuxLogPane: View {
                     // Zero spacing so the text and the end marker stack tightly.
                     VStack(alignment: .leading, spacing: 0) {
                         // Shows a hint while empty, otherwise the transcript.
-                        Text(transcript.isEmpty ? "Output will appear here when a remux starts." : transcript)
+                        Text(transcript.isEmpty ? "Output will appear here when a job starts." : transcript)
                             // Monospaced so columns in tool output line up.
                             .font(.system(.caption, design: .monospaced))
                             // Lets the user select and copy log text.
@@ -12689,8 +12700,8 @@ struct MacRemuxHelperApp: App {
                 Button("Choose Output Folder…", action: workflow.chooseOutputFolder)
                     // Off when saving beside the source, since the chosen folder would be ignored.
                     .disabled(workflow.useSourceFolder)
-                // If a folder has been chosen, show where.
-                if let folder = workflow.outputFolder {
+                // If a folder has been chosen, show where, and how much room it has (as Joining does).
+                if let folder = workflow.outputFolder, !workflow.useSourceFolder {
                     // Its full path.
                     Text(folder.path)
                         // One line.
@@ -12701,6 +12712,13 @@ struct MacRemuxHelperApp: App {
                         .foregroundStyle(.secondary)
                         // Hover shows the whole path.
                         .help(folder.path)
+                    // Free space on that folder.
+                    FreeSpaceLabel(folder: folder)
+                } else if !workflow.useSourceFolder {
+                    // No folder yet: say what happens, so a blank line is not a puzzle.
+                    Text("No folder chosen. You will be asked when you start.")
+                        // Caption size, grey.
+                        .font(.caption).foregroundStyle(.secondary)
                 }
             }
 
@@ -12980,10 +12998,12 @@ struct MacRemuxHelperApp: App {
                             }
                             Button { workflow.movePendingJob(job.id, by: -1) } label: { Image(systemName: "arrow.up") }
                                 .buttonStyle(.borderless)
+                                .help("Move up")
                                 .accessibilityLabel("Move \(job.name) up")
                                 .disabled(!workflow.canMovePendingJob(job.id, by: -1))
                             Button { workflow.movePendingJob(job.id, by: 1) } label: { Image(systemName: "arrow.down") }
                                 .buttonStyle(.borderless)
+                                .help("Move down")
                                 .accessibilityLabel("Move \(job.name) down")
                                 .disabled(!workflow.canMovePendingJob(job.id, by: 1))
                             // Button with an icon label.
@@ -13309,7 +13329,7 @@ struct MacRemuxHelperApp: App {
                 // When there are no clips...
                 if workflow.joinSources.isEmpty {
                     // ...show the hint listing the file types that can be joined.
-                    Text("Drop MKV, MP4, M4V or MOV clips, television recordings (TS, M2TS, MTS) or DVD and camcorder files (VOB, MPG, MOD, TOD), here, or click Add Clips.")
+                    Text("Drop MKV, MP4, M4V or MOV clips, television recordings (TS, M2TS, MTS) or DVD and camcorder files (VOB, MPG, MOD, TOD) here, or click Add Clips.")
                         // Grey.
                         .foregroundStyle(.secondary)
                         // Lets clicks and drops pass through the hint to the list.
@@ -13919,7 +13939,7 @@ struct MacRemuxHelperApp: App {
                 // Otherwise...
                 } else {
                     // ...counts of inputs and ready inputs.
-                    Text("\(workflow.sources.count) input(s) · \(workflow.runnable.count) ready. Queue uses the settings in Remuxing.")
+                    Text("\(workflow.sources.count) \(workflow.sources.count == 1 ? "input" : "inputs") · \(workflow.runnable.count) ready. Queue uses the settings in Remuxing.")
                         // Grey text.
                         .foregroundStyle(.secondary)
                         // Caption-size text, smaller than body text.
@@ -13981,7 +14001,7 @@ struct MacRemuxHelperApp: App {
                             Text(job.name).fontWeight(.medium).textSelection(.enabled)
                         }
                         // Current phase text, or a starting message.
-                        Text(workflow.jobStatistics?.phase ?? "Starting worker…")
+                        Text(workflow.jobStatistics?.phase ?? "Starting…")
                             // Grey text.
                             .foregroundStyle(.secondary)
                         // Progress view for the current job.
@@ -14007,9 +14027,9 @@ struct MacRemuxHelperApp: App {
                                 // Tooltip: speed relative to playback time.
                                 .help("FFmpeg processing speed relative to playback time")
                                 // Media time the encoder has processed so far (non-negative), else dash.
-                                stat("FFmpeg media time", metrics?.mediaSeconds.flatMap { $0 >= 0 ? formatJobTime($0) : nil } ?? "—")
+                                stat("Video time done", metrics?.mediaSeconds.flatMap { $0 >= 0 ? formatJobTime($0) : nil } ?? "—")
                                 // Bytes written so far, formatted as file size, else dash.
-                                stat("Muxed data", metrics?.outputBytes.flatMap {
+                                stat("Written so far", metrics?.outputBytes.flatMap {
                                     $0 >= 0 ? ByteCountFormatter.string(fromByteCount: $0, countStyle: .file) : nil
                                 } ?? "—")
                             }

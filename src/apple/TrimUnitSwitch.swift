@@ -35,7 +35,7 @@ enum TrimUnitSwitch {
     }
 
     /// The title of the confirmation.
-    static let title = "Switch Trim by?"
+    static let title = "Switch between Time and Frame?"
     /// The sentence of the confirmation. It says what happens to the person's typed sections.
     static let message = "This clears the trim sections you typed."
     /// The label of the button that goes ahead.
