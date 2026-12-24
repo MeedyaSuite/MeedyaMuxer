@@ -293,8 +293,9 @@ class Inventory(unittest.TestCase):
             self.assertEqual(sources[file].count(token), count, f'{file} has a different number of {token}; update EXCEPTIONS')
         # All popovers across the source.
         popovers = sum(text.count('.popover(') for text in sources.values())
-        # Two are in EXCEPTIONS (chapter editor, Properties); the third is the information popover of a Settings note (SettingsLayout.swift); a popover cannot be resized.
-        self.assertEqual(popovers, 3, 'a new popover: add it to EXCEPTIONS with its reason')
+        # Two are in EXCEPTIONS (chapter editor, Properties); the third is the information popover of a Settings note (SettingsLayout.swift);
+        # the fourth is the information popover of an option's explanation (OptionControls.swift, the "More about this option" note); a popover cannot be resized.
+        self.assertEqual(popovers, 4, 'a new popover: add it to EXCEPTIONS with its reason')
         # All system alert constructions.
         alerts = sum(len(re.findall(r'\bNSAlert\(\)', text)) for text in sources.values())
         # At least one exists (the test only notes them; their count is not pinned).

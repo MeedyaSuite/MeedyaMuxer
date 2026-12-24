@@ -3052,6 +3052,12 @@ final class Workflow: ObservableObject {
     @Published var dropTargeted = false
     // True while dropped files are being read.
     private var loadingDrop = false
+    /// How many reads of chosen or dropped items are going on; adding is blocked until the last one ends (D-531).
+    private var pendingIntakes = 0
+    /// Counts the showings of the quiet line, so an old clearing timer never clears a newer line.
+    private var droppedNoteShowing = 0
+    /// The one quiet line naming what was skipped by the last add, shown under the tabs on every tab (D-546). Nil when there is none.
+    @Published var droppedNote: String?
     // Set once the helper tools have been checked.
     private var toolsChecked = false
     // Files whose inspection failed.
@@ -3925,9 +3931,10 @@ final class Workflow: ObservableObject {
         return effectiveOptions(for: source).skippedDolbyVisionNote(for: inspection)
     }
 
-    /// Open a native picker and remember the last directory containing an accepted file.
-    /// Returns the chosen files that pass the supported-type filter (empty when cancelled).
-    private func selectMedia(multiple: Bool, types: [String] = MediaTypes.fileTabs) -> [URL] {
+    /// Open a native picker and remember the last directory the choice came from.
+    /// Returns exactly what was chosen (files and, where several may be chosen, folders); the shared intake sorts it (D-531, D-546).
+    /// Empty when cancelled.
+    private func pickMedia(multiple: Bool, types: [String] = MediaTypes.fileTabs) -> [URL] {
         // NSOpenPanel is the standard file-chooser.
         let picker = NSOpenPanel()
         // Title names the formats allowed for the calling tab.
@@ -3935,8 +3942,9 @@ final class Workflow: ObservableObject {
             : types == MediaTypes.fileTabs ? "Choose MKV, MP4, M4V, MOV or television recording files"
             : types == MediaTypes.joinTypes ? "Choose MKV, MP4, M4V, MOV, television recording or DVD and camcorder (VOB, MPG, MOD, TOD) files"
             : "Choose video or audio files"
-        // Files only; folders cannot be chosen.
-        picker.canChooseDirectories = false
+        // Files, and folders where several things may be chosen (a folder adds the media in it).
+        picker.canChooseFiles = true
+        picker.canChooseDirectories = multiple
         // Multiple files only where the caller asked for it.
         picker.allowsMultipleSelection = multiple
         // Settings store used to remember the last folder.
@@ -3951,15 +3959,92 @@ final class Workflow: ObservableObject {
         }
         // Show the panel and wait; Cancel returns an empty list.
         guard picker.runModal() == .OK else { return [] }
-        // Keep only files of the allowed types (the panel can return others if the person typed a path).
-        let files = picker.urls.filter { isSupportedMedia($0, types) }
-        // Remember where the last accepted file lives for next time.
-        if let last = files.last {
+        // Remember where the last choice lives for next time (a chosen folder is remembered as itself).
+        if let last = picker.urls.last {
             // Store its folder path.
-            defaults.set(last.deletingLastPathComponent().path, forKey: key)
+            let isFolder = (try? last.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true
+            defaults.set((isFolder ? last : last.deletingLastPathComponent()).path, forKey: key)
         }
-        // Return the accepted files in the order chosen.
-        return files
+        // Return the choice in the order chosen.
+        return picker.urls
+    }
+
+    /// Open the picker and keep only files of the allowed types, for the places that take plain file lists.
+    private func selectMedia(multiple: Bool, types: [String] = MediaTypes.fileTabs) -> [URL] {
+        // Keep only files of the allowed types (the panel can return others if the person typed a path).
+        pickMedia(multiple: multiple, types: types).filter { isSupportedMedia($0, types) }
+    }
+
+    /// Which file types each tab takes, and how the note words them (D-546).
+    private func intakeRules(for target: WorkflowTab) -> (types: [String], word: String) {
+        switch target {
+        case .joining: return (MediaTypes.joinTypes, "video that Joining can use")
+        case .metadata: return (MediaTypes.fileTabs, "video that Metadata can read")
+        default: return (MediaTypes.all, "video or sound")
+        }
+    }
+
+    /// The one way every file gets in: Add Files, a drop, Open With and the pickers all come here (D-531, D-546).
+    /// Folders are walked off the main thread; hidden files, packages, links and discs inside a folder are named, not added; more than 100
+    /// files asks first; the rest is delivered, and one quiet line names what was skipped. `deliver` runs on the main thread, once, with the
+    /// files to add (empty when none, or when the person said no).
+    /// - Parameters: urls what was chosen or dropped; target the tab that takes them; deliver what to do with the files.
+    private func intake(_ urls: [URL], target: WorkflowTab, deliver: @escaping ([URL]) -> Void) {
+        // The tab's types and wording, and whether any file named directly is kept (Properties reads any file).
+        let rules = intakeRules(for: target)
+        let anyDirect = target == .properties
+        // A new drop replaces the old note, and no second add starts while this one is read.
+        droppedNote = nil
+        pendingIntakes += 1
+        loadingDrop = true
+        // The disk is read away from the main thread, so a big folder never freezes the window.
+        DispatchQueue.global(qos: .userInitiated).async {
+            // Sort everything; the disc check is the same one the drop uses (D-484).
+            let scan = DroppedFiles.scan(urls, accepts: { rules.types.contains($0.pathExtension.lowercased()) },
+                                         isDisc: { DiscRules.classify(url: $0) != nil }, anyDirectFile: anyDirect)
+            // Back on the main thread to use the answer.
+            DispatchQueue.main.async {
+                // This read is over; adding is allowed again when no other read is going.
+                self.pendingIntakes -= 1
+                if self.pendingIntakes <= 0 { self.pendingIntakes = 0; self.loadingDrop = false }
+                // A big folder asks first.
+                var files = scan.files
+                var declined = false
+                if DroppedFiles.needsAsk(files.count) {
+                    // The only pop-up in this path: adding hundreds of files is a decision, not an accident.
+                    let alert = NSAlert()
+                    alert.messageText = DroppedFiles.question(files.count)
+                    alert.informativeText = "Each file is read before it can be used, which can take a while."
+                    alert.addButton(withTitle: "Add All \(files.count)")
+                    alert.addButton(withTitle: "Cancel")
+                    if alert.runModal() != .alertFirstButtonReturn { files = []; declined = true }
+                }
+                // The one quiet line: what was skipped, or why nothing was added.
+                var line = DroppedFiles.note(scan.skipped, accepted: rules.word)
+                if files.isEmpty && !declined && scan.skipped.isEmpty && !urls.isEmpty {
+                    line = "No \(rules.word) files were found."
+                } else if files.isEmpty && !declined, let found = line {
+                    line = "Nothing was added. " + found
+                }
+                self.showDroppedNote(line)
+                deliver(files)
+            }
+        }
+    }
+
+    /// Show the quiet line under the tabs, and clear it after a while or when the next add starts (D-546).
+    /// Nil clears it. A later line replaces an earlier one, and the clearing timer only clears the line it was started for.
+    func showDroppedNote(_ text: String?) {
+        // New text (or none).
+        droppedNote = text
+        // Count this showing so an old timer cannot clear a newer line.
+        droppedNoteShowing += 1
+        let mine = droppedNoteShowing
+        // Quiet: it goes away by itself.
+        guard text != nil else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 30) {
+            if self.droppedNoteShowing == mine { self.droppedNote = nil }
+        }
     }
 
     /// Stage picker selections for inspection before allowing them into the queue.
@@ -3967,8 +4052,14 @@ final class Workflow: ObservableObject {
     func addFiles() {
         // Ignore while a drop is still being read, so the same files cannot be added twice.
         guard !loadingDrop else { return }
-        // Pick files of all supported kinds and hand them to enqueue, which inspects them before they join the list.
-        enqueue(selectMedia(multiple: true, types: MediaTypes.all))
+        // Choose files or folders; the shared intake sorts them, then enqueue inspects them before they join the list.
+        let chosen = pickMedia(multiple: true, types: MediaTypes.all)
+        // Nothing chosen.
+        guard !chosen.isEmpty else { return }
+        // A single disc folder or image chosen here opens the disc sheet, as a drop does (D-484).
+        if chosen.count == 1, DiscRules.classify(url: chosen[0]) != nil { openDisc(chosen[0]); return }
+        // Everything else is sorted and added.
+        intake(chosen, target: .remuxing) { files in self.enqueue(files) }
     }
 
     /// Load Finder item providers in order and route the results to the active workflow.
@@ -4036,48 +4127,53 @@ final class Workflow: ObservableObject {
         // Apply the loaded URLs in their received order even if the providers finish out of order.
         // Runs on the main thread once every load has finished.
         group.notify(queue: .main) {
-            // Allow new drops again.
-            self.loadingDrop = false
-            // On every exit path, show any file that was waiting to be shown.
-            defer { self.showPendingFileSoon() }
             // Sort the positions and read the URLs back in drop order.
             let dropped = files.keys.sorted().compactMap { files[$0] }
-            // One disc image or disc folder opens the Save from a Disc sheet; such a drop did nothing before.
+            // One disc image or disc folder opens the Save from a Disc sheet; such a drop did nothing before. The disc check comes first (D-484).
             // The Properties tab still reads a dropped file's report, so a disc dropped there is not taken.
-            if target != .properties, dropped.count == 1, DiscRules.classify(url: dropped[0]) != nil { self.openDisc(dropped[0]); return }
-            // Route to the tab that was in view when the drop happened.
-            if target == .properties {
-                // No URL arrived.
-                guard let source = dropped.first else {
-                    // Tell the person.
-                    self.propertiesStatus = "Could not read the dropped file."
-                    return
+            // Allow new drops again, open the sheet, and show any waiting file.
+            if target != .properties, dropped.count == 1, DiscRules.classify(url: dropped[0]) != nil { self.loadingDrop = false; self.openDisc(dropped[0]); self.showPendingFileSoon(); return }
+            // Folders are walked, other items sorted, and the skipped named, by the one shared path (D-531, D-546).
+            self.intake(dropped, target: target) { files in
+                // On every exit path, show any file that was waiting to be shown.
+                defer { self.showPendingFileSoon() }
+                // Route to the tab that was in view when the drop happened.
+                if target == .properties {
+                    // No file arrived.
+                    guard let source = files.first else {
+                        // Tell the person (unless the quiet line already says why).
+                        if self.droppedNote == nil { self.propertiesStatus = "Could not read the dropped file." }
+                        return
+                    }
+                    // One file at a time; a folder holding several is refused.
+                    guard files.count == 1 else { self.propertiesStatus = "Drop one file at a time."; return }
+                    // Forget any file queued earlier so this one wins.
+                    self.pendingProperties = nil
+                    // Read its properties.
+                    self.inspectProperties(source)
+                // Metadata tab route.
+                } else if target == .metadata {
+                    // State may have changed while loading; check again.
+                    guard !self.metadataLocked, !self.inspecting, !self.joining, !self.metadataDraft.editing else { return }
+                    // One supported media file is needed.
+                    guard files.count <= 1 else { self.metadataStatus = "Drop one media file at a time."; return }
+                    guard let source = files.first, self.isSupportedMedia(source) else {
+                        // Explain what is accepted.
+                        self.metadataStatus = "Drop a single MKV, MP4, M4V, MOV or television recording (TS, M2TS, MTS) file."
+                        return
+                    }
+                    // Load the file's tags for editing.
+                    self.setMetadataSource(source)
+                // Joining tab route.
+                } else if target == .joining {
+                    // A join already running cannot take more clips.
+                    guard !self.joinTabLocked else { return }
+                    // Add the clips in dropped order.
+                    self.appendJoinClips(files)
+                } else {
+                    // Remux tab: add and inspect the files; fromDrop true marks how they arrived.
+                    self.enqueue(files, fromDrop: true)
                 }
-                // Forget any file queued earlier so this one wins.
-                self.pendingProperties = nil
-                // Read its properties.
-                self.inspectProperties(source)
-            // Metadata tab route.
-            } else if target == .metadata {
-                // State may have changed while loading; check again.
-                guard !self.metadataLocked, !self.inspecting, !self.joining, !self.metadataDraft.editing else { return }
-                // One supported media file is needed.
-                guard let source = dropped.first, self.isSupportedMedia(source) else {
-                    // Explain what is accepted.
-                    self.metadataStatus = "Drop a single MKV, MP4, M4V, MOV or television recording (TS, M2TS, MTS) file."
-                    return
-                }
-                // Load the file's tags for editing.
-                self.setMetadataSource(source)
-            // Joining tab route.
-            } else if target == .joining {
-                // A join already running cannot take more clips.
-                guard !self.joinTabLocked else { return }
-                // Add the clips in dropped order.
-                self.appendJoinClips(dropped)
-            } else {
-                // Remux tab: add and inspect the files; fromDrop true marks how they arrived.
-                self.enqueue(dropped, fromDrop: true)
             }
         }
         // Accepted; the work completes asynchronously.
@@ -4089,9 +4185,13 @@ final class Workflow: ObservableObject {
     fileprivate func openFiles(_ urls: [URL]) {
         // One disc image or disc folder opens the Save from a Disc sheet.
         if urls.count == 1, DiscRules.classify(url: urls[0]) != nil { openDisc(urls[0]); return }
-        // Keep only supported media of any kind.
-        let files = urls.filter { isSupportedMedia($0, MediaTypes.all) }
-        // Nothing usable.
+        // Folders are walked and the skipped named, by the one shared path; Open With takes video and sound of any kind (D-531, D-546).
+        intake(urls, target: .remuxing) { files in self.routeOpened(files) }
+    }
+
+    /// Sends the files that Open With or the Dock brought in to the tab that suits them.
+    private func routeOpened(_ files: [URL]) {
+        // Nothing usable; the quiet line says why.
         guard !files.isEmpty else { return }
         // True when every file is video (the Metadata tab handles video only).
         let allVideo = files.allSatisfy { isSupportedMedia($0) }
@@ -4258,10 +4358,12 @@ final class Workflow: ObservableObject {
             // Store the folder path under the shared key.
             UserDefaults.standard.set(last.deletingLastPathComponent().path, forKey: "lastMediaDirectory")
         }
-        // Tell the person nothing usable was dropped (not while running, where status shows progress).
-        if fromDrop && supported.isEmpty && !running {
-            // The message shown.
-            status = "Drop video or audio files to add them."
+        // Files already in the list are not added twice; say so, so nothing is dropped silently (D-546).
+        let already = supported.count - added.count
+        if already > 0 {
+            // One quiet sentence, added to whatever the intake said.
+            let text = already == 1 ? "1 file is already in the list." : "\(already) files are already in the list."
+            showDroppedNote([droppedNote, text].compactMap { $0 }.joined(separator: " "))
         }
         // Nothing new: stop.
         guard !added.isEmpty else { return }
@@ -5611,10 +5713,16 @@ final class Workflow: ObservableObject {
     /// Opens the file chooser for the Metadata tab; not while busy.
     func chooseMetadataSource() {
         // Busy or cancelled: stop. The first selected file is used.
-        guard !metadataLocked, !inspecting, !joining, !loadingDrop,
-              let source = selectMedia(multiple: false).first else { return }
-        // Load it.
-        setMetadataSource(source)
+        guard !metadataLocked, !inspecting, !joining, !loadingDrop else { return }
+        // One file chosen; it goes through the shared intake so a wrong type is named (D-546).
+        let chosen = pickMedia(multiple: false)
+        guard !chosen.isEmpty else { return }
+        intake(chosen, target: .metadata) { files in
+            // State may have changed while the file was checked.
+            guard !self.metadataLocked, !self.inspecting, !self.joining, let source = files.first else { return }
+            // Load it.
+            self.setMetadataSource(source)
+        }
     }
 
     /// Set the selected file and immediately start reading its embedded metadata.
@@ -7241,8 +7349,10 @@ final class Workflow: ObservableObject {
     func addJoinClips() {
         // Not mid-join or mid-drop.
         guard !joinTabLocked, !loadingDrop else { return }
-        // Choose files of the joinable kinds and add them.
-        appendJoinClips(selectMedia(multiple: true, types: MediaTypes.joinTypes))
+        // Choose files or folders of the joinable kinds; the shared intake sorts them and names what was skipped (D-531, D-546).
+        let chosen = pickMedia(multiple: true, types: MediaTypes.joinTypes)
+        guard !chosen.isEmpty else { return }
+        intake(chosen, target: .joining) { files in if !self.joinTabLocked { self.appendJoinClips(files) } }
     }
 
     /// Append supported clips in received order while ignoring duplicates.
@@ -12639,6 +12749,18 @@ struct MacRemuxHelperApp: App {
                 }
                 // Thin dividing line between sections.
                 Divider()
+                // The quiet line naming what the last add skipped, the same on every tab (D-546). No pop-up; it goes away by itself.
+                if let note = workflow.droppedNote {
+                    HStack(alignment: .firstTextBaseline, spacing: 6) {
+                        Image(systemName: "info.circle").foregroundStyle(.secondary).accessibilityHidden(true)
+                        Text(note).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                            .textSelection(.enabled)
+                        Spacer(minLength: 0)
+                        Button { workflow.showDroppedNote(nil) } label: { Image(systemName: "xmark.circle") }
+                            .buttonStyle(.plain).foregroundStyle(.secondary).accessibilityLabel("Dismiss this note").help("Dismiss")
+                    }
+                    .padding(.horizontal, 16).padding(.vertical, 4)
+                }
                 // Show the pane for the chosen tab.
                 switch workflow.tab {
                 // Joining.

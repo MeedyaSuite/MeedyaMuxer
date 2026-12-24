@@ -72,6 +72,14 @@ Each file in the Input Files list that is an MP4, M4A, M4V or MOV shows a **Web 
 
 **Advanced…** is on each file's row (after **Edit Options…**) and in the file's right-click menu. It goes through every choice for that file only, one question at a time: track order, track names, added audio, captions, lyrics, presets, and **Tag and Package**. It then starts straight away, does not use the options set in the app, and cannot be queued. It is switched off while something is running or being inspected, and for files that are not MKV, MP4 or MOV video.
 
+### Adding folders, and files that cannot be used
+
+You can drop a **folder** (or choose one with **Add Files…**) and the video and sound files in it and in its folders below are added, in name order. A folder with more than 100 files asks first: **Add all 240 files?** Nothing is read until you say yes.
+
+Hidden files, apps and other packages, and links (aliases that point somewhere else) inside a folder are left alone. A disc folder or disc image found inside a folder is not opened; drop a disc **on its own** to save from it (see Discs). Whatever is left out is named in **one quiet line** under the tabs, for example *Skipped 3 files that are not video or sound: a.txt, b.jpg and 1 more.* There is no pop-up, the rest is added, and the same line appears on every tab (Remuxing, Joining, Metadata and Properties) and when a file is opened from the Finder. The line goes away by itself after a while, or when you click its close button. A file that is already in the list is not added twice, and the line says so. Metadata and Properties take one file at a time, so a folder with several files there is refused.
+
+Tested on generated folders with hidden files, a package, links, disc folders and 150 files; the window itself was not opened on screen.
+
 ### Options that do not apply to a file
 
 An option is available only when it can change something for the file. When it cannot, the control is greyed out, and the reason is shown beside it and as a tooltip when you point at it, for example "Turn on Keep Subtitles and Captions to add CEA." Nothing is cleared: the setting you chose stays as it was, and the app simply does not use it for that file. If the app cannot tell yet whether an option applies, the option stays available.

@@ -44,7 +44,7 @@ class DiscWiring(unittest.TestCase):
         self.assertIn('dropped.count == 1', notify)
         opened = member(APP, 'fileprivate func openFiles(')
         self.assertIn('openDisc(urls[0])', opened)
-        self.assertLess(opened.index('openDisc(urls[0])'), opened.index('isSupportedMedia'))
+        self.assertLess(opened.index('openDisc(urls[0])'), opened.index('intake('))  # the disc check comes before any folder is walked (D-531)
         self.assertIn('urls.count == 1', opened)
 
     # Scenario: Finder can offer MeedyaMuxer for ISO files, and the Info.plist entry stays small.
