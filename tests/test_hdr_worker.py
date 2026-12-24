@@ -350,6 +350,27 @@ class HlgDolbyVisionTests(unittest.TestCase):
         stripped = self.convert(added, 'round2.mp4', strip_dolby_vision=True)
         again = self.convert(stripped, 'round3.mp4', generate_dolby_vision='hlg')
         self.assertEqual(worker.dovi_side_data(first_video(again))['dv_bl_signal_compatibility_id'], 4)
+        # MKV cannot hold the ambient note: it is dropped, the job does not fail and the pictures are unchanged (#714).
+        mkv_added = self.convert(src, 'amve84.mkv', generate_dolby_vision='hlg')
+        self.assertEqual(worker.dovi_side_data(first_video(mkv_added))['dv_bl_signal_compatibility_id'], 4)
+        self.assertEqual(picture_hash(mkv_added), picture_hash(self.source))
+        # A 8.4 file saved as MKV with Dolby Vision removed.
+        mkv_stripped = self.convert(added, 'strip84.mkv', strip_dolby_vision=True)
+        self.assertIsNone(worker.dovi_side_data(first_video(mkv_stripped)))
+        self.assertEqual(picture_hash(mkv_stripped), picture_hash(self.source))
+
+    # Scenario (#714): a plain copy (no HDR change) of an MP4 with an ambient note to MKV works and keeps the pictures.
+    def test_plain_amve_copy_to_mkv(self):
+        src = self.out / 'plainamve.mp4'
+        shutil.copy(self.source, src)
+        track = int(first_video(src)['id'], 0)
+        hdr.set_mp4_hdr_boxes(src, {track: [{'side_data_type': 'Ambient viewing environment', 'ambient_illuminance': '3140000/10000',
+                                              'ambient_light_x': '15635/50000', 'ambient_light_y': '16450/50000'}]})
+        output = self.out / 'plainamve.mkv'
+        lines = []
+        worker.remux(src, output, lines.append)
+        self.assertEqual(picture_hash(output), picture_hash(self.source))
+        self.assertTrue(any('ambient viewing environment' in str(line) for line in lines))
 
     # Scenario (build 99 note 1): a variable-frame-rate HLG clip (19 pictures with gaps) must give 19 measured units, not fall back to fixed data.
     def test_variable_frame_rate_measures_every_picture(self):

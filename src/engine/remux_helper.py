@@ -8588,6 +8588,8 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
         hdr_writes = {}
         # Ambient viewing environment boxes (amve) to write into MP4 and MOV for Dolby Vision 8.4 made from HLG, by plan position (D-549).
         ambient_writes = {}
+        # True once the Run Log has said an MKV output does not keep the ambient viewing environment note.
+        ambient_dropped_noted = False
         # Go through the plan.
         for index, (stream, codec, replace) in enumerate(planned):
             # An Apple ALAC input.
@@ -8654,6 +8656,17 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
                 # (A source that already had one lists it in the staged file too, so drop it first to avoid two.)
                 predicted['side_data_list'] = [*[item for item in predicted.get('side_data_list', []) if item.get('side_data_type') != 'Ambient viewing environment'],
                                                *deepcopy(ambient_writes[index])]
+            # Matroska cannot hold an ambient viewing environment note, so no video track of an MKV output is expected to list one.
+            if extension == '.mkv' and is_motion_video(stream) and any(
+                    item.get('side_data_type') == 'Ambient viewing environment' for item in predicted.get('side_data_list', [])):
+                # Drop it from the expected side data.
+                predicted['side_data_list'] = [item for item in predicted['side_data_list'] if item.get('side_data_type') != 'Ambient viewing environment']
+                # Say so once in the Run Log.
+                if not ambient_dropped_noted:
+                    # Remember it has been said.
+                    ambient_dropped_noted = True
+                    # Plain wording.
+                    report('The ambient viewing environment note is not kept in MKV.')
             # A copied video whose HDR10 details are inside the video only.
             if codec is None and not hdr_converted and (found := in_stream_hdr(source, stream)):
                 # MKV needs mkvpropedit.
