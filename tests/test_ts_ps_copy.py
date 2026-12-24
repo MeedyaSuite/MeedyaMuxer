@@ -35,6 +35,7 @@ import plain_copy
 import ts_segments
 # The remux worker, including copy_plain.
 import remux_helper as worker
+from swift_source import app_source
 
 # Truthy only when both tools are on PATH; the generated-file classes are skipped otherwise.
 FFMPEG = shutil.which('ffmpeg') and shutil.which('ffprobe')
@@ -975,7 +976,7 @@ class ProgrammeTests(unittest.TestCase):
     # NOTE: this reads source files as text, so a reformatting of those lines could break it.
     def test_the_swift_chooser_sends_the_key_the_worker_reads(self):
         # Read the app's Swift source as text.
-        swift = (Path(__file__).resolve().parents[1] / 'src' / 'apple' / 'MacRemuxHelperApp.swift').read_text()
+        swift = app_source()
         # The job request declares an optional list of programme numbers.
         self.assertIn('let programmes: [Int]?', swift)
         # The inspection result declares an optional list of programme choices.

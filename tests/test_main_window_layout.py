@@ -28,6 +28,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 # Test helper that runs a program while guarding the owner's real preferences.
 import preference_guard
+from swift_source import app_source
 
 # Folder holding the app's Swift and Python sources.
 SRC = ROOT / 'src'
@@ -36,7 +37,7 @@ SWIFTC = shutil.which('swiftc')
 # CPU architecture name (arm64 or x86_64) used as the compile target.
 ARCH = subprocess.run(['/usr/bin/uname', '-m'], capture_output=True, text=True).stdout.strip()
 # Text of the main app source; its views are private, so tests read it as text.
-APP = (SRC / 'apple' / 'MacRemuxHelperApp.swift').read_text(encoding='utf-8')
+APP = app_source()
 # Text of the build script, to confirm the layout file is in the compile list.
 BUILD = (ROOT / 'BuildApp.command').read_text(encoding='utf-8')
 

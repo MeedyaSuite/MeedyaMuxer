@@ -6,11 +6,12 @@
 import re
 import unittest
 from pathlib import Path
+from swift_source import app_source
 
 # The repository root and the Swift files read as text.
 ROOT = Path(__file__).resolve().parents[1]
 SRC = ROOT / 'src' / 'apple'
-APP = (SRC / 'MacRemuxHelperApp.swift').read_text(encoding='utf-8')
+APP = app_source()
 RULES = (SRC / 'OptionApplicability.swift').read_text(encoding='utf-8')
 LOSS = (SRC / 'LossNotice.swift').read_text(encoding='utf-8')
 TRIM = (SRC / 'TrimPlayer.swift').read_text(encoding='utf-8')
@@ -61,7 +62,7 @@ class Faults(unittest.TestCase):
     # F2: the clip's menu in Joining opens the clip's own trim and passes joinTrim to the shared menu.
     def test_joining_menu_uses_the_clips_own_trim(self):
         self.assertIn('fileMenu(clip) {', APP)
-        menu = body(APP, 'private func fileMenu(_ source: URL, joinTrim: (() -> Void)? = nil) -> some View {')
+        menu = body(APP, 'func fileMenu(_ source: URL, joinTrim: (() -> Void)? = nil) -> some View {')
         # With joinTrim the Remuxing actions (chapters, trim of a remux file, Advanced) are in the other branch.
         self.assertLess(menu.index('if let joinTrim'), menu.index('trimmingRemux'))
         self.assertLess(menu.index('} else {'), menu.index('Chapters…'))

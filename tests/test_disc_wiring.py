@@ -7,10 +7,11 @@ queue (claims, edit, tools check, pencil), the rules addDiscJobs follows, and th
 import re
 import unittest
 from pathlib import Path
+from swift_source import app_source
 
 # The repository root and the files read as text.
 ROOT = Path(__file__).resolve().parents[1]
-APP = (ROOT / 'src' / 'apple' / 'MacRemuxHelperApp.swift').read_text(encoding='utf-8')
+APP = app_source()
 GUIDE = (ROOT / 'docs' / 'USER_GUIDE.md').read_text(encoding='utf-8')
 BUILD = (ROOT / 'BuildApp.command').read_text(encoding='utf-8')
 

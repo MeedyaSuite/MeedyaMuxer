@@ -63,6 +63,7 @@ import mp4_audio_boxes
 import remux_trim
 # struct packs numbers into the big-endian bytes MP4 boxes use.
 import struct
+from swift_source import app_source
 
 # True when FFmpeg with x264 and MKVToolNix's mkvmerge are both present; the media tests are skipped otherwise.
 READY = bool(media.FFMPEG and worker.shutil.which('mkvmerge') and media.has_encoder('libx264'))
@@ -1429,7 +1430,7 @@ class RetimeChapterTests(unittest.TestCase):
 
 
 # Text of the Swift app source, read once so the contract tests can search it. No Swift is compiled or run.
-APP = (Path(__file__).resolve().parents[1] / 'src' / 'apple' / 'MacRemuxHelperApp.swift').read_text(encoding='utf-8')
+APP = app_source()
 # Text of the Swift file that builds output names (for the "_trimmed" suffix rule).
 NAMES = (Path(__file__).resolve().parents[1] / 'src' / 'apple' / 'OutputName.swift').read_text(encoding='utf-8')
 
@@ -1470,7 +1471,7 @@ class AppContractTests(unittest.TestCase):
     def test_a_stopped_job_put_back_in_the_list_keeps_its_trim(self):
         # The window-less logic cannot be run here, so this reads the source: the queued job carries the section and the
         # restore puts it back, so queueing it again cannot run the whole file (or replace the original).
-        self.assertIn('var trimRange: ClipRange? = nil', APP.split('private struct QueuedRemux', 1)[1].split('\n}\n', 1)[0])
+        self.assertIn('var trimRange: ClipRange? = nil', APP.split('struct QueuedRemux: Identifiable', 1)[1].split('\n}\n', 1)[0])
         # The job builder fills it from the chosen source.
         self.assertIn('trimRange: self.trimRange(source)', APP)
         # The restore function puts it back into the table of ranges.
@@ -1491,7 +1492,7 @@ class AppContractTests(unittest.TestCase):
         # Preparing jobs stops with the reason when there is a blocker.
         self.assertIn('if let why = trimBlocker(source)', APP.split('private func prepareJobs', 1)[1])
         # The row text says "Trim set but cannot be used".
-        self.assertIn('Trim set but cannot be used', APP.split('fileprivate func trimLine', 1)[1].split('func queueSummary', 1)[0])
+        self.assertIn('Trim set but cannot be used', APP.split('func trimLine', 1)[1].split('func queueSummary', 1)[0])
         # The queue summary returns the reason.
         self.assertIn('if let why = trimBlocker(source) { return why }', APP.split('func queueSummary', 1)[1])
 

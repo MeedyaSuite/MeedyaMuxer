@@ -9,11 +9,12 @@ import re
 import unittest
 # Path builds file names.
 from pathlib import Path
+from swift_source import app_source
 
 # The repository folder.
 ROOT = Path(__file__).resolve().parents[1]
 # The app source, the rules file, the dialog file, the worker and the guide.
-APP = (ROOT / 'src' / 'apple' / 'MacRemuxHelperApp.swift').read_text(encoding='utf-8')
+APP = app_source()
 RULES = (ROOT / 'src' / 'apple' / 'OptionApplicability.swift').read_text(encoding='utf-8')
 DIALOG = (ROOT / 'src' / 'apple' / 'LossNotice.swift').read_text(encoding='utf-8')
 WORKER = (ROOT / 'src' / 'engine' / 'remux_helper.py').read_text(encoding='utf-8')

@@ -17,6 +17,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'src' / 'engine'))
 import audio_reencode as reencode
 import remux_helper as worker
+from swift_source import app_source
 
 FFMPEG, FFPROBE = shutil.which('ffmpeg'), shutil.which('ffprobe')
 # Silence for half a second, then a loud tone, so a shift in time shows.
@@ -115,7 +116,7 @@ class RuleTests(unittest.TestCase):
                 worker.reencode_request({'audio_reencode': bad})
 
     def test_app_and_worker_wiring(self):
-        app = (ROOT / 'src' / 'apple' / 'MacRemuxHelperApp.swift').read_text()
+        app = app_source()
         for text in ('audio_reencode', 'suggest_audio_reencode', 'audioReencode'):
             self.assertIn(text, app)
         build = (ROOT / 'BuildApp.command').read_text()
@@ -301,7 +302,7 @@ class RealClipTests(unittest.TestCase):
                 self.assertFalse((self.root / 'mine-out.mkv').exists())
 
     def test_the_app_never_sends_replace_or_trash_with_a_re_encode(self):
-        app = (ROOT / 'src' / 'apple' / 'MacRemuxHelperApp.swift').read_text()
+        app = app_source()
         self.assertGreaterEqual(app.count('reencodesSound(for: info)'), 5)
         self.assertIn('selected.overwrite = false\n                selected.trashSourceAfterExport = false', app)
 

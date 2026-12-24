@@ -29,6 +29,7 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'src' / 'engine'))  # the worker is not a package
 import remux_helper as worker  # the real inspection, for the tests that must not use hand-written JSON
+from swift_source import app_source
 # Full path of ffmpeg, or None; tests that make real clips are skipped without it.
 FFMPEG = shutil.which('ffmpeg')
 # Full path of swiftc, or None; the whole program-based class is skipped without it.
@@ -297,7 +298,7 @@ class RulesProgram(unittest.TestCase):
 
 
 # Text of the app's main Swift file, read as text for the wiring tests.
-APP = (ROOT / 'src' / 'apple' / 'MacRemuxHelperApp.swift').read_text(encoding='utf-8')
+APP = app_source()
 
 
 # Helper: return the Swift source of one declaration, from the name to the closing brace at column 0.
@@ -318,7 +319,7 @@ class WiringRules(unittest.TestCase):
     # Scenario: every option row in the panel uses its rule. A failure means a row went back to its own ad-hoc test.
     def test_every_option_row_in_the_panel_goes_through_the_rules(self):
         # Text of the QueueOptionControls view.
-        panel = body_of('private struct QueueOptionControls')
+        panel = body_of('struct QueueOptionControls')
         # The rule names required.
         for rule in ('.renameVideo', '.renameAudio', '.renameSubtitles', '.keepSubtitles', '.cea608', '.cea708', '.aac',
                      '.audioChanges', '.alac', '.flac', '.replaceSources', '.trashSource', '.package', '.lookup',
@@ -329,7 +330,7 @@ class WiringRules(unittest.TestCase):
     # Scenario: the old per-view checks are gone. A failure means a stale check is back and may disagree with the rules.
     def test_the_view_local_checks_the_rules_replaced_are_gone(self):
         # The panel text.
-        panel = body_of('private struct QueueOptionControls')
+        panel = body_of('struct QueueOptionControls')
         # Names of old checks that must not remain.
         for gone in ('ceaUnavailableReason', 'hdrUnavailableReason', 'sameFormat', 'mediaTypes.contains("video")',
                      'mediaTypes.contains("audio")', 'mediaTypes.contains("subtitle")', 'mediaTypes.contains("companion-alac")'):
@@ -342,7 +343,7 @@ class WiringRules(unittest.TestCase):
     # Test method: a greyed option is unticked but the stored choice is never written.
     def test_a_greyed_option_is_unticked_but_the_stored_choice_is_never_written(self):
         # The panel text.
-        panel = body_of('private struct QueueOptionControls')
+        panel = body_of('struct QueueOptionControls')
         self.assertIn('options[keyPath: key] && answer.enabled', panel)  # shown unticked
         # The only writes are the person's own click (the binding setter); nothing assigns false.
 # No code in the panel may assign false to a stored option, by either spelling.
@@ -353,11 +354,11 @@ class WiringRules(unittest.TestCase):
     # Scenario: a note is shown only when the rules produce text. A failure means an empty or invented caption could appear.
     def test_a_note_is_shown_only_when_the_rules_give_text(self):
         # The panel text.
-        panel = body_of('private struct QueueOptionControls')
+        panel = body_of('struct QueueOptionControls')
         # The caption is shown only if the answer has one.
         self.assertIn('if let text = answer.caption', panel)
         # The file-judging function.
-        judge = body_of('private func fileJudge')
+        judge = body_of('func fileJudge')
         # It passes the rule's text on as the caption.
         self.assertIn('caption: answer.text', judge)
 
@@ -399,12 +400,12 @@ class WiringRules(unittest.TestCase):
         # The app passes whether a trim range exists.
         self.assertIn('trimmed: workflow.trimRange(selection.source) != nil', APP)
         # The editor reads facts with the trim flag.
-        self.assertIn('inspection.optionFacts(trimmed:', body_of('private struct QueueFileEditor'))
+        self.assertIn('inspection.optionFacts(trimmed:', body_of('struct QueueFileEditor'))
 
     # Scenario: the picture shape and speaker fallback controls are greyed by the rules. A failure means they stay enabled when the rules say no.
     def test_picture_shape_and_speaker_setting_are_greyed_by_the_rules(self):
         # The editor view text.
-        editor = body_of('private struct QueueFileEditor')
+        editor = body_of('struct QueueFileEditor')
         # Picture shape is disabled when the rule disables it.
         self.assertIn('.disabled(!judge(.pictureShape).enabled)', editor)
         # So is the speaker setting.
@@ -421,7 +422,7 @@ class SourceRules(unittest.TestCase):
     # Scenario (build 84 P19, D-362): the job, the row note and the per-track sheet display all use the one resolver. A
     # failure means the three places could disagree again about which track a batch-wide "Add Dolby Vision" reaches.
     def test_job_note_and_sheet_use_the_one_hdr_resolver(self):
-        app = (ROOT / 'src' / 'apple' / 'MacRemuxHelperApp.swift').read_text(encoding='utf-8')
+        app = app_source()
         # The one function that asks the rule.
         self.assertIn('OptionRules.resolvedHDR(fileWide: hdr, perTrack: hdrByStream[video.stream]', app)
         # Both the job and the skipped-note read the resolved choices, not the raw dictionary.
@@ -439,13 +440,13 @@ class SourceRules(unittest.TestCase):
     # Scenario (#582, D-429): the Dolby Vision 7 to 8.1 choice is wired end to end. A failure means the job, the row, the loss
     # row, the toggle or the saved-queue key set no longer match.
     def test_dolby_vision_7_to_81_is_wired_through_toggle_job_row_and_loss_row(self):
-        app = (ROOT / 'src' / 'apple' / 'MacRemuxHelperApp.swift').read_text(encoding='utf-8')
+        app = app_source()
         # The job carries both keys the worker reads, always written (an older saved job without them reads as off).
-        job = body_of('private struct HDRStreamJob')
+        job = body_of('struct HDRStreamJob')
         self.assertIn('let convert_dolby_vision_81: Bool', job)
         self.assertIn('let accept_fel_loss: Bool', job)
         # The toggle: fifth choice, greyed with the worker's reason, set through the one exclusivity rule.
-        toggles = body_of('private struct HDRToggles')
+        toggles = body_of('struct HDRToggles')
         self.assertIn('"Change Dolby Vision 7 to 8.1"', toggles)
         self.assertIn('reason("dv-to-81")', toggles)
         self.assertIn('choices.set(key, to: $0)', toggles)

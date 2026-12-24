@@ -47,6 +47,7 @@ import remux_helper as worker
 import test_audio_companions_219 as companion_tests
 # The first loss-items test file, borrowed for its samples and constants.
 import test_loss_items as loss_tests
+from swift_source import app_source
 
 # Helpers for making a WAV file and a clip around it.
 make_clip, make_wav = companion_tests.make_clip, companion_tests.make_wav
@@ -58,7 +59,7 @@ SWIFTC = shutil.which('swiftc')
 # Text of the build script, to read the compile list from.
 BUILD = (ROOT / 'BuildApp.command').read_text(encoding='utf-8')
 # Text of the main app source; its views are private, so tests read it as text.
-APP = (ROOT / 'src' / 'apple' / 'MacRemuxHelperApp.swift').read_text(encoding='utf-8')
+APP = app_source()
 # The Swift files added for this feature, which must be in the app build.
 NEW_FILES = ('LossNotice.swift', 'CompanionPlans.swift', 'SettingsStore.swift')
 

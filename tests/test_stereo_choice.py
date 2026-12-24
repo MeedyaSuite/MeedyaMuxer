@@ -15,13 +15,14 @@ import subprocess
 import tempfile
 # unittest is the test framework.
 import unittest
+from swift_source import app_source
 
 # Repository root (this file is in tests/).
 ROOT = Path(__file__).resolve().parents[1]
 # Full path of swiftc, or None.
 SWIFTC = shutil.which('swiftc')
 # The app source, searched as text.
-APP = (ROOT / 'src' / 'apple' / 'MacRemuxHelperApp.swift').read_text(encoding='utf-8')
+APP = app_source()
 # The build script, which must compile the rule file.
 BUILD = (ROOT / 'BuildApp.command').read_text(encoding='utf-8')
 # The user guide.

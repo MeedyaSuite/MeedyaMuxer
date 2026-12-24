@@ -20,6 +20,7 @@ import subprocess
 import tempfile
 # unittest is the standard test framework used by the whole tests folder.
 import unittest
+from swift_source import app_source
 
 # Repository root: this file is tests/<name>.py, so parents[1] is the folder above tests/.
 ROOT = Path(__file__).resolve().parents[1]
@@ -28,7 +29,7 @@ SWIFTC = shutil.which('swiftc')
 # Text of the pure queue-progress rules file, read once so the source tests can search it.
 RULES = (ROOT / 'src' / 'apple' / 'QueueProgress.swift').read_text(encoding='utf-8')
 # Text of the main app file, searched to prove the tabs use the shared progress view.
-APP = (ROOT / 'src' / 'apple' / 'MacRemuxHelperApp.swift').read_text(encoding='utf-8')
+APP = app_source()
 # Text of the build script, searched to prove the rules file is compiled into the app.
 BUILD = (ROOT / 'BuildApp.command').read_text(encoding='utf-8')
 

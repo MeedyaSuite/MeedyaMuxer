@@ -23,6 +23,7 @@ sys.path.insert(0, str(ROOT / 'tests'))
 from srclayout import src_folder  # noqa: E402
 # The engine module under test.
 import properties_ours as ours  # noqa: E402
+from swift_source import app_source
 
 
 # One MP4 box: 4-byte size, 4-byte name, then the payload.
@@ -213,6 +214,8 @@ class WebOptimisedSwiftContract(unittest.TestCase):
 
     # Reads one app source file.
     def swift(self, name):
+        if name == 'MacRemuxHelperApp.swift':
+            return app_source()
         return (ROOT / 'src' / src_folder(name) / name).read_text(encoding='utf-8')
 
     # The badge type and its worker command.

@@ -10,9 +10,10 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from swift_source import app_source
 
 ROOT = Path(__file__).resolve().parents[1]
-APP = (ROOT / 'src' / 'apple' / 'MacRemuxHelperApp.swift').read_text(encoding='utf-8')
+APP = app_source()
 
 
 def function(signature):
@@ -119,7 +120,7 @@ class AddJoinToQueue(unittest.TestCase):
 class QueueRows(unittest.TestCase):
     # Scenario: both tabs show the same rows with a state badge; Edit, Move and Remove are locked while the queue runs.
     def test_rows_have_a_state_edit_move_and_remove(self):
-        rows = function('private func pendingQueue(')
+        rows = function('func pendingQueue(')
         for needed in ('JobStateBadge(state: .waiting)', 'job.rowTitle', 'workflow.editPendingJob(job.id)',
                        'workflow.movePendingJob(job.id, by: -1)', 'workflow.movePendingJob(job.id, by: 1)',
                        'workflow.removePendingJob(job.id)'):
@@ -223,7 +224,7 @@ class ChangesDuringARun(unittest.TestCase):
     # job stays first. The app is not launched here; these are source rules, and the pure ordering rule is run above.
     def test_the_guards_are_lifted_for_a_queue_but_not_for_other_tasks(self):
         self.assertIn('fileprivate var queueRunning: Bool { running && queueProgress != nil }', APP)
-        self.assertIn('fileprivate var canChangeWaitingJobs: Bool { !running || queueRunning }', APP)
+        self.assertIn('var canChangeWaitingJobs: Bool { !running || queueRunning }', APP)
         self.assertIn('guard canChangeWaitingJobs', function('func removePendingJob('))
         self.assertIn('guard canChangeWaitingJobs', function('func canMovePendingJob('))
         # Edit stays locked during a run, in the rule and on the button.

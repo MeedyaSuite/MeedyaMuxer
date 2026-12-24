@@ -16,8 +16,9 @@ sys.path.insert(0, str(ROOT / 'tests'))
 
 import remux_helper as worker  # noqa: E402
 import test_metadata_editor as editor  # noqa: E402
+from swift_source import app_source
 
-APP = (ROOT / 'src' / 'apple' / 'MacRemuxHelperApp.swift').read_text(encoding='utf-8')
+APP = app_source()
 CHAPTERS = (ROOT / 'src' / 'apple' / 'ChapterEditor.swift').read_text(encoding='utf-8')
 WORKER = (ROOT / 'src' / 'engine' / 'remux_helper.py').read_text(encoding='utf-8')
 
@@ -64,8 +65,8 @@ class AuroSettingIsFrozen(unittest.TestCase):
     # Scenario: both job kinds record the setting when they are added. A failure means a later change in Settings alters
     # a job that is already waiting.
     def test_join_and_metadata_jobs_record_the_setting_when_added(self):
-        self.assertIn('let protectsUnchecked: Bool', block(APP, 'private struct JoinSetup', '\n}\n'))
-        self.assertIn('let protectsUnchecked: Bool', block(APP, 'private struct MetadataSetup', '\n}\n'))
+        self.assertIn('let protectsUnchecked: Bool', block(APP, 'struct JoinSetup', '\n}\n'))
+        self.assertIn('let protectsUnchecked: Bool', block(APP, 'struct MetadataSetup', '\n}\n'))
         self.assertEqual(APP.count('protectsUnchecked: AudioSettings.protectsUnchecked'), 2)
 
     # Scenario: run() uses a given value in place of the setting, and the queue loop gives it.

@@ -32,6 +32,7 @@ sys.path.insert(0, str(ROOT / 'tests'))
 import remux_helper as worker
 import iamf_create
 from test_iamf_create import READY, FFMPEG
+from swift_source import app_source
 
 # The bundled Apple decode helper of the installed app, run only (never changed); a developer can name another.
 APPLE_CHECK = os.environ.get('MEEDYA_APPLE_DECODE') or '/Applications/MeedyaSuite/MeedyaMuxer.app/Contents/MacOS/AppleDecodeCheck'
@@ -351,7 +352,7 @@ class MovieJobTests(unittest.TestCase):
 
 # The app's rules, read from the source (the window itself was not opened).
 class AppRuleTests(unittest.TestCase):
-    APP = (ROOT / 'src' / 'apple' / 'MacRemuxHelperApp.swift').read_text(encoding='utf-8')
+    APP = app_source()
     RULES = (ROOT / 'src' / 'apple' / 'OptionApplicability.swift').read_text(encoding='utf-8')
 
     # The text of one function or block of the app, from its first line to the next line indented the same or less.

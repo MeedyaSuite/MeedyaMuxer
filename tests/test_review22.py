@@ -38,9 +38,10 @@ import media_fixtures as media
 import preference_guard
 # Worker module under test.
 import remux_helper as worker
+from swift_source import app_source
 
 # The text of the Swift app source; some tests pin wording in it. The app is never launched.
-APP = (ROOT / 'src' / 'apple' / 'MacRemuxHelperApp.swift').read_text(encoding='utf-8')
+APP = app_source()
 # Path of swiftc, or None; the Swift-building tests are skipped when absent.
 SWIFTC = shutil.which('swiftc')
 # True when FFmpeg with x264 is present.

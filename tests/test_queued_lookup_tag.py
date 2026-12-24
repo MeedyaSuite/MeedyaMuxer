@@ -17,8 +17,9 @@ sys.path.insert(0, str(ROOT / 'src' / 'engine'))
 sys.path.insert(0, str(ROOT / 'tests'))
 
 import remux_helper as worker  # noqa: E402
+from swift_source import app_source
 
-APP = (ROOT / 'src' / 'apple' / 'MacRemuxHelperApp.swift').read_text(encoding='utf-8')
+APP = app_source()
 JOBS = (ROOT / 'src' / 'apple' / 'QueueJobs.swift').read_text(encoding='utf-8')
 WORKER = (ROOT / 'src' / 'engine' / 'remux_helper.py').read_text(encoding='utf-8')
 
