@@ -131,8 +131,31 @@ struct BatchMemory {
     func saveAsMine(_ choices: BatchChoices) { write(choices, key: Self.mineKey) }
     /// My Defaults, or nil when none were saved.
     func mine() -> BatchChoices? { read(key: Self.mineKey) }
-    /// What the app starts with: last time's choices, else My Defaults, else nothing (Settings and built-in values then apply).
-    func startingChoices() -> BatchChoices? { remembered() ?? mine() }
+    /// What the app starts with: only what the person changed. Last time's changes are laid over My Defaults; nil when there are
+    /// none (Settings and built-in values then apply, so a later Settings change still reaches every untouched choice, D-518).
+    func startingChoices() -> BatchChoices? {
+        let last = remembered()
+        let saved = mine()
+        guard last != nil || saved != nil else { return nil }
+        var merged = saved ?? BatchChoices()
+        for (name, value) in last?.flags ?? [:] { merged.flags[name] = value }
+        if let format = last?.format { merged.format = format }
+        return merged
+    }
+
+    /// Records only what the person changed between two states of the Batch Defaults, on top of what is already remembered.
+    /// Choices that trash or replace originals are never recorded, and a value nobody changed is never stored, so it cannot
+    /// win over a later Settings change (D-518, D-525).
+    func recordChanges(from old: BatchChoices, to new: BatchChoices) {
+        var kept = remembered() ?? BatchChoices()
+        var changed = false
+        for (name, value) in new.flags where !Self.neverRemembered.contains(name) && old.flags[name] != value {
+            kept.flags[name] = value
+            changed = true
+        }
+        if new.format != old.format, let format = new.format { kept.format = format; changed = true }
+        if changed { remember(kept) }
+    }
     /// What Reset returns to: My Defaults, else nothing (Settings and built-in values then apply). Forgets last time's choices.
     func reset() -> BatchChoices? {
         store.removeObject(forKey: Self.lastKey)

@@ -388,6 +388,16 @@ extension QueueOptions {
         if let kept = choices.format, MediaTypes.outputs.contains(kept), !MediaTypes.audioOutputs.contains(kept) { format = kept }
     }
 
+    /// Brings every yes/no choice back to its current Settings value, then lays the person's remembered changes over them. Used
+    /// when a fresh batch starts, so a Settings change made meanwhile reaches every choice the person never changed (D-518).
+    mutating func refreshFromSettings(memory: BatchMemory = .live) {
+        // Settings and built-in values for every yes/no choice.
+        let fresh = QueueOptions()
+        for entry in Self.flagPaths { self[keyPath: entry.path] = fresh[keyPath: entry.path] }
+        // The person's own changes on top.
+        if let remembered = memory.startingChoices() { apply(remembered) }
+    }
+
     /// The options a new session starts with: Settings and built-in values, with the remembered choices over them (D-518, D-525).
     /// Replacing and trashing originals always start from their Settings values.
     static func startingBatch(memory: BatchMemory = .live) -> QueueOptions {

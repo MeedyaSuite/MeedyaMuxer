@@ -74,7 +74,10 @@ class PanelAndMemory(unittest.TestCase):
     # Scenario: the choices are remembered as they change and loaded at the start (D-525).
     def test_choices_are_remembered_and_loaded(self):
         self.assertIn('@Published var options = QueueOptions.startingBatch()', MAIN)
-        self.assertIn('didSet { BatchMemory.live.remember(options.batchChoices) }', MAIN)
+        # Only what the person changed is remembered, never the whole set and never the app's own assignments (D-518).
+        self.assertIn('BatchMemory.live.recordChanges(from: oldValue.batchChoices, to: options.batchChoices)', MAIN)
+        self.assertIn('if !rememberingPaused', MAIN)
+        self.assertNotIn('BatchMemory.live.remember(options.batchChoices)', MAIN)
 
     # Scenario: replacing and trashing originals are never remembered, never applied from memory and start from Settings (D-525).
     def test_trash_and_replace_are_never_remembered(self):
@@ -84,6 +87,7 @@ class PanelAndMemory(unittest.TestCase):
         block = MAIN[MAIN.index('// Starting a fresh batch. The person'):]
         block = block[:block.index('// List the new files now')]
         self.assertIn('defaults.trashSource', block)
+        self.assertIn('chosen.refreshFromSettings()', block)
         self.assertIn('defaults.replaceSameFormat', block)
 
     # Scenario: the choices survive queueing, so the old reset block is gone (D-525).
@@ -95,7 +99,7 @@ class PanelAndMemory(unittest.TestCase):
     def test_save_and_reset_buttons(self):
         self.assertIn('Button("Save as My Defaults") { workflow.saveMyDefaults() }', MAIN)
         self.assertIn('Button("Reset") { workflow.resetBatchDefaults() }', MAIN)
-        self.assertIn('func resetBatchDefaults() { options = QueueOptions.resetBatch() }', MAIN)
+        self.assertIn('func resetBatchDefaults() { let fresh = QueueOptions.resetBatch(); setOptionsQuietly { $0 = fresh } }', MAIN)
 
     # Scenario: the build compiles the file.
     def test_built_in(self):

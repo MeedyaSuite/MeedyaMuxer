@@ -63,10 +63,13 @@ class AppUsesTheDefaults(unittest.TestCase):
     def test_fresh_batch_keeps_the_choices_but_not_trash_or_replace(self):
         start = APP.index('// Starting a fresh batch. The person')
         block = APP[start:APP.index('// List the new files now', start)]
-        self.assertIn('options.trashSourceAfterExport = defaults.trashSource', block)
-        self.assertIn('options.overwrite = defaults.replaceSameFormat', block)
+        self.assertIn('chosen.trashSourceAfterExport = defaults.trashSource', block)
+        self.assertIn('chosen.overwrite = defaults.replaceSameFormat', block)
+        # Untouched choices follow Settings again; the person's own changes are laid over them, and none of it is remembered.
+        self.assertIn('chosen.refreshFromSettings()', block)
+        self.assertIn('setOptionsQuietly', block)
         for name in ('renameVideo', 'cea608', 'includeSubtitles', 'measureEveryScene'):
-            self.assertNotIn(f'options.{name} =', block)
+            self.assertNotIn(f'chosen.{name} =', block)
         self.assertIn('var measureEveryScene: Bool { flag(Self.measureEveryKey, builtIn: false) }', DEFAULTS)
 
     # Scenario: the build compiles the file.

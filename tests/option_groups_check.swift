@@ -67,6 +67,25 @@ struct OptionGroupsCheck {
         check(remembering.remembered() == nil, "Reset forgets last time's choices")
         let fresh = BatchMemory(store: GroupStore())
         check(fresh.reset() == nil, "Reset with no My Defaults returns to Settings and built-in values")
+        // 5b. Only what the person changed is remembered; untouched values follow Settings (D-518).
+        let changes = BatchMemory(store: GroupStore())
+        let before = BatchChoices(flags: ["includeSubtitles": false, "cea608": false, "overwrite": false, "trashSourceAfterExport": false])
+        // The app's own assignment of trash and replace, and a value that did not change, are not stored.
+        let appOnly = BatchChoices(flags: ["includeSubtitles": false, "cea608": false, "overwrite": true, "trashSourceAfterExport": true])
+        changes.recordChanges(from: before, to: appOnly)
+        check(changes.remembered() == nil, "nothing the person changed: nothing stored")
+        // Keep subtitles switched on in Batch Defaults is stored, and only that.
+        let persons = BatchChoices(flags: ["includeSubtitles": true, "cea608": false, "overwrite": true, "trashSourceAfterExport": true])
+        changes.recordChanges(from: appOnly, to: persons)
+        check(changes.remembered()?.flags == ["includeSubtitles": true], "only the changed value is stored")
+        // A second change adds to it.
+        changes.recordChanges(from: persons, to: BatchChoices(flags: ["includeSubtitles": true, "cea608": true]))
+        check(changes.remembered()?.flags == ["includeSubtitles": true, "cea608": true], "changes add up")
+        // My Defaults sit under last time's changes.
+        let layered = BatchMemory(store: GroupStore())
+        layered.saveAsMine(BatchChoices(flags: ["lookup": false, "cea708": true]))
+        layered.recordChanges(from: BatchChoices(flags: ["lookup": false]), to: BatchChoices(flags: ["lookup": true]))
+        check(layered.startingChoices()?.flags == ["lookup": true, "cea708": true], "last time's change over My Defaults")
         // 6. What differs from Settings.
         let base = BatchChoices(flags: ["aac": true, "cea608": false, "lookup": true])
         let now = BatchChoices(flags: ["aac": true, "cea608": true, "lookup": false, "package": false])

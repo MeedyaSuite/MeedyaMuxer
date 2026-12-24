@@ -3038,14 +3038,28 @@ final class Workflow: ObservableObject, ListUndoSource {
     /// Batch defaults for new files. They start from what the person chose last time, else My Defaults, over the Settings and
     /// built-in values; everything except choices that trash or replace originals is remembered as it changes (D-525).
     @Published var options = QueueOptions.startingBatch() {
-        // Property observer: runs after every change to the Batch Defaults.
-        didSet { BatchMemory.live.remember(options.batchChoices) }
+        // Property observer: runs after every change to the Batch Defaults. Only what changed is remembered, never the app's own
+        // assignments (those happen while `rememberingPaused` is set), so untouched values still follow Settings (D-518).
+        didSet {
+            if !rememberingPaused { BatchMemory.live.recordChanges(from: oldValue.batchChoices, to: options.batchChoices) }
+        }
+    }
+    /// True while the app itself (not the person) sets the Batch Defaults, so nothing is remembered from it.
+    private var rememberingPaused = false
+    /// Sets the Batch Defaults from the app's own logic without remembering anything.
+    private func setOptionsQuietly(_ change: (inout QueueOptions) -> Void) {
+        rememberingPaused = true
+        var copy = options
+        change(&copy)
+        options = copy
+        rememberingPaused = false
     }
     /// Stores the current Batch Defaults as My Defaults, the starting point for new batches (D-525).
-    func saveMyDefaults() { BatchMemory.live.saveAsMine(options.batchChoices) }
+    /// Only what the person changed is saved, so the rest keeps following Settings.
+    func saveMyDefaults() { BatchMemory.live.saveAsMine(BatchMemory.live.startingChoices() ?? BatchChoices()) }
     /// Returns the Batch Defaults to My Defaults, or to the Settings and built-in values when none were saved (D-525).
     /// Per-file options are not touched. Replacing and trashing originals come back to their Settings values.
-    func resetBatchDefaults() { options = QueueOptions.resetBatch() }
+    func resetBatchDefaults() { let fresh = QueueOptions.resetBatch(); setOptionsQuietly { $0 = fresh } }
     /// The names of the yes/no Batch Defaults choices that differ from the Settings and built-in values (D-518, D-525).
     var batchChoicesDifferingFromSettings: Set<String> {
         BatchMemory.differing(options.batchChoices, from: QueueOptions().batchChoices)
@@ -4347,11 +4361,16 @@ final class Workflow: ObservableObject, ListUndoSource {
         // format is not carried to new files, and the two choices that move or replace originals always start from Settings.
         if sources.isEmpty && pendingJobs.isEmpty && activeJob == nil {
             // An audio format chosen earlier is not carried to new files.
-            if options.isAudio { options.format = QueueOptions().format }
-            // Trash-the-source, and replace-same-format-sources (off unless Settings turns it on, D-519).
+            // Every untouched choice follows the current Settings; only what the person changed is laid over them (D-518). None
+            // of this is remembered.
             let defaults = OptionDefaults.live
-            options.trashSourceAfterExport = defaults.trashSource
-            options.overwrite = defaults.replaceSameFormat
+            setOptionsQuietly { chosen in
+                if chosen.isAudio { chosen.format = QueueOptions().format }
+                chosen.refreshFromSettings()
+                // Trash-the-source, and replace-same-format-sources (off unless Settings turns it on, D-519).
+                chosen.trashSourceAfterExport = defaults.trashSource
+                chosen.overwrite = defaults.replaceSameFormat
+            }
         }
         // List the new files now so rows appear while inspecting.
         sources.append(contentsOf: added)
