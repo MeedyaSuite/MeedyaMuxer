@@ -1468,9 +1468,13 @@ def file_pictures(path):
 
 # A packaged file must hold the chosen front picture and every other picture, each with its kept name.
 # verify_cover_pictures(source, output, cover): check that a packaged file kept the right pictures: the chosen front cover first and the source's pictures after, each with its name. Raises ValueError if the pictures or names do not match. Read-only.
-def verify_cover_pictures(source, output, cover):
+def verify_cover_pictures(source, output, cover, dropped_front=False):
     # Read the source's pictures and kept names.
     before, names = file_pictures(source), mp4_cover_details(source)
+    # A Replace or Remove of the cover (D-544) took the front picture out first: the others are what must be kept.
+    if dropped_front:
+        # Without the front picture (the names list may be empty or shorter, so it is cut the same way).
+        before, names = before[1:], names[1:]
     # Work out the expected order of the pictures.
     order = list(range(len(before))) if cover is None else front_cover_order(before, cover)
     # Build the expected list (None marks the new cover) and compare it with what the output holds.
@@ -1632,6 +1636,38 @@ def with_front_cover(items, cover):
         # Store the details as freeform JSON.
         result.append((b'----', freeform(COVER_DETAILS_LABEL, json.dumps(entries, ensure_ascii=False))))
     # Return the new list.
+    return result
+
+
+# without_front_cover(items): the tag list with the FRONT cover picture (the first one) taken out, for a Replace or Remove of the cover
+# (D-544). Every other picture stays, with its kept name and description, in its order; a list with no picture is returned as it is.
+# Input: the iTunes-style (type, content) pairs. Output: a new list. Pure function: no file is touched.
+def without_front_cover(items):
+    # The picture boxes and the saved details, as with_front_cover reads them.
+    pictures, record = [], []
+    for kind, value in items:
+        if kind == b'covr':
+            pictures += [(name, entry) for name, entry in atoms(value) if name == b'data']
+        elif _is_cover_record(kind, value):
+            record = json.loads(dict(atoms(value)).get(b'data', b'')[8:].decode('utf-8'))
+    # Nothing to take out.
+    if not pictures:
+        return items
+    # The details by picture, found by position when the stored fingerprint matches, else by fingerprint.
+    record = [entry for entry in record if isinstance(entry, dict)] if isinstance(record, list) else []
+    known = {entry['sha256']: entry for entry in record if 'sha256' in entry}
+    entries = []
+    for position, (_, entry) in enumerate(pictures):
+        digest = hashlib.sha256(entry[8:]).hexdigest()
+        same = position < len(record) and record[position].get('sha256') == digest
+        entries.append(dict(record[position] if same else known.get(digest, {})))
+    # Every tag but the old covers and details; then the rest of the pictures.
+    result = [(kind, value) for kind, value in items if kind != b'covr' and not _is_cover_record(kind, value)]
+    kept, kept_entries = pictures[1:], entries[1:]
+    if kept:
+        result.append((b'covr', b''.join(box(*picture) for picture in kept)))
+        if any(set(entry) - {'sha256'} for entry in kept_entries):
+            result.append((b'----', freeform(COVER_DETAILS_LABEL, json.dumps(kept_entries, ensure_ascii=False))))
     return result
 
 
@@ -2312,13 +2348,17 @@ def packaged_items(current, record, resolution, cover=None, edited_fields=()):
 # Write file-level native tags and the library record into the staged MP4.
 # write_mp4(path, record, resolution, cover=None, *, edited_fields=()): write the library tags into a staged MP4/MOV file. path is a Path. It adds or replaces the iTunes-style metadata inside the user data box of the movie index.
 # If the movie index is not at the end of the file ("front index"), the file is edited without moving any media data: the udta box is resized using the free padding box, or the whole index is appended to the file end and the old one renamed 'free'. Raises ValueError for a compressed or fragmented index that cannot be relocated, or on a size mismatch. Side effect: writes to the file.
-def write_mp4(path, record, resolution, cover=None, *, edited_fields=(), custom=None):
+def write_mp4(path, record, resolution, cover=None, *, edited_fields=(), custom=None, drop_front_cover=False):
     # Open for in-place editing.
     with path.open('r+b') as file:
         # Inspect the file: moov info, old user data info, body, iTunes children and meta position.
         (_, start, size, _), old, body, meta, apple_index = inspect_mp4(file)
         # Read the tag list ('ilst') of the iTunes-style meta box as (type, content) pairs.
         current = list(atoms(dict(meta)[b'ilst']))
+        # A Replace or Remove of the cover (D-544) first takes the front picture out; a new cover then goes in front of the rest.
+        if drop_front_cover:
+            # The list without the front picture.
+            current = list(without_front_cover(current))
         # Compute the new tag list.
         keep = packaged_items(current, record, resolution, cover, edited_fields)
         # The MeedyaMeta fields the person changed in the Metadata editor (D-317).
@@ -2734,7 +2774,8 @@ def _add_custom_tags(existing, custom, removed=()):
 # cover (bytes, optional, D-376, D-381): the large JPEG or PNG poster to attach as the file's cover picture, named cover.jpg or cover.png
 # by the Matroska cover naming rules. A cover picture the file already holds (cover.* or small_cover.*) is deleted in the same mkvpropedit run,
 # so the new one swaps in; the names of the old ones are appended to the list cover_replaced (an out-parameter), which the caller reports.
-def write_matroska(path, record, workspace, tools, *, track_names=None, track_properties=None, edited_fields=(), resolution=None, custom=None, cover=None, cover_replaced=None):
+# remove_cover (bool, D-544): delete the cover pictures the file holds and attach none (the Metadata tab's Remove); cover_replaced lists what went.
+def write_matroska(path, record, workspace, tools, *, track_names=None, track_properties=None, edited_fields=(), resolution=None, custom=None, cover=None, cover_replaced=None, remove_cover=False):
     # Unpack the tools: edit is mkvpropedit, extract is mkvextract; the third item is not needed here.
     edit, extract, _ = tools
     # Read the tags the file already has (an XML element) so unrelated tags can be preserved.
@@ -2945,8 +2986,9 @@ def write_matroska(path, record, workspace, tools, *, track_names=None, track_pr
     if retitle:
         # Insert '--edit info --set title=...' just after the file name (slice assignment at index 2).
         command[2:2] = ['--edit', 'info', '--set', f'title={title_text}']
-    # The cover picture swap (D-381): old cover attachments go and the new large picture is attached, in the same run.
-    if cover:
+    # The cover picture swap (D-381): old cover attachments go and the new large picture is attached, in the same run. A removal
+    # (D-544) deletes the same attachments and attaches nothing.
+    if cover or remove_cover:
         # Imported here, only when needed (matroska_keep reads the file's own structure).
         import matroska_keep
         # Delete every cover the file already holds, picked by its unique number (=UID) so nothing else can match.
@@ -2961,6 +3003,7 @@ def write_matroska(path, record, workspace, tools, *, track_names=None, track_pr
                 if cover_replaced is not None:
                     # Its name as stored in the file.
                     cover_replaced.append(matroska_keep.mkv.get(entry, 'FileName'))
+    if cover:
         # PNG pictures keep PNG; everything else this function is given is a JPEG.
         png = cover.startswith(b'\x89PNG\r\n\x1a\n')
         # The picture goes to a scratch file for mkvpropedit to read.
@@ -3020,6 +3063,15 @@ def write_matroska(path, record, workspace, tools, *, track_names=None, track_pr
         if pictures != [cover]:
             # Plain sentence; the caller leaves the original untouched because the copy is not published.
             raise ValueError('The new cover picture was not found in the saved copy. Nothing was saved.')
+    # A removal must leave no cover picture behind (D-544).
+    if remove_cover and not cover:
+        # The attached file names of the edited copy.
+        import matroska_keep
+        held = [str(matroska_keep.mkv.get(entry, 'FileName', '')).lower() for _, entry in matroska_keep.mkv.read(path)[matroska_keep.mkv.ATTACHMENTS]]
+        # Any cover name left means the removal did not happen.
+        if any(re.fullmatch(r'(?:small_)?cover\.(?:jpe?g|png|webp)', name) for name in held):
+            # Plain sentence; the copy is not published.
+            raise ValueError('The cover picture was still in the saved copy. Nothing was saved.')
     # Return what was replaced and whether the title changed.
     return replaced, retitle
 
@@ -5472,10 +5524,13 @@ def package(*arguments, update_progress=None, **named):
 # and the packet_hashes function, required for .mkv); update_progress (callable taking 0..1); track_names / track_properties
 # (edits keyed by ffprobe stream index); edited_fields (record fields the person changed by hand); verify_track_properties
 # (callable run on the result); media_only (return after the media file is placed, with no sidecars); embed_mkv_cover (default True: an MKV's
-# own cover is swapped for the large poster; False for the metadata editor's saves, where a poster found beside the source is not a catalog lookup, D-381, #560 item 5).
+# own cover is swapped for the large poster; False for the metadata editor's saves, where a poster found beside the source is not a catalog lookup, D-381, #560 item 5);
+# cover_change (D-544, the Metadata tab's cover picture): None leaves the file's cover alone; ('replace', picture bytes) makes that picture the cover (an MP4 or MOV's
+# front picture, an MKV's attached cover) and takes the old front cover out, whatever embed_mkv_cover says and for a copy and an in-place save alike; ('remove', None)
+# takes the front cover out and puts none in. Every other picture, track and tag is kept. A picture the rules refuse stops the job before anything is written.
 # Returns the video size dict from dimensions(). Raises ValueError with a plain sentence for any refusal or failed verification,
 # RuntimeError for APAC audio. Side effects: writes files in the scratch folder and finally in output; runs cp and MKVToolNix.
-def _package(source, output, record, probe, artwork=None, preview=None, faststart=None, transform=None, *, subtitle_sidecars=None, matroska_tools=None, update_progress=None, track_names=None, edited_fields=(), track_properties=None, verify_track_properties=None, media_only=False, custom=None, note=None, embed_mkv_cover=True):
+def _package(source, output, record, probe, artwork=None, preview=None, faststart=None, transform=None, *, subtitle_sidecars=None, matroska_tools=None, update_progress=None, track_names=None, edited_fields=(), track_properties=None, verify_track_properties=None, media_only=False, custom=None, note=None, embed_mkv_cover=True, cover_change=None):
     # Accept str or Path for both arguments.
     source, output = Path(source), Path(output)
     # Never write into a name that is taken, including a broken symlink (exists() is False for those, is_symlink() catches them).
@@ -5555,17 +5610,27 @@ def _package(source, output, record, probe, artwork=None, preview=None, faststar
         raise ValueError('TV episodes need a show name, season and episode number.')
     # Work on a copy so the caller's dict is not changed.
     art = dict(artwork or {})
+    # What the Metadata tab asked of the cover picture (D-544).
+    replacing = bool(cover_change) and cover_change[0] == 'replace'
+    removing = bool(cover_change) and cover_change[0] == 'remove'
+    # A new cover is also the poster of the package, so the sidecar poster matches the picture inside the file.
+    if replacing:
+        # The picture is JPEG or PNG bytes (chosen_poster made it so); its sidecar name follows its format.
+        for old_name in ('poster.jpg', 'poster.png'):
+            art.pop(old_name, None)
+        art['poster.png' if cover_change[1].startswith(b'\x89PNG\r\n\x1a\n') else 'poster.jpg'] = cover_change[1]
     # Only an MP4 or MOV embeds the poster as its cover; for an MKV the poster stays a sidecar file, byte for byte.
     # embedded_cover returns (bytes, plain lines); [0] keeps the bytes. The cover is prepared before any file is written so a bad picture refuses early.
     # A picture an MKV cannot take as its cover (a TIFF named .jpg, say) does not stop the job: the poster stays a sidecar file and the Run Log says why.
     try:
         # Prepare the cover; for MP4 and MOV a refusal still stops the job early, as before.
-        chosen_cover, cover_lines = embedded_cover((art.get('poster.jpg') or art.get('poster.png')) if (embed_mkv_cover or not matroska) else None)
+        chosen_cover, cover_lines = embedded_cover(
+            (art.get('poster.jpg') or art.get('poster.png')) if ((embed_mkv_cover or not matroska or replacing) and not removing) else None)
     # The plain sentence of the refusal. Any other failure of the picture step (its helper erroring, a scratch folder that cannot be written) is
     # caught too for an MKV, which used to package without this step and must not now fail because of it (#560 item 4).
     except Exception as refused:
-        # Only an MKV carries on without the embedded cover.
-        if not matroska:
+        # Only an MKV carries on without the embedded cover; a cover the person chose and the rules refuse always stops the job.
+        if not matroska or replacing:
             # MP4 and MOV refuse the job.
             raise
         # A refusal has a plain sentence; anything else gets a general one (the detail goes to the log).
@@ -5590,10 +5655,12 @@ def _package(source, output, record, probe, artwork=None, preview=None, faststar
             note(f'Cover picture: {line}')
     # The cover picture the MKV tagging step attaches (None for MP4 and MOV, which write theirs another way).
     mkv_cover = chosen_cover if matroska else None
+    # A cover swapped for a new picture, or removed (D-544): the checks below leave the old cover pictures out.
+    cover_touched = bool(mkv_cover) or (removing and matroska)
     # An MP4 or MOV keeps the picture it embeds; an MKV does not use chosen_cover below.
     chosen_cover = None if matroska else chosen_cover
     # No poster supplied for an MP4/MOV: reuse the picture already inside the file, so the sidecar poster matches the embedded one.
-    if not matroska and 'poster.jpg' not in art and 'poster.png' not in art:
+    if not matroska and 'poster.jpg' not in art and 'poster.png' not in art and not removing:
         # All cover pictures embedded in the source (list of bytes).
         pictures = file_pictures(source)
         # Take the first one if it is a JPEG (FF D8) or a PNG (its 8-byte signature).
@@ -5654,8 +5721,12 @@ def _package(source, output, record, probe, artwork=None, preview=None, faststar
             replaced, retitled = write_matroska(
                 target, record, Path(scratch), matroska_tools, track_names=track_selectors,
                 track_properties=property_selectors, edited_fields=edited_fields, resolution=resolution,
-                custom=custom, cover=mkv_cover, cover_replaced=cover_swapped)
+                custom=custom, cover=mkv_cover, cover_replaced=cover_swapped, remove_cover=removing)
             # Say in the Run Log what happened to the cover picture (D-381). The original file is untouched; only this copy changed.
+            if note and removing:
+                # Plain words: what went, or that there was none.
+                note('The cover picture (' + ', '.join(cover_swapped) + ') was removed from the saved copy. The original file itself was not edited.'
+                     if cover_swapped else 'The file had no cover picture to remove.')
             if note and mkv_cover:
                 # An old cover was swapped for the new large poster.
                 if cover_swapped:
@@ -5672,7 +5743,7 @@ def _package(source, output, record, probe, artwork=None, preview=None, faststar
             # Names of anything the tagged copy no longer holds, ignoring what the job changed on purpose. (walrus := assigns and tests in one step.)
             if lost := _matroska_edit_losses(source, target, before, track_names, track_properties, replaced,
                                              retitled, custom, cover_names={'cover.jpg', 'cover.png', *cover_swapped}
-                                             if mkv_cover else ()):
+                                             if cover_touched else ()):
                 # Say exactly what would be lost; nothing is published.
                 raise ValueError(f'The tagged copy would not keep: {", ".join(lost)}. Nothing was saved.')
             # The third item of matroska_tools is a function that hashes every media packet of a file.
@@ -5687,7 +5758,7 @@ def _package(source, output, record, probe, artwork=None, preview=None, faststar
             # The tagged copy's fingerprints.
             copy_packets = packet_hashes(target)
             # With a cover swap, attached pictures are not media packets: their bytes are checked as attachments above (D-381).
-            if mkv_cover:
+            if cover_touched:
                 # The attached picture streams of the source and of the tagged copy, found by their disposition.
                 pictures = lambda movie: {stream['index'] for stream in movie['streams'] if stream.get('disposition', {}).get('attached_pic')}
                 # Leave them out of both sets of fingerprints.
@@ -5701,7 +5772,8 @@ def _package(source, output, record, probe, artwork=None, preview=None, faststar
         # MP4 / MOV branch: edit the boxes directly.
         else:
             # Write the Apple-style tags (title, date, plot, quality code and so on) and the cover into the movie index.
-            write_mp4(target, record, resolution, chosen_cover, edited_fields=edited_fields, custom=custom)
+            write_mp4(target, record, resolution, chosen_cover, edited_fields=edited_fields, custom=custom,
+                      drop_front_cover=replacing or removing)
             # Read the titles of the SOURCE movie index, to decide whether a title box must be written.
             with source.open('rb') as file:
                 # movie_titles looks inside the movie children (index 2 of the tuple).
@@ -5749,7 +5821,7 @@ def _package(source, output, record, probe, artwork=None, preview=None, faststar
         if matroska:
             # attached(movie): the tag dicts (file name, mime type) of each attached picture stream, as a list.
             # The cover pictures swapped on purpose (D-381) are left out on both sides; the cover is checked by name below.
-            swapped = {'cover.jpg', 'cover.png', *cover_swapped} if mkv_cover else set()
+            swapped = {'cover.jpg', 'cover.png', *cover_swapped} if cover_touched else set()
             # The same list, without the swapped names (ffprobe stores the attachment's name under 'filename', in any capital letters).
             attached = lambda movie: [stream.get('tags') for stream in movie['streams']
                                       if stream.get('disposition', {}).get('attached_pic')
@@ -5862,7 +5934,7 @@ def _package(source, output, record, probe, artwork=None, preview=None, faststar
                 # Plain sentence for the person.
                 raise ValueError('Apple tag or cover readback failed.')
             # Compare the cover pictures of the source and the result with the chosen cover.
-            verify_cover_pictures(source, target, chosen_cover)
+            verify_cover_pictures(source, target, chosen_cover, dropped_front=replacing or removing)
         # Caller only wants the media file, with no sidecars.
         if media_only:
             # The checks are over.

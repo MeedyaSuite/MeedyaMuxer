@@ -39672,10 +39672,12 @@ def save_metadata_editor(source, record, document, changes, log_path, matroska_t
     track_properties, verify_properties = prepare_track_property_edits(document, requested, state) if requested else ({}, None)
     # The MeedyaMeta fields and sound marks (D-317), checked against what was shown.
     extras = prepare_meedyameta_edits(source, record, document, changes, state, matroska_tools, custom)
-    # Saving must change something.
-    if not edited_fields and not track_names and not track_properties and not extras:
+    # The cover picture request (D-544): keep, replace with a picture file, or remove. Checked before anything is written.
+    cover_change = metadata_cover_change(changes.get('cover'))
+    # Saving must change something; a cover-only change counts.
+    if not edited_fields and not track_names and not track_properties and not extras and not cover_change:
         # Refuse a save that would change nothing.
-        raise ValueError('Change a metadata field or track property before saving.')
+        raise ValueError('Change a metadata field, track property or the cover picture before saving.')
 
     # True only when the caller asked for exactly true to replace the original.
     replace_original = changes.get('replaceOriginal') is True
@@ -39710,7 +39712,8 @@ def save_metadata_editor(source, record, document, changes, log_path, matroska_t
                                track_properties=track_properties, verify_track_properties=verify_properties,
                                media_only=replace_original, custom=extras, note=progress,
                                # A poster beside the source is not a catalog lookup, so an MKV's own cover is left alone (D-381, #560 item 5).
-                               embed_mkv_cover=False)
+                               # The Metadata tab's own cover choice (D-544) is explicit, so it does apply.
+                               embed_mkv_cover=False, cover_change=cover_change)
 
     # Remove leftover working files in the folder that will be written into.
     leftovers.tidy(source.parent if replace_original else Path(changes['destination']), progress)
@@ -39771,6 +39774,100 @@ def save_metadata_editor(source, record, document, changes, log_path, matroska_t
     # Show the completion dialog: the quality label and picture size on one line, then the path.
     confirm_completion('Library package saved', f'{res["quality"]} · {res["width"]} × {res["height"]}\n{output}',
                        output, log_path)
+
+
+# Reads the cover picture request of a Metadata tab save (D-544). Input: the value of changes['cover']: None or 'keep' (leave the
+# cover alone), 'remove', or an object {"action": "keep" | "replace" | "remove", "path": picture file (replace only)}.
+# Returns None (no change), ('remove', None) or ('replace', picture bytes) where the bytes are a JPEG or PNG that passed the picture
+# rules (chosen_poster: header-first size and safety limits, accepted types, other formats converted once). Raises ValueError with a
+# plain sentence for anything else, including a picture that is too large or unsafe; nothing has been written at that point.
+def metadata_cover_change(request):
+    # No request, or the plain word keep: no change.
+    if request in (None, 'keep'):
+        return None
+    # The plain word remove.
+    if request == 'remove':
+        return ('remove', None)
+    # Otherwise an object with an action.
+    if not isinstance(request, dict) or request.get('action') not in ('keep', 'replace', 'remove') or not set(request) <= {'action', 'path'}:
+        raise ValueError('The cover picture request could not be read.')
+    action = request['action']
+    # Keep and remove carry no picture.
+    if action != 'replace':
+        if request.get('path'):
+            raise ValueError('Only a replacement cover takes a picture file.')
+        return None if action == 'keep' else ('remove', None)
+    # Replace needs a picture file.
+    path = request.get('path')
+    if not isinstance(path, str) or not path or '\0' in path:
+        raise ValueError('Choose a picture file for the cover.')
+    # The same reading as every other chosen picture: JPEG and PNG as they are, the other accepted types converted, the rest refused.
+    extension, picture, lines = library.chosen_poster(path)
+    # What the preparation changed, in plain words.
+    for line in lines:
+        progress(f'Cover picture: {line}')
+    # The size and safety rules for an embedded cover are applied now too, so a refusal comes before any file is written.
+    library.embedded_cover(picture)
+    return ('replace', picture)
+
+
+# Reads a file's own cover picture for display (the Metadata tab, D-544). Input: source Path. Returns a dictionary: present (bool),
+# kind ('front picture' of an MP4 or MOV, or 'attached cover' of an MKV), count (how many pictures the file holds), type
+# ('jpeg' or 'png' or None), width and height (from the header, or None), bytes, path (a small preview file, or None), folder (the
+# temporary folder holding it; the app deletes it when done) and refused (a plain sentence when the picture is too large or unsafe
+# to show, else None). Nothing in the file is changed. A picture is shown only when it passes the header-first picture checks.
+def cover_read_data(source):
+    # The file must be an MKV, MP4, M4V or MOV.
+    if source.suffix.lower() not in JOIN_INPUTS or not source.is_file():
+        raise ValueError('Choose an existing MKV, MP4, M4V or MOV file.')
+    result = {'present': False, 'kind': None, 'count': 0, 'type': None, 'width': None, 'height': None, 'bytes': 0,
+              'path': None, 'folder': None, 'refused': None}
+    # The pictures: an MKV holds them as attached files named cover.*; the others in their cover tag, front picture first.
+    if source.suffix.lower() == '.mkv':
+        import matroska_details
+        import matroska_keep
+        document = matroska_keep.mkv.read(source)
+        names = [str(matroska_keep.mkv.get(entry, 'FileName', '')).lower() for _, entry in document[matroska_keep.mkv.ATTACHMENTS]]
+        datas = matroska_details.attachment_data(source)
+        covers = [data for name, data in zip(names, datas) if re.fullmatch(r'(?:small_)?cover\.(?:jpe?g|png|webp)', name)]
+        # The large cover is the first one named cover.*, else the small one.
+        large = [data for name, data in zip(names, datas) if re.fullmatch(r'cover\.(?:jpe?g|png|webp)', name)]
+        pictures, kind = (large or covers), 'attached cover'
+    elif source.suffix.lower() in plain_copy.TELEVISION:
+        pictures, kind = [], None
+    else:
+        pictures, kind = library.file_pictures(source), 'front picture'
+    result['count'] = len(pictures)
+    if not pictures:
+        return result
+    picture = pictures[0]
+    result.update(present=True, kind=kind, bytes=len(picture))
+    # The header facts, from the bytes only.
+    size = library.picture_size(picture)
+    if size:
+        result.update(width=size[0], height=size[1])
+    result['type'] = 'jpeg' if picture.startswith(b'\xff\xd8') else 'png' if picture.startswith(b'\x89PNG\r\n\x1a\n') else None
+    # Only a JPEG or PNG that passes the picture rules is shown; anything else is reported, not decoded.
+    if result['type'] is None:
+        result['refused'] = 'The cover picture is not a JPEG or PNG, so it is not shown.'
+        return result
+    import image_rules
+    with tempfile.TemporaryDirectory(prefix='.cover-read-') as scratch:
+        held = Path(scratch) / 'cover'
+        held.write_bytes(picture)
+        try:
+            image_rules.check_file(held, image_rules.sniff(held))
+        except image_rules.PictureRefused as refused:
+            result['refused'] = str(refused)
+            return result
+    shown, folder = write_preview(picture, '.jpg' if result['type'] == 'jpeg' else '.png')
+    result.update(path=str(shown), folder=str(folder))
+    return result
+
+
+# --cover-read PATH: the file's own cover picture for display, as one MEEDYA_COVER_READ line (see cover_read_data).
+def run_cover_read(path):
+    run_catalog_read('MEEDYA_COVER_READ', 'Cover read', lambda: cover_read_data(Path(path).expanduser().absolute()))
 
 
 # Route inspect, local edit or catalog lookup requests and keep diagnostics scoped to the job.
@@ -40788,7 +40885,7 @@ def save_chapters(job, tools):
 STOPPABLE_COMMANDS = (['--job'], ['--join'], ['--save-disc'], ['--join-check'], ['--auro-detect'], ['--save-chapters'],
                       ['--metadata-edit'], ['--metadata-lookup'], ['--disc-scene-pictures'],
                       ['--list-disc'], ['--check-disc-path'], ['--catalog-search'], ['--catalog-detail'], ['--catalog-picture'],
-                      ['--catalog-save'])
+                      ['--catalog-save'], ['--cover-read'])
 
 
 # Hold this command's claims (D-326) while it runs. wanted is a list of (path, role) pairs; a path that is missing or not
@@ -40989,6 +41086,9 @@ def dispatch():
             wanted = []
         with claimed_for_job(wanted, 'a look-up and tag'):
             run_lookup_tag_job(sys.argv[2], batch=batch)
+    # --cover-read: the file's own cover picture as a small preview (the Metadata tab, D-544); it only reads.
+    elif len(sys.argv) == 3 and sys.argv[1] == '--cover-read':
+        run_cover_read(sys.argv[2])
     # --catalog-search, --catalog-detail, --catalog-picture: the read-only steps of the one-window Look Up & Tag (D-537, J16).
     elif len(sys.argv) == 3 and sys.argv[1] in ('--catalog-search', '--catalog-detail', '--catalog-picture'):
         # Each only reads (the file, the catalogs); nothing is claimed or written.
