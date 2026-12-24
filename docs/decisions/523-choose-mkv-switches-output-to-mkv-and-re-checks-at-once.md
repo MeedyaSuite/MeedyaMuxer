@@ -10,3 +10,5 @@
 **Refines:** [D-497](497-when-an-mp4-or-mov-join-would-drift-more-than-the-limit-the-person-chooses-refuse-ask-each-time-or-keep-with-a-warning.md), [D-498](498-a-queued-join-that-hits-the-sound-drift-question-is-stopped-for-review-and-the-queue-carries-on.md), which still stand for everything else.
 **Supersedes:** none.
 **Related:** D-512.
+
+**Issue:** [#686](https://github.com/MeedyaSuite/MeedyaMuxer/issues/686)

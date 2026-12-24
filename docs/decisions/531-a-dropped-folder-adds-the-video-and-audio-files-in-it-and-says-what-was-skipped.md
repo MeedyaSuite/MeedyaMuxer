@@ -9,3 +9,5 @@
 **Where:** Not yet implemented; see the issue named below.
 **Supersedes:** none.
 **Related:** D-484; D-546.
+
+**Issue:** [#694](https://github.com/MeedyaSuite/MeedyaMuxer/issues/694)

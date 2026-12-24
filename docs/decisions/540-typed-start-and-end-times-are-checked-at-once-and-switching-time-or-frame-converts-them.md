@@ -10,3 +10,5 @@
 **Refines:** [D-284](284-switching-trim-by-time-or-frame-while-trim-sections-are-typed-asks-first-and-clears-them.md), which still stand for everything else.
 **Supersedes:** none.
 **Related:** D-011.
+
+**Issue:** [#452](https://github.com/MeedyaSuite/MeedyaMuxer/issues/452)
