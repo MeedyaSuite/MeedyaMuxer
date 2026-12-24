@@ -173,7 +173,8 @@ struct QueueOptions {
             return HDRStreamJob(stream: video.stream, generate_dolby_vision: plan.generate,
                                 strip_dolby_vision: plan.stripDolbyVision, strip_hdr10plus: plan.stripHDR10Plus,
                                 convert_dolby_vision_81: plan.convertTo81,
-                                accept_fel_loss: (plan.convertTo81 || plan.stripDolbyVision) && plan.losesFullLayer && approvedFullLayer.contains(video.track))
+                                accept_fel_loss: (plan.convertTo81 || plan.stripDolbyVision) && plan.losesFullLayer && approvedFullLayer.contains(video.track),
+                                add_hdr10plus: plan.addHDR10Plus)
         }
     }
 
@@ -207,6 +208,10 @@ struct QueueOptions {
             if job.generate_dolby_vision == "hdr10plus" { parts.append("DV 8.1 from HDR10+" + trackName) }
             // Dolby Vision profile 8.1 built from plain HDR10.
             if job.generate_dolby_vision == "hdr10" { parts.append("DV 8.1 from HDR10" + trackName) }
+            // Dolby Vision profile 8.4 built from HLG (D-549).
+            if job.generate_dolby_vision == "hlg" { parts.append("DV 8.4 from HLG" + trackName) }
+            // HDR10+ made by measuring the picture (D-552).
+            if job.add_hdr10plus { parts.append("Add HDR10+ (measured)" + trackName) }
             // Dolby Vision 7 changed to 8.1 (#582).
             if job.convert_dolby_vision_81 { parts.append("DV 7 to 8.1" + trackName) }
             // Both removed: only the HDR10 base layer remains.
@@ -221,7 +226,7 @@ struct QueueOptions {
             } else if job.strip_hdr10plus {
                 // Only HDR10+ removed.
                 // HDR10+ label.
-                parts.append("Remove HDR10+ Metadata")
+                parts.append("Remove HDR10+")
             }
             // Add each label once even when several streams share it.
             for part in parts where !labels.contains(part) { labels.append(part) }
@@ -261,12 +266,8 @@ struct QueueOptions {
         let skipped = info.videoHdr.compactMap { video -> String? in
             // This stream's choices, resolved by the same rule as the job.
             let choices = resolvedHDR(for: video, among: info.videoHdr)
-            // The Dolby Vision conversions asked for, as (is-ticked, worker-name) pairs.
-            let requested = [
-                (choices.dolbyVisionFromHDR10Plus, "dv-from-hdr10plus"),
-                (choices.dolbyVisionFromHDR10, "dv-from-hdr10"),
-            // Keep ticked pairs and take their names; \.0 and \.1 are key paths to the tuple parts.
-            ].filter(\.0).map(\.1)
+            // The Dolby Vision conversion asked for: the one add switch means this picture's own kind (D-549).
+            let requested = choices.addDolbyVision ? [video.facts.addAction ?? "dv-from-hdr10"] : []
             // Nothing requested for this stream: no note.
             guard !requested.isEmpty else { return nil }
             // At least one requested conversion is eligible, so it will run unless captions block it.

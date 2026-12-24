@@ -204,8 +204,8 @@ struct QueueFileEditor: View {
                         // One track per line.
                         Text(inspection.tracks.joined(separator: "\n")).font(.callout)
                     }
-                    // Show the HDR options only for video that is copied (not re-encoded), when the output is not audio-only, and when some video is not plain SDR.
-                    if !options.isAudio && !inspection.copiesWhole(options.format) && inspection.videoHdr.contains(where: { $0.summary != "SDR" }) {
+                    // Show the HDR options only for video that is copied (not re-encoded), when the output is not audio-only, and when the file has video (a plain picture gets one line saying it is not HDR).
+                    if !options.isAudio && !inspection.copiesWhole(options.format) && !inspection.videoHdr.isEmpty {
                         // One group for the HDR choices.
                         VStack(alignment: .leading, spacing: 6) {
                             // Heading; the brackets say these choices only apply to copied video.
@@ -225,11 +225,11 @@ struct QueueFileEditor: View {
                                             // Set: store the choice for this stream only.
                                             set: { options.hdrByStream[video.stream] = $0 }),
                                         // Which choices this stream's format allows.
-                                        available: { video.eligible.contains($0) },
+                                        available: { video.facts.can($0) },
                                         // Why a choice is not available, if it is not.
-                                        reason: { video.reasons[$0] }, videos: [video],
-                                        // Only show toggles that apply to this stream.
-                                        showsApplicableChecksOnly: true)
+                                        reason: { video.facts.why($0) }, videos: [video],
+                                        // Options that cannot apply to this stream are hidden, not greyed (D-549); a track's own tick reaches only itself.
+                                        everyTrack: true)
                                         // Indent the toggles under their heading.
                                         .padding(.leading, 16)
                                 }
@@ -249,7 +249,7 @@ struct QueueFileEditor: View {
                             }
                             // The clash with embedded MKV captions is now one of the rules (.hdr), not a check here (#388).
                             // Check whether any of these four HDR conversions would clash with CEA closed captions, as the rules say.
-                            if ["dv-from-hdr10plus", "dv-from-hdr10", "dv-to-81", "strip-dv", "strip-hdr10plus"]
+                            if [OptionRules.addDolbyVisionAction, "dv-to-81", "strip-dv", "strip-hdr10plus"]
                                 .contains(where: { judge(.hdr($0)).caption == OptionRules.hdrWithCEA }) {
                                 // Show the rules' explanation.
                                 Text(OptionRules.hdrWithCEA).font(.caption).foregroundStyle(.secondary)

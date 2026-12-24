@@ -217,9 +217,33 @@ struct HDRFacts: Decodable, Equatable {
     /// What the worker found out about the track's Dolby Vision (its profile, and for profile 7 whether the second layer is
     /// minimal or full). Nil for an older worker or a video with no Dolby Vision.
     var dolbyVision: DolbyVisionFacts?
+    /// The picture's HDR kinds as the worker names them: "hdr10plus", "hdr10", "pq", "hlg", "sdr", "dolby-vision". Nil from an older worker.
+    var formats: [String]?
+    /// The video codec as ffprobe names it ("hevc", "av1", "vp9"). Nil from an older worker.
+    var codec: String?
 
     /// The second layer of a Dolby Vision 7 video: "MEL" (minimal), "FEL" (full), or nil when it was not found out.
     var elType: String? { dolbyVision?.elType }
+
+    /// Whether the worker says this track can take the operation; the one-switch names are read as this picture's own kind.
+    func can(_ action: String) -> Bool { eligible.contains(OptionRules.operation(action, for: self)) }
+
+    /// Why this track cannot take the operation: the worker's reason, or "not available in this build yet" for measured HDR10+ when
+    /// the worker does not know it.
+    func why(_ action: String) -> String? {
+        reasons[OptionRules.operation(action, for: self)] ?? (action == OptionRules.addHDR10PlusAction ? OptionRules.addHDR10PlusNotYet : nil)
+    }
+
+    /// The worker's action that adds Dolby Vision to THIS picture (D-549): HDR10+ first (HDR10 is its base), then HLG, then plain
+    /// HDR10 or PQ. A worker that does not send the kinds is read from what it says is possible. Nil when nothing fits.
+    var addAction: String? {
+        let kinds = formats ?? [] // the kinds the worker found
+        if kinds.contains("hdr10plus") { return "dv-from-hdr10plus" } // HDR10+ wins over its HDR10 base
+        if kinds.contains("hlg") { return "dv84-from-hlg" } // HLG gives Dolby Vision 8.4
+        if kinds.contains("hdr10") || kinds.contains("pq") { return "dv-from-hdr10" } // plain HDR10 gives 8.1
+        // An older worker: the first add it says is possible.
+        return ["dv-from-hdr10plus", "dv84-from-hlg", "dv-from-hdr10"].first { eligible.contains($0) }
+    }
 }
 
 /// The part of the worker's Dolby Vision record that the rules read (#582, D-429).
@@ -228,13 +252,16 @@ struct DolbyVisionFacts: Decodable, Equatable {
     var profile: Int?
     /// "MEL" (minimal second layer), "FEL" (full second layer) or nil (not looked at, or could not be told apart).
     var elType: String?
+    /// The base-layer id: 1 or 6 an HDR10 base, 2 an SDR base, 4 an HLG base. Nil when not told.
+    var compatibility: Int?
 
     /// The worker's keys: its second-layer word is `el_type`.
-    enum CodingKeys: String, CodingKey { case profile, elType = "el_type" }
+    enum CodingKeys: String, CodingKey { case profile, elType = "el_type", compatibility }
 
-    init(profile: Int? = nil, elType: String? = nil) { // used by the checks
+    init(profile: Int? = nil, elType: String? = nil, compatibility: Int? = nil) { // used by the checks
         self.profile = profile
         self.elType = elType
+        self.compatibility = compatibility
     }
 
     /// Reads what is there; a wrong type for either field leaves it nil rather than making the whole inspection unreadable.
@@ -242,41 +269,44 @@ struct DolbyVisionFacts: Decodable, Equatable {
         let keys = try decoder.container(keyedBy: CodingKeys.self)
         profile = try? keys.decodeIfPresent(Int.self, forKey: .profile)
         elType = try? keys.decodeIfPresent(String.self, forKey: .elType)
+        compatibility = try? keys.decodeIfPresent(Int.self, forKey: .compatibility)
     }
 }
 
 /// Holds editable HDR selections independently from the inspection that validates them.
 struct HDRChoices: Equatable {
-    /// Make Dolby Vision from HDR10+ metadata.
-    var dolbyVisionFromHDR10Plus = false
-    /// Make Dolby Vision from plain HDR10.
-    var dolbyVisionFromHDR10 = false
+    /// Add Dolby Vision (D-549): ONE choice. The file decides which kind: 8.1 from HDR10+, 8.1 from HDR10, or 8.4 from HLG.
+    var addDolbyVision = false
     /// Strip Dolby Vision.
     var removeDolbyVision = false
     /// Strip HDR10+.
     var removeHDR10Plus = false
     /// Change Dolby Vision 7 to 8.1 (#582, D-429). Off unless the person turns it on.
     var dolbyVision7To81 = false
+    /// Add HDR10+ made by measuring the picture, keeping any Dolby Vision (D-552). Off unless the person turns it on.
+    var addHDR10Plus = false
 
-    /// Sets one choice the way the screen does. "Change Dolby Vision 7 to 8.1" and the other Dolby Vision choices (add from
-    /// HDR10+, add from HDR10, remove) cannot be combined, so turning one on turns the others off (D-429).
+    /// Sets one choice the way the screen does. "Change Dolby Vision 7 to 8.1" and the other Dolby Vision choices (add, remove)
+    /// cannot be combined, so turning one on turns the others off (D-429). Adding and removing HDR10+ also exclude each other.
     mutating func set(_ key: WritableKeyPath<HDRChoices, Bool>, to value: Bool) {
         self[keyPath: key] = value
         guard value else { return } // turning a choice off never changes another
-        if key == \HDRChoices.dolbyVision7To81 { // the change turns the three other Dolby Vision choices off
-            dolbyVisionFromHDR10Plus = false
-            dolbyVisionFromHDR10 = false
+        if key == \HDRChoices.dolbyVision7To81 { // the change turns the two other Dolby Vision choices off
+            addDolbyVision = false
             removeDolbyVision = false
-        } else if key == \HDRChoices.dolbyVisionFromHDR10Plus || key == \HDRChoices.dolbyVisionFromHDR10
-                    || key == \HDRChoices.removeDolbyVision {
-            dolbyVision7To81 = false // one of those three turns the change off
+        } else if key == \HDRChoices.addDolbyVision || key == \HDRChoices.removeDolbyVision {
+            dolbyVision7To81 = false // one of those two turns the change off
+        } else if key == \HDRChoices.addHDR10Plus {
+            removeHDR10Plus = false // adding and removing HDR10+ cannot both happen
+        } else if key == \HDRChoices.removeHDR10Plus {
+            addHDR10Plus = false
         }
     }
 }
 
 /// What the job does to one video track once the choices and the worker's verdicts are put together (#582).
 struct HDRPlan: Equatable {
-    /// "hdr10plus" or "hdr10" when Dolby Vision is to be made, else nil.
+    /// "hdr10plus", "hdr10" or "hlg" when Dolby Vision is to be made, else nil.
     var generate: String?
     /// Remove Dolby Vision.
     var stripDolbyVision = false
@@ -284,12 +314,14 @@ struct HDRPlan: Equatable {
     var stripHDR10Plus = false
     /// Change Dolby Vision 7 to 8.1.
     var convertTo81 = false
+    /// Add HDR10+ made by measuring the picture (D-552).
+    var addHDR10Plus = false
     /// The track's full second layer (FEL) would be lost and the person must approve that for this file. A second layer that
     /// could not be identified counts as full.
     var losesFullLayer = false
 
     /// True when the track needs no change at all.
-    var isEmpty: Bool { generate == nil && !stripDolbyVision && !stripHDR10Plus && !convertTo81 }
+    var isEmpty: Bool { generate == nil && !stripDolbyVision && !stripHDR10Plus && !convertTo81 && !addHDR10Plus }
 }
 
 /// Everything the rules need to know about one inspected file. Decodes straight from a worker inspection.
@@ -766,17 +798,29 @@ enum OptionRules {
 
     // MARK: HDR (row 8 and 19)
 
+    /// The name the rules use for the one "Add Dolby Vision" switch (D-549): each track decides its own kind (`HDRFacts.addAction`).
+    static let addDolbyVisionAction = "dv-add"
+    /// The worker's name for adding HDR10+ made by measuring the picture (D-552).
+    static let addHDR10PlusAction = "add-hdr10plus"
+    /// Shown for "Add HDR10+" while the worker does not offer it.
+    static let addHDR10PlusNotYet = "Not available in this build yet."
+
+    /// The worker's operation for this track: the one-switch names are turned into the kind this picture has.
+    static func operation(_ action: String, for track: HDRFacts) -> String {
+        action == addDolbyVisionAction ? (track.addAction ?? "dv-from-hdr10") : action // "dv-add" means this picture's own kind
+    }
+
     /// One HDR operation across the file's video tracks.
     private static func hdr(_ action: String, facts: OptionFacts, choice: OptionChoice) -> Applicability {
         if facts.videoHdr.isEmpty { return .doesNotApply(noHDRVideo) } // nothing to convert
-        // Adding Dolby Vision is judged on the MAIN video (the first video track, the one the picture comes from), so a
+        // Adding Dolby Vision (or HDR10+) is judged on the MAIN video (the first video track, the one the picture comes from), so a
         // file whose main video already has Dolby Vision is never offered "add Dolby Vision" because a second,
         // plainer video track could take it. Removing a layer is judged on every track: a track that has it can lose it.
-        let adds = action.hasPrefix("dv-from-") // the two "add Dolby Vision" operations
+        let adds = action == addDolbyVisionAction || action == addHDR10PlusAction || action.hasPrefix("dv-from-") || action == "dv84-from-hlg" // the "add" operations
         // Under the setting "every video track" the add is judged on all of them (D-362).
         let judged = adds && choice.hdrAddScope != HDRAddScope.every ? Array(facts.videoHdr.prefix(1)) : facts.videoHdr // the tracks that decide this operation
         // the file qualifies if any one judged track can take the operation
-        if judged.contains(where: { $0.eligible.contains(action) }) {
+        if judged.contains(where: { $0.eligible.contains(operation(action, for: $0)) }) {
             // Eligible. The existing clash with embedded MKV captions still applies.
             if choice.format == "MKV" && choice.keepSubtitles {
                 // wantsCEA: the person ticked a caption option that is actually offered for this file
@@ -792,8 +836,10 @@ enum OptionRules {
             return .applies // no clash found: the HDR change applies
         }
         // None of the tracks can take it: the common worker reason if they agree, else a general one.
-        let reasons = Set(judged.compactMap { $0.reasons[action] }) // the distinct reasons given
-        let silent = judged.contains { $0.reasons[action] == nil } // a track gave no reason
+        let reasons = Set(judged.compactMap { $0.reasons[operation(action, for: $0)] }) // the distinct reasons given
+        let silent = judged.contains { $0.reasons[operation(action, for: $0)] == nil } // a track gave no reason
+        // The worker does not offer "Add HDR10+" yet: say so plainly instead of the general sentence.
+        if action == addHDR10PlusAction && reasons.isEmpty { return .doesNotApply(addHDR10PlusNotYet) }
         if reasons.count == 1 && !silent, let only = reasons.first {
             // With several video tracks, say which one the reason is about.
             if adds && judged.count == 1 && facts.videoHdr.count > 1, let number = judged.first?.track {
@@ -926,8 +972,8 @@ enum OptionRules {
         if let own = perTrack { return own } // a tick made on this track wins
         var choices = fileWide
         if !isMain && scope != HDRAddScope.every { // a later track under "main video only": no add
-            choices.dolbyVisionFromHDR10Plus = false
-            choices.dolbyVisionFromHDR10 = false
+            choices.addDolbyVision = false
+            choices.addHDR10Plus = false
         }
         return choices
     }
@@ -939,7 +985,7 @@ enum OptionRules {
         let multi = counted(files).compactMap(\.facts).filter { $0.videoHdr.count >= 2 } // files with a second video track
         if multi.isEmpty { return nil } // nothing to choose
         let usable = multi.contains { facts in // a later track that can take an add
-            facts.videoHdr.dropFirst().contains { $0.eligible.contains("dv-from-hdr10plus") || $0.eligible.contains("dv-from-hdr10") }
+            facts.videoHdr.dropFirst().contains { $0.addAction.map($0.eligible.contains) ?? false }
         }
         return usable ? BatchApplicability(enabled: true, caption: nil, tooltip: nil)
             : BatchApplicability(enabled: false, caption: noSecondVideoForDV, tooltip: noSecondVideoForDV)
@@ -951,13 +997,14 @@ enum OptionRules {
         var plan = HDRPlan()
         plan.convertTo81 = choices.dolbyVision7To81 && facts.eligible.contains("dv-to-81")
         if !plan.convertTo81 {
-            // HDR10+ source wins over plain HDR10, as before.
-            plan.generate = choices.dolbyVisionFromHDR10Plus && facts.eligible.contains("dv-from-hdr10plus")
-                ? "hdr10plus"
-                : (choices.dolbyVisionFromHDR10 && facts.eligible.contains("dv-from-hdr10") ? "hdr10" : nil)
+            // The one add switch uses the kind this picture has (D-549): "hdr10plus", "hlg" or "hdr10".
+            if choices.addDolbyVision, let action = facts.addAction, facts.eligible.contains(action) {
+                plan.generate = ["dv-from-hdr10plus": "hdr10plus", "dv84-from-hlg": "hlg", "dv-from-hdr10": "hdr10"][action]
+            }
             plan.stripDolbyVision = plan.generate == nil && choices.removeDolbyVision && facts.eligible.contains("strip-dv")
         }
         plan.stripHDR10Plus = choices.removeHDR10Plus && facts.eligible.contains("strip-hdr10plus")
+        plan.addHDR10Plus = choices.addHDR10Plus && !plan.stripHDR10Plus && facts.eligible.contains(addHDR10PlusAction) // measured HDR10+ (D-552)
         // Removing Dolby Vision from a profile 7 film drops its second layer; a full (or unidentified) one is a loss.
         let fullLayerKept = plan.convertTo81 || (plan.stripDolbyVision && facts.dolbyVision?.profile == 7)
         plan.losesFullLayer = fullLayerKept && facts.elType != "MEL"

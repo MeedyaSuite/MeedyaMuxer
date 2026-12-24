@@ -39,7 +39,7 @@ BUILD = (ROOT / 'BuildApp.command').read_text(encoding='utf-8')
 # Text of src/apple/OptionApplicability.swift, searched by the source-rule tests at the end.
 RULES = (ROOT / 'src' / 'apple' / 'OptionApplicability.swift').read_text(encoding='utf-8')
 # The four Swift files the check program is built from, in addition to its own main file.
-FILES = ('LossNotice.swift', 'CompanionPlans.swift', 'SettingsStore.swift', 'OptionText.swift', 'OptionApplicability.swift')
+FILES = ('LossNotice.swift', 'CompanionPlans.swift', 'SettingsStore.swift', 'OptionText.swift', 'OptionApplicability.swift', 'HDROptions.swift')
 
 # An inspection as the worker is meant to send it for an MP4 with an English subtitle (stream 3) and an English CEA-608 caption track.
 INSPECTION = {
@@ -447,8 +447,9 @@ class SourceRules(unittest.TestCase):
         self.assertIn('let accept_fel_loss: Bool', job)
         # The toggle: fifth choice, greyed with the worker's reason, set through the one exclusivity rule.
         toggles = body_of('struct HDRToggles')
-        self.assertIn('"Change Dolby Vision 7 to 8.1"', toggles)
-        self.assertIn('reason("dv-to-81")', toggles)
+        self.assertIn('OptionText.changeDolbyVision7.title', toggles)
+        self.assertIn('"dv-to-81"', toggles)
+        self.assertIn('reason(action)', toggles)
         self.assertIn('choices.set(key, to: $0)', toggles)
         # The row text.
         self.assertIn('"DV 7 to 8.1" + trackName', app)

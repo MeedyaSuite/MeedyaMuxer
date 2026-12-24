@@ -57,6 +57,10 @@ struct QueueOptionControls: View {
         // HDR10+ route: needs both tools.
         (mediaTypes.contains("hdr-dv-from-hdr10plus")
             && !(mediaTypes.contains("tool-dovi_tool") && mediaTypes.contains("tool-hdr10plus_tool")))
+            // HLG route (Dolby Vision 8.4): needs dovi_tool only.
+            || (mediaTypes.contains("hdr-dv84-from-hlg") && !mediaTypes.contains("tool-dovi_tool"))
+            // Measured HDR10+: needs hdr10plus_tool (and dovi_tool when it sits beside Dolby Vision).
+            || (mediaTypes.contains("hdr-add-hdr10plus") && !mediaTypes.contains("tool-hdr10plus_tool"))
             // HDR10 route: needs dovi_tool only.
             || (mediaTypes.contains("hdr-dv-from-hdr10") && !mediaTypes.contains("tool-dovi_tool"))
             // Changing 7 to 8.1 needs dovi_tool only.
@@ -216,18 +220,18 @@ struct QueueOptionControls: View {
                        help: "Copy supported subtitle and caption tracks, convert text for MP4 or MOV and retain bitmap sidecars. Captions embedded in copied video stay with the video.")
                 // CEA-608 and CEA-708 caption checkboxes.
                 captionControls
-                // HDR section, hidden for callers that do not offer it.
-                if showsHDR {
+                // HDR section, hidden for callers that do not offer it and while no file has been read yet (#709).
+                if showsHDR && !hdrVideos.isEmpty {
                     // Section heading: HDR changes never re-encode the picture.
                     Text("Video HDR (copied video, no re-encode)")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .padding(.top, 4)
-                    // The four HDR toggles; each is judged by the same rules as the other options.
+                    // The HDR options that fit the files (hidden when they cannot apply, D-549); each is judged by the same rules as the other options.
                     HDRToggles(choices: $options.hdr,
                                available: { judge(.hdr($0)).enabled },
                                reason: { judge(.hdr($0)).tooltip }, videos: hdrVideos,
-                               showsApplicableChecksOnly: true,
+                               everyTrack: options.effectiveHDRAddScope == HDRAddScope.every,
                                caption: { judge(.hdr($0)).caption })
                     // Where "Add Dolby Vision" reaches; shown only when some file has two or more video tracks (D-362).
                     if let offer = addScopeOffer {

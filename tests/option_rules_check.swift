@@ -613,10 +613,10 @@ struct OptionRulesCheck {
         expect(HDRChoices().dolbyVision7To81 == false, "off by default")
 
         // Exclusive with add and remove Dolby Vision, whichever is turned on last.
-        var picks = HDRChoices(); picks.set(\.removeDolbyVision, to: true); picks.set(\.dolbyVisionFromHDR10, to: true)
+        var picks = HDRChoices(); picks.set(\.removeDolbyVision, to: true); picks.set(\.addDolbyVision, to: true)
         picks.set(\.removeHDR10Plus, to: true)
         picks.set(\.dolbyVision7To81, to: true)
-        expect(picks.dolbyVision7To81 && !picks.removeDolbyVision && !picks.dolbyVisionFromHDR10 && !picks.dolbyVisionFromHDR10Plus, "turning 7 to 8.1 on turns add/remove Dolby Vision off")
+        expect(picks.dolbyVision7To81 && !picks.removeDolbyVision && !picks.addDolbyVision, "turning 7 to 8.1 on turns add/remove Dolby Vision off")
         expect(picks.removeHDR10Plus, "removing HDR10+ is not part of the clash")
         picks.set(\.removeDolbyVision, to: true)
         expect(picks.removeDolbyVision && !picks.dolbyVision7To81, "turning remove Dolby Vision on turns 7 to 8.1 off")
@@ -635,7 +635,7 @@ struct OptionRulesCheck {
         expect(!OptionRules.hdrPlan(facts: mel.videoHdr[0], choices: wantRemoveDV).losesFullLayer, "removing Dolby Vision from a MEL film loses no second layer worth asking about")
         expect(!OptionRules.hdrPlan(facts: p5.videoHdr[0], choices: wantRemoveDV).losesFullLayer, "removing profile 5 has no second layer")
         expect(!OptionRules.hdrPlan(facts: fel.videoHdr[0], choices: HDRChoices()).losesFullLayer, "no choice, no loss row")
-        var everything = want81; everything.removeDolbyVision = true; everything.dolbyVisionFromHDR10 = true // a stale per-track mix
+        var everything = want81; everything.removeDolbyVision = true; everything.addDolbyVision = true // a stale per-track mix
         let mixed = OptionRules.hdrPlan(facts: fel.videoHdr[0], choices: everything)
         expect(mixed.convertTo81 && mixed.generate == nil && !mixed.stripDolbyVision, "if a mix ever arrives, the change alone is done")
         // A choice made on the track wins and a batch-wide one reaches every video track (scope like removals).
@@ -653,20 +653,20 @@ struct OptionRulesCheck {
         expect(OptionRules.fullLayerLoss(track: 1, converting: false, identified: false).effect.contains("Removing Dolby Vision")
                && OptionRules.fullLayerLoss(track: 1, converting: false, identified: false).effect.contains("treated as full"), "wording for removal and for an unidentified layer")
         // The resolver (the one rule the job, the row note and the per-track display share).
-        let wantAdd = HDRChoices(dolbyVisionFromHDR10Plus: false, dolbyVisionFromHDR10: true, removeDolbyVision: false, removeHDR10Plus: false)
+        let wantAdd = HDRChoices(addDolbyVision: true, removeDolbyVision: false, removeHDR10Plus: false)
         let main1 = OptionRules.resolvedHDR(fileWide: wantAdd, perTrack: nil, isMain: true, scope: HDRAddScope.main)
         let second1 = OptionRules.resolvedHDR(fileWide: wantAdd, perTrack: nil, isMain: false, scope: HDRAddScope.main)
         let secondEvery = OptionRules.resolvedHDR(fileWide: wantAdd, perTrack: nil, isMain: false, scope: HDRAddScope.every)
-        expect(main1.dolbyVisionFromHDR10, "batch add reaches the main video under main")
-        expect(!second1.dolbyVisionFromHDR10, "batch add does not reach track 2 under main (no job for stream 1)")
-        expect(secondEvery.dolbyVisionFromHDR10, "batch add reaches track 2 under every")
+        expect(main1.addDolbyVision, "batch add reaches the main video under main")
+        expect(!second1.addDolbyVision, "batch add does not reach track 2 under main (no job for stream 1)")
+        expect(secondEvery.addDolbyVision, "batch add reaches track 2 under every")
         expect(OptionRules.resolvedHDR(fileWide: wantAdd, perTrack: nil, isMain: false, scope: "nonsense") == second1, "an unknown scope means the main video only")
         // A tick made on a track wins, whichever the scope.
-        let ownAdd = HDRChoices(dolbyVisionFromHDR10Plus: false, dolbyVisionFromHDR10: true, removeDolbyVision: false, removeHDR10Plus: false)
+        let ownAdd = HDRChoices(addDolbyVision: true, removeDolbyVision: false, removeHDR10Plus: false)
         expect(OptionRules.resolvedHDR(fileWide: HDRChoices(), perTrack: ownAdd, isMain: false, scope: HDRAddScope.main) == ownAdd, "a per-track tick wins under main")
         expect(OptionRules.resolvedHDR(fileWide: wantAdd, perTrack: HDRChoices(), isMain: false, scope: HDRAddScope.every) == HDRChoices(), "a per-track untick wins under every")
         // A batch removal reaches every track whatever the scope; the worker's checks keep it to tracks that have the layer.
-        let wantRemove = HDRChoices(dolbyVisionFromHDR10Plus: false, dolbyVisionFromHDR10: false, removeDolbyVision: true, removeHDR10Plus: true)
+        let wantRemove = HDRChoices(addDolbyVision: false, removeDolbyVision: true, removeHDR10Plus: true)
         expect(OptionRules.resolvedHDR(fileWide: wantRemove, perTrack: nil, isMain: false, scope: HDRAddScope.main) == wantRemove, "removals reach track 2 under main")
         expect(OptionRules.resolvedHDR(fileWide: wantRemove, perTrack: nil, isMain: false, scope: HDRAddScope.every) == wantRemove, "removals reach track 2 under every")
         // The setting reads a stand-in store: missing and unknown mean the main video only.
@@ -692,6 +692,71 @@ struct OptionRulesCheck {
         expect(greyed?.enabled == false && greyed?.caption == OptionRules.noSecondVideoForDV, "the picker is greyed with the reason when no later track can take it")
         let ownFile = BatchFile(name: "own.mkv", usesDefaults: false, facts: twoVideos)
         expect(OptionRules.addScopeOffer(files: [ownFile, hdrPlain]) == nil, "a file with its own options does not count for the picker")
+        // --- The HDR options each kind of file shows (D-549, D-552): one adaptive Add Dolby Vision, the rest hidden when they cannot apply ---
+        /// One video track as the worker sends it: its picture kinds, codec, Dolby Vision record and what it can do.
+        func track(_ formats: [String], codec: String = "hevc", dv: String? = nil, eligible: [String] = []) -> HDRFacts {
+            let list = formats.map { "\"\($0)\"" }.joined(separator: ",")
+            let ok = eligible.map { "\"\($0)\"" }.joined(separator: ",")
+            let record = dv.map { ",\"dolbyVision\":\($0)" } ?? ""
+            return facts(#"{"videoHdr":[{"stream":0,"track":1,"summary":"x","codec":"\#(codec)","formats":[\#(list)],"eligible":[\#(ok)],"reasons":{}\#(record)}]}"#).videoHdr[0]
+        }
+        /// The options a track shows, as one comparable line.
+        func line(_ t: HDRFacts) -> String {
+            let shown = HDRShown.of(t)
+            var parts: [String] = []
+            if !shown.addKinds.isEmpty { parts.append(shown.addLabel) }
+            if shown.change7 { parts.append("change7") }
+            if !shown.removeBases.isEmpty { parts.append(shown.removeLabel(keepsHDR10Plus: false)) }
+            if shown.addHDR10Plus { parts.append("addHDR10+") }
+            if shown.removeHDR10Plus { parts.append("removeHDR10+") }
+            if shown.notHDR { parts.append("notHDR") }
+            if !shown.keptReasons.isEmpty { parts.append("kept") }
+            return parts.joined(separator: " | ")
+        }
+        expect(line(track(["hdr10plus", "hdr10"], eligible: ["dv-from-hdr10plus", "strip-hdr10plus"])) == "Add Dolby Vision 8.1 (from HDR10+) | removeHDR10+", "HDR10+ file: Add DV 8.1 (from HDR10+) and Remove HDR10+")
+        expect(line(track(["hdr10"], eligible: ["dv-from-hdr10"])) == "Add Dolby Vision 8.1 (from HDR10) | addHDR10+", "HDR10 file: Add DV 8.1 (from HDR10) and Add HDR10+")
+        expect(line(track(["hlg"], eligible: ["dv84-from-hlg"])) == "Add Dolby Vision 8.4 (from HLG)", "HLG file: only Add DV 8.4 (from HLG), no HDR10+")
+        expect(line(track(["dolby-vision", "hdr10"], dv: #"{"profile":8,"compatibility":1}"#, eligible: ["strip-dv"])) == "Remove Dolby Vision (Keep HDR10 Base) | addHDR10+", "DV 8.1: remove DV and Add HDR10+")
+        expect(line(track(["dolby-vision", "hdr10", "hdr10plus"], dv: #"{"profile":8,"compatibility":1}"#, eligible: ["strip-dv", "strip-hdr10plus"])) == "Remove Dolby Vision (Keep HDR10 Base) | removeHDR10+", "DV 8.1 with HDR10+: remove DV and Remove HDR10+")
+        expect(line(track(["dolby-vision", "hdr10"], dv: #"{"profile":7,"compatibility":6}"#, eligible: ["strip-dv", "dv-to-81"])) == "change7 | Remove Dolby Vision (Keep HDR10 Base)", "DV 7: change 7 to 8.1 and remove DV, no HDR10+")
+        expect(line(track(["dolby-vision", "hdr10", "hdr10plus"], dv: #"{"profile":7,"compatibility":6}"#, eligible: ["strip-dv", "dv-to-81", "strip-hdr10plus"])).hasSuffix("removeHDR10+"), "DV 7 with HDR10+ also offers Remove HDR10+")
+        expect(line(track(["dolby-vision", "hlg"], dv: #"{"profile":8,"compatibility":4}"#, eligible: ["strip-dv"])) == "Remove Dolby Vision (Keep HLG Base)", "DV 8.4: remove DV only, HDR10+ hidden")
+        expect(line(track(["dolby-vision", "sdr"], dv: #"{"profile":8,"compatibility":2}"#, eligible: ["strip-dv"])) == "Remove Dolby Vision (Keep SDR Base)", "DV 8.2: remove DV only, HDR10+ hidden")
+        expect(line(track(["sdr"])) == "notHDR", "a plain picture shows one line: This video is not HDR")
+        for profile in [5, 9, 10, 20] {
+            expect(line(track(["dolby-vision"], dv: #"{"profile":\#(profile),"compatibility":0}"#)) == "kept", "Dolby Vision \(profile) is kept as it is")
+        }
+        expect(line(track(["hdr10"], codec: "av1")) == "kept" && line(track(["hlg"], codec: "vp9")) == "kept", "HDR in AV1 or VP9 is kept as it is")
+        expect(line(track(["sdr"], codec: "av1")) == "notHDR", "SDR in AV1 is simply not HDR")
+        expect(HDRShown.of(track(["hdr10"], codec: "av1")).keptReasons[0].contains("AV1"), "the reason names the codec")
+        // Several files: the union, and the combined wording when the kinds differ.
+        let plus = track(["hdr10plus"], eligible: ["dv-from-hdr10plus"]), hlg = track(["hlg"], eligible: ["dv84-from-hlg"])
+        expect(HDRShown.of([plus], everyTrack: false).addLabel == "Add Dolby Vision 8.1 (from HDR10+)", "one kind keeps its own wording")
+        expect(HDRShown.of([plus, hlg], everyTrack: true).addLabel == "Add Dolby Vision (8.1 or 8.4, to suit each file)", "different kinds read: 8.1 or 8.4, to suit each file")
+        expect(HDRShown.of([plus, hlg], everyTrack: false).addLabel == "Add Dolby Vision 8.1 (from HDR10+)", "under main-video scope only the main video decides the kind")
+        // The one add choice picks, per file, HDR10+, then HDR10, then HLG; the job key is the worker's word.
+        var add = HDRChoices(); add.set(\.addDolbyVision, to: true)
+        expect(OptionRules.hdrPlan(facts: plus, choices: add).generate == "hdr10plus", "plan: HDR10+ file uses hdr10plus")
+        expect(OptionRules.hdrPlan(facts: track(["hdr10"], eligible: ["dv-from-hdr10"]), choices: add).generate == "hdr10", "plan: HDR10 file uses hdr10")
+        expect(OptionRules.hdrPlan(facts: hlg, choices: add).generate == "hlg", "plan: HLG file uses hlg (Dolby Vision 8.4)")
+        expect(OptionRules.hdrPlan(facts: track(["hlg"]), choices: add).isEmpty, "plan: a file that cannot take it gets no change")
+        // Add HDR10+ is shown but greyed with "not available in this build yet" while the worker does not offer it; allowed when it does.
+        let measuredOff = facts(#"{"videoHdr":[{"stream":0,"track":1,"summary":"x","codec":"hevc","formats":["hdr10"],"eligible":["dv-from-hdr10"],"reasons":{}}]}"#)
+        expect(judge(.hdr("add-hdr10plus"), measuredOff) == .doesNotApply(OptionRules.addHDR10PlusNotYet), "Add HDR10+ is greyed with the not-yet reason when the worker lacks it")
+        let measuredOn = facts(#"{"videoHdr":[{"stream":0,"track":1,"summary":"x","codec":"hevc","formats":["hdr10"],"eligible":["dv-from-hdr10","add-hdr10plus"],"reasons":{}}]}"#)
+        expect(judge(.hdr("add-hdr10plus"), measuredOn) == .applies, "Add HDR10+ applies when the worker offers it")
+        var measured = HDRChoices(); measured.set(\.addHDR10Plus, to: true)
+        expect(OptionRules.hdrPlan(facts: measuredOn.videoHdr[0], choices: measured).addHDR10Plus, "plan: Add HDR10+ is carried when eligible")
+        expect(!OptionRules.hdrPlan(facts: measuredOff.videoHdr[0], choices: measured).addHDR10Plus, "plan: Add HDR10+ is dropped when the worker lacks it")
+        measured.set(\.removeHDR10Plus, to: true)
+        expect(!measured.addHDR10Plus, "adding and removing HDR10+ turn each other off")
+        // The one add switch is judged by the picture's own kind.
+        let hlgFile = facts(#"{"videoHdr":[{"stream":0,"track":1,"summary":"x","codec":"hevc","formats":["hlg"],"eligible":["dv84-from-hlg"],"reasons":{}}]}"#)
+        expect(judge(.hdr(OptionRules.addDolbyVisionAction), hlgFile) == .applies, "the one add switch applies to an HLG file through its own action")
+        // Removal wording: HDR10+ kept, or the picture that stays.
+        var kept = HDRShown(); kept.removeBases = [.hdr10]
+        expect(kept.removeLabel(keepsHDR10Plus: true) == "Remove Dolby Vision (Keep HDR10+)", "removal that keeps HDR10+ says so")
+        expect(kept.removeLabel(keepsHDR10Plus: false) == "Remove Dolby Vision (Keep HDR10 Base)", "removal wording: HDR10 base")
         // A choice for MKV with 608 captions.
         var clash = OptionChoice()
         // Pick MKV.

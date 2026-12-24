@@ -1280,7 +1280,7 @@ struct RemuxTrimTarget: Identifiable {
 struct HDRStreamJob: Encodable {
     // Index of the video stream in the file.
     let stream: Int
-    // Which source to build Dolby Vision from ("hdr10plus" or "hdr10", worker names); nil for none.
+    // Which source to build Dolby Vision from ("hdr10plus", "hdr10" or "hlg", worker names); nil for none.
     let generate_dolby_vision: String?
     // Remove Dolby Vision layers from this stream.
     let strip_dolby_vision: Bool
@@ -1290,6 +1290,8 @@ struct HDRStreamJob: Encodable {
     let convert_dolby_vision_81: Bool
     // The person approved, for this file, losing a full second layer (FEL). Only true when the loss row was shown and agreed.
     let accept_fel_loss: Bool
+    // Add HDR10+ made by measuring the picture, keeping any Dolby Vision (D-552). Written only when the worker offers it.
+    let add_hdr10plus: Bool
 }
 
 // HDRChoices (the editable HDR selections) now lives in OptionApplicability.swift with the rule that resolves them (D-362).
@@ -1308,29 +1310,27 @@ struct VideoHDRInspection: Decodable {
     let reasons: [String: String]
     // The worker's Dolby Vision record: profile, and for profile 7 the second layer (el_type). Absent from an older worker.
     let dolbyVision: DolbyVisionFacts?
+    /// The picture's HDR kinds ("hdr10plus", "hdr10", "pq", "hlg", "sdr", "dolby-vision"); absent from an older worker.
+    let formats: [String]?
+    /// The video codec ("hevc", "av1", ...); absent from an older worker.
+    let codec: String?
 
     /// The same facts in the form the pure rules read (OptionRules.hdrPlan).
-    var facts: HDRFacts { HDRFacts(eligible: eligible, reasons: reasons, track: track, dolbyVision: dolbyVision) }
+    var facts: HDRFacts { HDRFacts(eligible: eligible, reasons: reasons, track: track, dolbyVision: dolbyVision, formats: formats, codec: codec) }
 }
 
-/// Names the retained HDR format when the inspected tracks agree on the result.
+/// Names the retained picture when the inspected tracks agree on the result: HDR10 base, HLG base, SDR base or HDR10+ (D-549).
 func dolbyVisionRemovalLabel(for videos: [VideoHDRInspection], alsoRemovingHDR10Plus: Bool) -> String {
     // Streams where Dolby Vision removal is allowed.
     let eligible = videos.filter { $0.eligible.contains("strip-dv") }
     // Nothing eligible: plain label.
     guard !eligible.isEmpty else { return "Remove Dolby Vision" }
-    // HDR10+ also removed, or no stream could keep it: only the HDR10 base remains.
-    if alsoRemovingHDR10Plus || eligible.allSatisfy({ !$0.eligible.contains("strip-hdr10plus") }) {
-        // Label naming the retained HDR10 base layer.
-        return "Remove Dolby Vision (Keep HDR10 Base)"
-    }
-    // Every eligible stream can keep HDR10+, so say so.
-    if eligible.allSatisfy({ $0.eligible.contains("strip-hdr10plus") }) {
-        // Label naming HDR10+ as retained.
-        return "Remove Dolby Vision (Keep HDR10+)"
-    }
-    // Mixed results: generic label.
-    return "Remove Dolby Vision"
+    // The picture each eligible stream would keep, from its own Dolby Vision record.
+    var shown = HDRShown()
+    for video in eligible { shown.removeBases.formUnion(HDRShown.of(video.facts).removeBases) }
+    // Every eligible stream keeps HDR10+ unless the person removes it too.
+    let keepsPlus = !alsoRemovingHDR10Plus && eligible.allSatisfy { $0.eligible.contains("strip-hdr10plus") }
+    return shown.removeLabel(keepsHDR10Plus: keepsPlus)
 }
 
 /// File types and output formats.
@@ -11251,8 +11251,8 @@ struct MacRemuxHelperApp: App {
                         .font(.caption)
                         // Grey, secondary.
                         .foregroundStyle(.secondary)
-                    // When either Dolby Vision conversion option is on (from HDR10+ or from HDR10)...
-                    if workflow.options.hdr.dolbyVisionFromHDR10Plus || workflow.options.hdr.dolbyVisionFromHDR10 {
+                    // When the Add Dolby Vision option is on...
+                    if workflow.options.hdr.addDolbyVision {
                         // ...explain that only suitable video tracks are converted.
                         Text("Dolby Vision is only added to eligible video tracks.")
                             // Caption size.
