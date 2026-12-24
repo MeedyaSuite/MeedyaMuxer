@@ -185,6 +185,9 @@ struct FailedJobShelf<Job> {
     /// Let a row's job go, once it is back in the queue.
     mutating func release(row: UUID) { kept[row] = nil }
 
+    /// Every kept job, for the check that a picture folder is still needed.
+    var jobs: [Job] { Array(kept.values) }
+
     /// Let every job go (Clear Finished).
     mutating func releaseAll() { kept = [:] }
 }

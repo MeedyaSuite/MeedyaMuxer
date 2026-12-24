@@ -255,7 +255,7 @@ extension MacRemuxHelperApp {
                             // Button with an icon label.
                             Button {
                                 // Removes the job from the queue (the source file is untouched).
-                                workflow.removePendingJob(job.id)
+                                workflow.removePendingJob(job.id, undoable: true)
                             } label: {
                                 // Minus-in-circle icon.
                                 Image(systemName: "minus.circle")

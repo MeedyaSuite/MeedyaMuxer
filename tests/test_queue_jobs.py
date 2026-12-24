@@ -123,7 +123,7 @@ class QueueRows(unittest.TestCase):
         rows = function('func pendingQueue(')
         for needed in ('JobStateBadge(state: .waiting)', 'job.rowTitle', 'workflow.editPendingJob(job.id)',
                        'workflow.movePendingJob(job.id, by: -1)', 'workflow.movePendingJob(job.id, by: 1)',
-                       'workflow.removePendingJob(job.id)'):
+                       'workflow.removePendingJob(job.id, undoable: true)'):
             self.assertIn(needed, rows)
         self.assertIn('canChangeWaitingJobs', function('func canMovePendingJob('))
         self.assertIn('guard !running', function('func editPendingJob('))

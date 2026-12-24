@@ -2808,6 +2808,13 @@ final class Workflow: ObservableObject {
     @Published var chapterPictureChoice: [URL: Bool] = [:]
     // For each file, the chapters whose automatic blank removal the person undid (D-394); not shown, so not published.
     fileprivate var blankMemories: [URL: BlankRemovalMemory] = [:]
+    // The shapes of the Undo snapshots (ListUndo.swift) for this app's own types (D-534).
+    typealias UndoFile = FileMemory<QueueInspection, FileOverride, ChapterDocument, BlankRemovalMemory>
+    typealias UndoJob = JobMemory<QueuedRemux, [SavedFile]>
+    typealias UndoStep = ListUndoEntry<UndoFile, UndoJob>
+    // The steps Command-Z can bring back: Clear Input Files, a removed row and a removed waiting job. Their edited chapter picture folders are
+    // kept while a step is here (chapterFolderInUse), and let go when the step drops, on quit, or once it is undone (D-534).
+    @Published private(set) var listUndo = ListUndoStack<UndoStep>()
     // The file whose metadata is shown on the Metadata tab.
     @Published fileprivate var metadataSource: URL?
     // Status line under the Metadata tab.
@@ -4643,6 +4650,8 @@ final class Workflow: ObservableObject {
     /// Clear staged inputs and overrides while keeping jobs already queued.
     /// Does not touch pendingJobs or the running job. Resets per-file options and edited chapters of the cleared files.
     func clear() {
+        // Keep everything the list holds so Undo can bring it back (D-534). This comes first so the chapter picture folders below stay.
+        keepListForUndo()
         // Remember which files go so related checks can be released.
         let removed = Set(sources)
         // Empty the file list.
@@ -4731,6 +4740,8 @@ final class Workflow: ObservableObject {
     func removeSource(_ source: URL) {
         // Wait until this file's own result has arrived.
         guard !isUnsettled(source) else { return }
+        // Keep the row's state so Undo can bring it back (D-534); before the removal, which lets go of its chapter pictures.
+        if let memory = undoMemory(of: source) { keepForUndo(UndoStep(kind: .removeFile, files: [memory])) }
         // Do the removal.
         removeSources([source], discarding: true)
         // Status only when idle.
@@ -4798,6 +4809,152 @@ final class Workflow: ObservableObject {
         releaseAuroChecks(removed)
     }
 
+    // MARK: Undo for Clear, Remove and removing a waiting job (D-534)
+
+    /// What this window knows about one listed row, or nil when it is still being read (it has no facts to bring back yet).
+    fileprivate func undoMemory(of source: URL) -> UndoFile? {
+        let failed = inspectionFailures.contains(source)
+        // A row with neither facts nor a failure is still being read: there is nothing to restore.
+        guard inspections[source] != nil || failed else { return nil }
+        var memory = UndoFile(source: source, stamp: FileStamp.read(source))
+        memory.facts = inspections[source]
+        memory.override = overrides[source]
+        memory.automaticFormat = automaticFormats[source]
+        memory.alac = alacOverrides[source]
+        memory.customName = customNames[source]
+        // The typed text and the unit it was typed in, together.
+        if let range = remuxRanges[source] { memory.trim = TrimMemory(start: range.start, end: range.end, method: range.method, unit: joinUnit) }
+        memory.chapters = editedChapters[source]
+        memory.pictureChoice = chapterPictureChoice[source]
+        memory.blank = blankMemories[source]
+        memory.auro = auroDetection[source]
+        memory.auroUnchecked = auroUnchecked.contains(source)
+        memory.failed = failed
+        memory.failureReason = failureReasons[source]
+        return memory
+    }
+
+    /// Keep one step for Undo; a step pushed out of the bounded list lets go of what it held.
+    fileprivate func keepForUndo(_ step: UndoStep) {
+        for dropped in listUndo.push(step) { releaseUndoStep(dropped) }
+    }
+
+    /// Keep the whole Input Files list for Undo (Clear Input Files). Nothing is kept when no row has finished being read.
+    fileprivate func keepListForUndo() {
+        let memories = sources.compactMap { undoMemory(of: $0) }
+        if !memories.isEmpty { keepForUndo(UndoStep(kind: .clear, files: memories)) }
+    }
+
+    /// Let go of the chapter pictures a step held, unless an edit, a job or another step still uses them.
+    private func releaseUndoStep(_ step: UndoStep) {
+        for file in step.files { releaseChapterFolder(of: file.chapters) }
+        releaseChapterFolder(at: step.job?.job.pictureFolder)
+    }
+
+    /// Let every step go, at quit (D-534): nothing can be undone after the app has closed.
+    func releaseUndoSteps() {
+        for step in listUndo.removeAll() { releaseUndoStep(step) }
+    }
+
+    /// The Edit menu's title for the step Undo would take: "Undo Clear Input Files", or plain "Undo".
+    var undoMenuTitle: String { listUndo.newest.map { "Undo \($0.title)" } ?? "Undo" }
+
+    /// True when a window or sheet is open over the lists, so a restore would change them under it.
+    private var anySheetOpen: Bool {
+        editor != nil || trimming != nil || trimmingRemux != nil || chapterTarget != nil || blackBarsShowing || discOpening != nil
+            || metadataDraft.editing || catalogAsk.question != nil
+    }
+
+    /// Command-Z outside the chapter editor: bring back the newest step. Says in one line why when it cannot (D-534).
+    func undoList() {
+        guard let step = listUndo.newest else { return }
+        let situation = ListUndoRules.Situation(sheetOpen: anySheetOpen, queueLocked: !canChangeWaitingJobs)
+        if let why = ListUndoRules.refusal(for: step.kind, situation) { showDroppedNote(why); return }
+        switch step.kind {
+        case .clear, .removeFile: restoreFiles(step)
+        case .removeJob: restoreJob(step)
+        }
+    }
+
+    /// Put removed rows back, merging with what is listed now: a file added again since keeps its newer entry, a file that is gone or
+    /// changed stays out, and a typed output name another file now uses is not given back. The reasons go in one line.
+    private func restoreFiles(_ step: UndoStep) {
+        _ = listUndo.pop()
+        var notes: [String] = []
+        var back = 0
+        for memory in step.files {
+            let name = memory.source.lastPathComponent
+            let verdict = ListUndoRules.judge(name: name, then: memory.stamp, now: FileStamp.read(memory.source), alreadyListed: sources.contains(memory.source))
+            if case .skip(let why) = verdict { notes.append(why); continue }
+            let source = memory.source
+            sources.append(source)
+            if let facts = memory.facts { inspections[source] = facts }
+            overrides[source] = memory.override
+            automaticFormats[source] = memory.automaticFormat
+            alacOverrides[source] = memory.alac
+            // The typed name comes back only when no other file or waiting job has taken it since.
+            if let typed = memory.customName {
+                let others = customNames.values.map { $0 } + pendingJobs.map { ($0.outputName as NSString).deletingPathExtension }
+                if ListUndoRules.nameMayReturn(typed, takenBy: others) { customNames[source] = typed }
+                else { notes.append("\(name) came back without the name \(typed), which is used now.") }
+            }
+            // The trim is read in the unit it was typed in, as a stopped job's is (TrimUnitSwitch).
+            switch ListUndoRules.trim(memory.trim, currentUnit: joinUnit, typedSections: typedTrimSections) {
+            case .noSection: break
+            case .putBack: if let trim = memory.trim { remuxRanges[source] = ClipRange(start: trim.start, end: trim.end, method: trim.method) }
+            case .putBackInJobUnit:
+                if let trim = memory.trim { joinUnit = trim.unit; remuxRanges[source] = ClipRange(start: trim.start, end: trim.end, method: trim.method) }
+            case .leaveOut: notes.append("The trim of \(name) was typed in the other unit (Time/Frame), so it was left out.")
+            }
+            editedChapters[source] = memory.chapters
+            chapterPictureChoice[source] = memory.pictureChoice
+            blankMemories[source] = memory.blank
+            auroDetection[source] = memory.auro
+            if memory.auroUnchecked { auroUnchecked.insert(source) }
+            if memory.failed {
+                inspectionFailures.append(source)
+                failureReasons[source] = memory.failureReason
+            }
+            back += 1
+        }
+        // Pictures of rows that stayed out are let go; those of the rows that came back are now an edit's and stay.
+        for memory in step.files { releaseChapterFolder(of: memory.chapters) }
+        showDroppedNote(ListUndoRules.summary(title: step.title, restored: back, notes: notes))
+        if !running { status = inspectionFailures.isEmpty ? "Ready to add to queue." : "Could not inspect \(inspectionFailures.count) \(inspectionFailures.count == 1 ? "file" : "files")." }
+    }
+
+    /// Put a removed waiting job back at its place, with the same checks a failed job gets when put back: its files may not clash with
+    /// another job, its output name must still be free, and an input must not have changed since the job was added.
+    private func restoreJob(_ step: UndoStep) {
+        guard let memory = step.job else { _ = listUndo.pop(); return }
+        let job = memory.job
+        // An input that changed since the job was added would be refused when the job runs: say so now, and let the step go.
+        if let added = memory.added, job.inputs.map({ FileFacts.live.saved($0.path) }) != added {
+            _ = listUndo.pop()
+            releaseUndoStep(step)
+            showDroppedNote("\(job.name) was not brought back: a file it reads has changed since it was removed.")
+            return
+        }
+        // Clashes that may pass (another job removed, a name freed) keep the step, so Undo can be pressed again.
+        let others = pendingJobs + (activeJob.map { [$0] } ?? [])
+        switch PutBack.decide(files: job.files, destinationKey: memory.destinationKey, existing: others.map(\.files), reservedKeys: reservedDestinations) {
+        case .clash(let file):
+            showDroppedNote(QueueJobRules.clashMessage(file))
+            return
+        case .nameTaken:
+            showDroppedNote("Another waiting job already saves under the name \(job.outputName), so \(job.name) was not brought back yet.")
+            return
+        case .allowed: break
+        }
+        if let words = claimRefusal(claimWants(job)) { showDroppedNote(words); return }
+        _ = listUndo.pop()
+        reservedDestinations.insert(memory.destinationKey)
+        addedFacts[job.id] = memory.added
+        pendingJobs.insert(job, at: min(memory.index, pendingJobs.count))
+        if queueRunning { updateQueueProgress() }
+        showDroppedNote(ListUndoRules.summary(title: step.title, restored: 1, notes: []))
+    }
+
     // MARK: Claims on files, shared with other copies (D-326)
 
     /// The files a job reads and the name it writes.
@@ -4862,11 +5019,16 @@ final class Workflow: ObservableObject {
     /// Remove a waiting job and release the reserved destination path.
     /// - Parameter id: the job's identifier. While a queue runs, a waiting job may still be removed (D-315); the running
     ///   job is not in the waiting list, so it cannot be removed here.
-    func removePendingJob(_ id: UUID) {
+    func removePendingJob(_ id: UUID, undoable: Bool = false) {
         // Nothing that needs the worker to be idle may be changed under it.
         guard canChangeWaitingJobs else { return }
         // Find the job; ignore if gone.
         guard let index = pendingJobs.firstIndex(where: { $0.id == id }) else { return }
+        // The person's own removal can be undone (D-534); taking a job back to its tab to edit it cannot, as it comes back from there.
+        if undoable {
+            let job = pendingJobs[index]
+            keepForUndo(UndoStep(kind: .removeJob, job: UndoJob(job: job, index: index, destinationKey: job.destinationKey, added: addedFacts[job.id])))
+        }
         // remove(at:) returns the job; its destination key is freed so another job may use that output name.
         reservedDestinations.remove(pendingJobs.remove(at: index).destinationKey)
         // A queue is running: the bar and the "n of m" line count the jobs that are left.
@@ -5376,6 +5538,10 @@ final class Workflow: ObservableObject {
         return editedChapters.values.contains { uses($0) } || pendingJobs.contains { usesJob($0) } || aloneNext.contains { usesJob($0) } || usesJob(activeJob)
             // A job stopped for review is held only in this list until Run Again puts it back in the queue, so its pictures must stay.
             || stoppedReviews.contains { usesJob($0.job) }
+            // A failed job kept for Put Back needs its pictures too, or re-editing chapters after a failure could delete them.
+            || failedJobShelf.jobs.contains { usesJob($0) }
+            // A step Undo can still bring back keeps the pictures of the chapters and the job it holds (D-534).
+            || listUndo.entries.contains { step in step.files.contains { uses($0.chapters) } || usesJob(step.job?.job) }
     }
 
     /// Removes the picture folder a chapter list carried, unless an edit or a job still uses it (a queued job is never left without its pictures).
@@ -10193,6 +10359,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         AutomationModel.shared.stop()
         // Stop any background checks for Auro-3D tracks.
         Workflow.shared.stopAuroChecks()
+        // Nothing can be undone after quitting, so the chapter pictures kept for Undo are let go (D-534).
+        Workflow.shared.releaseUndoSteps()
         // Quit the helper group (the helper processes shared by the MeedyaSuite apps).
         HelperGroup.quit()
     }
@@ -12941,7 +13109,7 @@ struct MacRemuxHelperApp: App {
             // Main app menu commands.
             AppCommands(workflow: workflow, allowsMoreCopies: allowMoreCopies)
             // Chapter menu commands.
-            ChapterCommands()
+            ChapterCommands(workflow: workflow)
         }
         // Guide window with its own id.
         Window("MeedyaMuxer Guide", id: GuideSelection.window) { GuideView() }

@@ -2739,6 +2739,8 @@ extension FocusedValues {
 // `Commands` adds items to the app's menu bar (https://developer.apple.com/documentation/swiftui/scene).
 /// The Chapters menu and its shortcuts.
 struct ChapterCommands: Commands {
+    // The window's lists, for Undo after Clear Input Files or a removal (D-534).
+    @ObservedObject var workflow: Workflow
     // The actions of the editor window that has focus; nil when none (`@FocusedValue` fills this in automatically).
     @FocusedValue(\.chapterActions) private var actions
     // The "show chapter pictures" setting, shared with the views through UserDefaults (@AppStorage:
@@ -2767,10 +2769,12 @@ struct ChapterCommands: Commands {
         // undoes its own text first, and outside the chapter editor this behaves as the system's Undo and Redo do.
         // Replace the system Undo and Redo items so they act on the file in front (each file has its own undo list).
         CommandGroup(replacing: .undoRedo) {
-            // The replacement Undo item. The menu text is plain "Undo" like the system's own.
-            Button("Undo") {
-                // If a text field has no text of its own to undo, undo the chapter list; otherwise let the system undo the typing.
-                if let actions, !textFieldCanUndo(redo: false) { actions.undo() } else { sendToResponders("undo:") }
+            // The replacement Undo item. The menu text is plain "Undo" like the system's own, or names the step the lists can bring back.
+            Button(actions == nil && workflow.listUndo.canUndo ? workflow.undoMenuTitle : "Undo") {
+                // The chapter editor in front always goes first; then a text field with typing of its own; only then the lists (D-534).
+                if let actions, !textFieldCanUndo(redo: false) { actions.undo() }
+                else if actions == nil, !textFieldCanUndo(redo: false), workflow.listUndo.canUndo { workflow.undoList() }
+                else { sendToResponders("undo:") }
             }
             // Command-Z, the standard Undo shortcut.
             .keyboardShortcut("z", modifiers: .command)
