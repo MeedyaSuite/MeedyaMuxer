@@ -39955,6 +39955,528 @@ def run_lookup_tag_job(text, batch=True):
         close_run_log(handler)
 
 
+# ---------------------------------------------------------------- Look Up & Tag by hand as data (D-537, issue #493, J16)
+#
+# library_ui above asks about 30 questions as system dialogs. The app's one window (D-537) needs the same questions as DATA, so the
+# flow is split in two: a read-only SEARCH that returns what the window shows (and never writes or asks), and a SAVE that takes
+# every answer at once. library_ui itself is left as it is for the old Advanced pop-ups until they are retired.
+#
+# Commands (each prints one line NAME=<run token>:<json> through app_message, so a file's own text cannot forge it):
+#   --catalog-search REQUEST   MEEDYA_CATALOG_SEARCH   the match candidates and every question as data
+#   --catalog-detail REQUEST   MEEDYA_CATALOG_DETAIL   what one chosen candidate would write (ids, fields, ratings, pictures)
+#   --catalog-picture URL      MEEDYA_CATALOG_PICTURE  a small preview file of one catalog picture, fetched through the full-size checks
+#   --catalog-save JOB         (Run Log lines + MEEDYA_SAVED) writes the tagged package from all the answers at once
+
+# The ids a person may type, with the full pattern each must match (the same as enter_catalog_id asks for today).
+CATALOG_TYPED_IDS = {'movie': (('tmdb', r'[0-9]+'), ('imdb', r'tt[0-9]+')), 'episode': (('tvdb', r'[0-9]+'),)}
+# The most match candidates shown for one catalog, as in the old list.
+CATALOG_CANDIDATE_LIMIT = QUESTION_OPTION_LIMIT
+# The longest side of a preview picture handed to the app, in pixels.
+PREVIEW_SIDE = 640
+# The most characters of one changed value the detail step reports.
+DETAIL_VALUE_LIMIT = 300
+# The record keys the detail step never lists as changed values (pictures and credits have their own parts).
+DETAIL_SKIPPED_KEYS = ('catalog_artwork', 'sources', 'attributions')
+
+
+# Reads one request or job of the by-hand lookup. Inputs: text, JSON text; required, the keys that must be there; optional, the
+# other keys allowed. Returns the dictionary. Raises ValueError (plain sentence) for anything that is not an object with the
+# required keys and no unknown ones.
+def catalog_request(text, required, optional=()):
+    # The text must be JSON.
+    try:
+        request = json.loads(text)
+    except (TypeError, ValueError):
+        raise ValueError('The request could not be read.')
+    # An object with every required key and no key that is not known.
+    if not isinstance(request, dict) or not set(required) <= set(request) or not set(request) <= set(required) | set(optional):
+        raise ValueError('The request must be an object with the keys ' + ', '.join(sorted(set(required) | set(optional))) + '.')
+    # Returned as it is.
+    return request
+
+
+# Checks the file named by a request. Input: the path text. Returns the Path. Raises ValueError with a plain sentence for a missing
+# or unsupported file, or a television recording (read-only).
+def catalog_source(text):
+    # A path must be text.
+    if not isinstance(text, str) or not text:
+        raise ValueError('Choose an existing MKV, MP4, M4V or MOV file.')
+    source = Path(text).expanduser().absolute()
+    # The same checks as the queued Look Up & Tag.
+    if source.suffix.lower() not in JOIN_INPUTS or not source.is_file():
+        raise ValueError('Choose an existing MKV, MP4, M4V or MOV file.')
+    if source.suffix.lower() in plain_copy.TELEVISION:
+        raise ValueError(TELEVISION_READ_ONLY)
+    return source
+
+
+# Reads the file's own tags into a record, as library_ui does. Input: source Path. Returns (record, matroska_tools, episode_hint):
+# the record, the MKV tools or None, and the episode details the file NAME gives or None. Side effect: reads the file.
+def catalog_read(source):
+    # MKV files need the native MKV tools; other files do not.
+    tools = matroska_package_tools() if source.suffix.lower() == '.mkv' else None
+    # The tags already inside the file.
+    record = library.from_embedded(source, probe, tools[1] if tools else None)
+    # What the file name says about an episode.
+    return record, tools, library.episode_from_filename(source)
+
+
+# Settles the first question of the old flow ("use this episode identification from the filename?"). Inputs: record, changed in
+# place; hint, the episode details from the name or None; use, True for the episode, False to stay a movie, None for not answered
+# (a movie stays a movie). Returns None. An episode record always takes the name's details (as the old flow did).
+def catalog_settle_episode(record, hint, use):
+    # No episode in the name: nothing to settle.
+    if not hint:
+        return
+    # A movie record: only an agreed answer turns it into an episode.
+    if record['type'] == 'movie':
+        # Merge the episode details.
+        if use:
+            record.update(hint)
+    # An episode record is reconciled with the name.
+    elif record['type'] == 'episode':
+        apply_filename_episode(record, hint)
+
+
+# What each catalog needs before it can be searched, and whether it is ready now. Input: kind 'movie' or 'episode'. Returns a
+# dictionary key -> (ready, needs) where needs is None, 'key', 'token' or 'dataset'. Pure apart from reading credentials and
+# dataset presence. Apple TV always works.
+def catalog_readiness(kind):
+    return {'apple': (True, None),
+            'tvdb': (bool(tvdb_credentials[0]), None if tvdb_credentials[0] else 'key'),
+            'tmdb': (bool(tmdb_token()), None if tmdb_token() else 'token'),
+            'imdb': (bool(imdb_dataset('basics') and (kind == 'movie' or imdb_dataset('episode'))),
+                     None if imdb_dataset('basics') and (kind == 'movie' or imdb_dataset('episode')) else 'dataset')}
+
+
+# What to search for, the catalogs, and the default search text of each. Inputs: record; source Path; kind 'movie' or 'episode'.
+# Returns (wanted, providers, defaults): the wanted dictionary that catalog_lookup.rank_candidates compares, the list of
+# catalog_lookup.Provider objects and a dictionary key -> default search text. Raises ValueError when an episode lacks a show,
+# season or episode number. No network call is made here.
+def catalog_wanted(record, source, kind):
+    # Episodes are searched by show name, season and episode number.
+    if kind == 'episode':
+        show, season, number = (record.get(key) for key in ('show', 'season', 'episode'))
+        # Whole numbers and a name with letters are needed (booleans and floats are refused by the type test).
+        if not catalog_identity(show) or type(season) is not int or type(number) is not int:
+            raise ValueError('Episode lookup needs a show name, season and episode number.')
+        # A trailing "(2019)" in the show name is a year, not part of the name.
+        year = re.search(r'\((\d{4})\)\s*$', show)
+        name = catalog_lookup.TRAILING.sub('', show).strip() if year else show
+        wanted = {'show': name, 'season': season, 'episode': number, 'title': None, 'year': year[1] if year else ''}
+        providers = episode_providers(name, season, number)
+        return wanted, providers, {provider.key: name for provider in providers}
+    # A film: the title and year come from the file name, then from the record.
+    title, year = library.movie_search_terms(source.stem)
+    # No year in the name: the record's title and date.
+    if not year:
+        title = library.movie_search_terms(record.get('title') or title)[0]
+        year = str(record.get('date') or '')[:4]
+    # The year counts only as four digits.
+    year = year if re.fullmatch(r'[0-9]{4}', year or '') else ''
+    # The default text is 'Title (Year)' or the title.
+    phrase = f'{title} ({year})' if year else title
+    providers = film_providers(year)
+    return {'title': title, 'year': year}, providers, {provider.key: phrase for provider in providers}
+
+
+# The address of the best picture a candidate offers, if it is one the picture rules allow (HTTPS on a known image host). Input:
+# a candidate dictionary. Returns an address or None. Pure.
+def candidate_picture(candidate):
+    raw = candidate.get('raw')
+    # An episode candidate holds (series, episode); the series row carries the poster.
+    row = raw[0] if isinstance(raw, (list, tuple)) and raw else raw
+    address = None
+    if isinstance(row, dict):
+        # Apple: the 100-pixel address, which catalog_artwork_full widens.
+        if row.get('artworkUrl100'):
+            address = row['artworkUrl100']
+        # TMDB: a path on its image server.
+        elif row.get('poster_path'):
+            address = 'https://image.tmdb.org/t/p/original' + str(row['poster_path'])
+    return address if address and library.artwork_address_allowed(address) else None
+
+
+# One candidate as the window shows it. Inputs: kind; candidate dictionary; level 'sure', 'possible' or None. Returns a dictionary.
+# The full candidate is kept in 'candidate' so the save step can apply exactly this entry without searching again.
+def candidate_row(kind, candidate, level):
+    return {'provider': candidate.get('provider'),
+            'catalog': catalog_lookup.PROVIDER_LABELS.get(candidate.get('provider'), candidate.get('provider') or ''),
+            'id': candidate.get('id'), 'title': candidate.get('title') or (candidate.get('names') or [''])[0],
+            'names': [name for name in candidate.get('names') or [] if isinstance(name, str)][:3],
+            'year': candidate.get('year') or '', 'season': candidate.get('season'), 'episode': candidate.get('episode'),
+            'label': ' '.join(catalog_lookup.label(kind, candidate).split()),
+            'level': level if level in (catalog_lookup.SURE, catalog_lookup.POSSIBLE) else None,
+            'poster_url': candidate_picture(candidate), 'candidate': candidate}
+
+
+# Whether the one FLAC track of an MP4 may be removed (the old FLAC question), as data. Input: source Path. Returns None when
+# the question would not be asked (not an MP4, or not exactly one FLAC track), otherwise a dictionary: track (1-based), offered
+# (True only when an ALAC counterpart exists and nothing protects the track), reason (plain sentence when not offered) and
+# tools_ready (the Apple developer tools the removal needs are present). Side effect: may run the Auro-3D check.
+def catalog_flac_offer(source):
+    # Only MP4 packages offer it.
+    if source.suffix.lower() != '.mp4':
+        return None
+    info = probe(source)
+    iamf_tracks = iamf_track_indices(info)
+    flacs = [track for track in info['streams'] if track.get('codec_name') == 'flac']
+    # Only a single FLAC track is offered for removal.
+    if len(flacs) != 1:
+        return None
+    flac = flacs[0]
+    # ALAC tracks with the same channels, rate and language: the possible counterparts.
+    alac = [track for track in info['streams'] if track.get('codec_name') == 'alac'
+            and track.get('channels') == flac.get('channels') and track.get('sample_rate') == flac.get('sample_rate')
+            and user_tags(track).get('language', 'und') == user_tags(flac).get('language', 'und')]
+    offer = {'track': flac['index'] + 1, 'offered': False, 'reason': None, 'tools_ready': True}
+    # No counterpart: not offered, and said plainly.
+    if not alac:
+        offer['reason'] = 'There is no matching ALAC track, so the FLAC track is kept.'
+        return offer
+    # Check an ordinary stereo-type track for Auro-3D.
+    if flac['index'] not in iamf_tracks and not is_spatial_audio(flac):
+        detect_auro(source.name, source, info, [flac])
+    # An Auro-3D track must not be removed.
+    if holds_auro(flac):
+        offer['reason'] = f'Track {flac["index"] + 1} {auro_reason(flac)}, so removing this original lossless track is not offered.'
+        return offer
+    # Spatial tracks are never offered.
+    if flac['index'] in iamf_tracks or is_spatial_audio(flac):
+        offer['reason'] = 'This FLAC track carries spatial audio, so it is kept.'
+        return offer
+    offer['offered'] = True
+    # The removal needs Apple's developer tools (xcrun finds clang).
+    try:
+        run('/usr/bin/xcrun', '--find', 'clang')
+    except RuntimeError:
+        offer['tools_ready'] = False
+    return offer
+
+
+# The search step (read-only). Input: request, a dictionary with source (and the optional keys of run_catalog_search). Returns
+# the dictionary the window shows. Network: one search per catalog asked for. Nothing is written and no dialog is shown.
+def catalog_search_data(request):
+    source = catalog_source(request['source'])
+    # A typed IMDb dataset file stands for the dataset folder for this run (the old "choose the dataset" question).
+    dataset = request.get('imdb_dataset')
+    if isinstance(dataset, str) and dataset:
+        global imdb_directory
+        chosen = Path(dataset).expanduser()
+        if not chosen.name.startswith('title.basics') or not chosen.is_file():
+            raise ValueError('Choose the IMDb title.basics.tsv.gz or title.basics.tsv dataset.')
+        imdb_directory = str(chosen.parent)
+    record, _tools, hint = catalog_read(source)
+    # The question "use the episode identification from the file name?" is only asked of a movie whose name says episode.
+    filename_question = hint if record['type'] == 'movie' and hint else None
+    catalog_settle_episode(record, hint, request.get('use_filename_episode'))
+    # The kind: asked for, else what the record now is.
+    kind = request.get('kind') or ('episode' if record['type'] == 'episode' else 'movie')
+    if kind not in ('movie', 'episode'):
+        raise ValueError('The kind must be movie or episode.')
+    if kind == 'episode' and record['type'] != 'episode':
+        # An episode search needs the name's details; take them when they are there.
+        if not hint:
+            raise ValueError('Episode lookup needs a show name, season and episode number.')
+        record.update(hint)
+    wanted, providers, defaults = catalog_wanted(record, source, kind)
+    ready = catalog_readiness(kind)
+    chosen_keys = request.get('providers')
+    phrases = request.get('phrases') if isinstance(request.get('phrases'), dict) else {}
+    answers, candidates = [], []
+    for provider in providers:
+        ok, needs = ready[provider.key]
+        row = {'key': provider.key, 'label': provider.name, 'available': ok, 'needs': needs,
+               'default_phrase': defaults[provider.key], 'searched': False, 'error': None, 'count': 0}
+        answers.append(row)
+        # Searched only when it works now and was asked for (every working catalog when no list was given).
+        if not ok or (chosen_keys is not None and provider.key not in chosen_keys):
+            continue
+        phrase = str(phrases.get(provider.key) or defaults[provider.key]).strip()
+        row['phrase'] = phrase
+        row['searched'] = True
+        try:
+            # A typed link or number is read as a catalog id when the catalog can; anything else is a name.
+            found = None
+            if provider.find_id and catalog_lookup.looks_like_id(phrase):
+                found = provider.find_id(phrase)
+            if found is None:
+                found = provider.find(phrase)
+        # Network, value, type and key problems are shown against the catalog; they are never counted as a match.
+        except (OSError, ValueError, TypeError, KeyError) as error:
+            catalog_lookup_failed(provider.name, error, interactive=False)
+            row['error'] = type(error).__name__
+            continue
+        ranked = catalog_lookup.rank_candidates(kind, wanted, found)[:CATALOG_CANDIDATE_LIMIT]
+        row['count'] = len(ranked)
+        candidates.extend(candidate_row(kind, candidate, level) for candidate, level in ranked)
+    # The pictures the person may choose files for, by role.
+    roles = [('poster', 'PNG, JPEG, SVG, AVIF, HEIC, JPEG XL or WebP'), ('fanart', 'JPEG'),
+             ('landscape', 'JPEG or PNG'), ('clearlogo', 'PNG')]
+    if kind == 'episode' and record.get('season') is not None:
+        number = int(record['season'])
+        roles.append((f'season{number:02d}-poster' if number else 'season-specials-poster', 'JPEG or PNG'))
+    metadata_only = request.get('metadata_only') is True
+    return {'file': source.name, 'path': str(source), 'kind': kind,
+            'read': {key: wanted.get(key) for key in ('show', 'title', 'year', 'season', 'episode')},
+            'filename_episode': filename_question, 'use_filename_episode': request.get('use_filename_episode'),
+            'providers': answers, 'candidates': candidates,
+            'typed_ids': [{'provider': name, 'pattern': pattern, 'current': str(record.get('ids', {}).get(name, ''))}
+                          for name, pattern in CATALOG_TYPED_IDS[kind]],
+            'tvdb_credit': any(row['provider'] == 'tvdb' for row in candidates),
+            'local_artwork': sorted(library.local_artwork(source)),
+            'artwork_roles': [{'role': role, 'formats': formats} for role, formats in roles],
+            'flac': None if metadata_only else catalog_flac_offer(source),
+            'previews_offered': not metadata_only, 'web_optimise_setting': True,
+            'default_destination': str(source.parent), 'package_name': source.stem + ' - library package',
+            'remember_offer': [row['key'] for row in answers if row['searched']]}
+
+
+# Writes data to a new private folder and makes a small preview of it. Inputs: data (bytes of a JPEG or PNG), extension ('.jpg'
+# or '.png'), side (longest side in pixels). Returns (preview path, folder): the app shows the first and deletes the second when
+# it has finished. Uses macOS sips to shrink; when that fails the original picture is the preview. Side effect: a temporary folder.
+def write_preview(data, extension, side=PREVIEW_SIDE):
+    folder = Path(tempfile.mkdtemp(prefix='meedya-preview-'))
+    full = folder / ('picture' + extension)
+    full.write_bytes(data)
+    small = folder / ('preview' + extension)
+    # Shrink with sips; a failure leaves the full-size file as the preview.
+    try:
+        result = subprocess.run(['/usr/bin/sips', '-Z', str(side), str(full), '--out', str(small)],
+                                capture_output=True, timeout=60)
+        if result.returncode == 0 and small.is_file():
+            full.unlink()
+            return small, folder
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return full, folder
+
+
+# Fetches one catalog picture through the full-size checks and writes a small preview. Input: the address. Returns a dictionary:
+# path, folder, width, height, type ('jpeg' or 'png'), bytes, note. Raises ValueError for an address not on an allowed picture
+# server or a picture that cannot be had.
+def catalog_picture_data(url):
+    if not isinstance(url, str) or not library.artwork_address_allowed(url):
+        raise ValueError('This picture address is not on a supported image server, so it was not fetched.')
+    # The same fetch the save uses: biggest version, JPEG or PNG only, size limits, never a thumbnail.
+    extension, image, note = library.catalog_artwork_full(url)
+    size = library.picture_size(image) or (None, None)
+    path, folder = write_preview(image, extension)
+    return {'path': str(path), 'folder': str(folder), 'width': size[0], 'height': size[1],
+            'type': 'jpeg' if extension == '.jpg' else 'png', 'bytes': len(image), 'note': note}
+
+
+# What one chosen candidate would write, so the window can show it before saving. Input: request {source, candidate, kind?,
+# use_filename_episode?}. Returns a dictionary: provider, ids, fields (changed values, long ones cut), catalog_artwork (role ->
+# address), ratings (TMDB certifications that could be added, movies only). Network: the candidate's details may be fetched.
+# Nothing is written: the candidate is applied to a copy of the record.
+def catalog_detail_data(request):
+    source = catalog_source(request['source'])
+    candidate = request['candidate']
+    if not isinstance(candidate, dict) or candidate.get('provider') not in catalog_lookup.PROVIDERS:
+        raise ValueError('The chosen entry could not be read.')
+    record, _tools, hint = catalog_read(source)
+    catalog_settle_episode(record, hint, request.get('use_filename_episode'))
+    kind = request.get('kind') or ('episode' if record['type'] == 'episode' else 'movie')
+    _wanted, providers, _defaults = catalog_wanted(record, source, kind)
+    provider = next((p for p in providers if p.key == candidate['provider']), None)
+    if provider is None:
+        raise ValueError('That catalog is not used for this kind of file.')
+    before = deepcopy(record)
+    scratch = deepcopy(record)
+    provider.apply(scratch, candidate)
+    fields = {}
+    for key, value in scratch.items():
+        if key in DETAIL_SKIPPED_KEYS or key == 'ids' or before.get(key) == value:
+            continue
+        text = value if isinstance(value, (int, float)) else json.dumps(value, ensure_ascii=False) if not isinstance(value, str) else value
+        fields[key] = text if isinstance(text, (int, float)) else text[:DETAIL_VALUE_LIMIT]
+    ratings = []
+    # The TMDB certifications of a movie are a separate question ("add these alongside the existing ratings?").
+    if candidate['provider'] == 'tmdb' and kind == 'movie':
+        details = library.tmdb_movie_details(tmdb_token(), candidate['raw']['id'])
+        ratings = library.tmdb_regional_ratings(details)
+    return {'provider': candidate['provider'], 'ids': scratch.get('ids', {}), 'fields': fields,
+            'catalog_artwork': dict(scratch.get('catalog_artwork', {})), 'ratings': ratings}
+
+
+# Runs one of the read-only catalog commands: opens a Run Log, runs the function, prints its result as an app message and ends
+# with status 1 and a plain failure line when it raises. Inputs: name (message name), stage (words for a failure line), function
+# (called with no arguments, returns the payload). Returns None.
+def run_catalog_read(name, stage, function):
+    log_path, handler = start_run_log()
+    try:
+        progress(f'Run log: {log_path}')
+        app_message(name, function())
+    except Exception as error:
+        report_failure(stage, error)
+        raise SystemExit(1)
+    finally:
+        close_run_log(handler)
+
+
+# --catalog-search REQUEST: the search step (see catalog_search_data). REQUEST is JSON: {"source": path, optional "kind",
+# "providers": [keys], "phrases": {key: text}, "use_filename_episode": true|false|null, "imdb_dataset": path, "metadata_only": bool}.
+def run_catalog_search(text):
+    run_catalog_read('MEEDYA_CATALOG_SEARCH', 'Catalog search', lambda: catalog_search_data(catalog_request(
+        text, ('source',), ('kind', 'providers', 'phrases', 'use_filename_episode', 'imdb_dataset', 'metadata_only'))))
+
+
+# --catalog-detail REQUEST: the detail step (see catalog_detail_data). REQUEST is JSON: {"source", "candidate", optional "kind",
+# "use_filename_episode"}.
+def run_catalog_detail(text):
+    run_catalog_read('MEEDYA_CATALOG_DETAIL', 'Catalog detail', lambda: catalog_detail_data(catalog_request(
+        text, ('source', 'candidate'), ('kind', 'use_filename_episode'))))
+
+
+# --catalog-picture URL: a small preview of one catalog picture (see catalog_picture_data).
+def run_catalog_picture(url):
+    run_catalog_read('MEEDYA_CATALOG_PICTURE', 'Catalog picture', lambda: catalog_picture_data(url))
+
+
+# Reads a picture file the person chose for one role, with the same rules as the old "Choose Artwork" pop-ups. Inputs: role;
+# path text. Returns (extension, bytes). Raises ValueError with a plain sentence for a picture the role does not accept.
+def catalog_local_picture(role, path):
+    # A poster may be any accepted picture; JPEG and PNG are kept, the rest becomes a JPEG (D-130, D-131).
+    if role == 'poster':
+        extension, raw, lines = library.chosen_poster(path)
+        for line in lines:
+            progress(f'Poster: {line}')
+        return extension, raw
+    raw = Path(path).expanduser().read_bytes()
+    # JPEG by its first two bytes, PNG by its eight-byte signature.
+    extension = '.jpg' if raw.startswith(b'\xff\xd8') else '.png' if raw.startswith(b'\x89PNG\r\n\x1a\n') else ''
+    allowed = {'fanart': ('.jpg',), 'clearlogo': ('.png',)}.get(role, ('.jpg', '.png'))
+    if extension not in allowed:
+        hint = {'fanart': 'JPEG', 'clearlogo': 'PNG'}.get(role, 'JPEG or PNG')
+        raise ValueError(f'{role} must be {hint}.')
+    return extension, raw
+
+
+# --catalog-save JOB: the save step. Takes every answer at once and writes the "<name> - library package" folder (tagged copy plus
+# sidecars) in the chosen folder; the original is never changed. JOB is JSON with required "source" and "destination" (a folder)
+# and optional: "kind", "use_filename_episode" (bool), "picks" ([{"provider", "candidate"}] exactly as the search returned them),
+# "ids" ({"tmdb","imdb","tvdb"}: typed ids, each checked against its pattern), "add_tmdb_ratings" (bool),
+# "download_catalog_artwork" (bool) with "artwork_roles" (list; all when absent), "local_artwork" ({role: path}), "remove_flac"
+# (bool), "previews" (bool), "metadata_only" (bool) and "remember_catalogs" (bool). Exits 1 with one plain failure line when
+# anything is wrong; nothing is written before every answer has been checked.
+def run_catalog_save(text, batch=True):
+    log_path, handler = start_run_log()
+    try:
+        progress(f'Run log: {log_path}')
+        job = catalog_request(text, ('source', 'destination'), (
+            'kind', 'use_filename_episode', 'picks', 'ids', 'add_tmdb_ratings', 'download_catalog_artwork', 'artwork_roles',
+            'local_artwork', 'remove_flac', 'previews', 'metadata_only', 'remember_catalogs'))
+        # Everything is checked before any network call or write.
+        source = catalog_source(job['source'])
+        destination = Path(job['destination']).expanduser().absolute() if isinstance(job['destination'], str) and job['destination'] else None
+        if destination is None or not destination.is_dir():
+            raise ValueError('Choose an existing destination folder.')
+        output = destination / (source.stem + ' - library package')
+        if output.exists():
+            raise ValueError(f'"{output.name}" is already in that folder, so nothing was saved.')
+        metadata_only = job.get('metadata_only') is True
+        picks = job.get('picks') or []
+        if not isinstance(picks, list) or not all(isinstance(pick, dict) and isinstance(pick.get('candidate'), dict)
+                                                  and pick.get('provider') == pick['candidate'].get('provider') for pick in picks):
+            raise ValueError('The chosen catalog entries could not be read.')
+        typed = job.get('ids') or {}
+        if not isinstance(typed, dict):
+            raise ValueError('The typed catalog ids could not be read.')
+        local = job.get('local_artwork') or {}
+        if not isinstance(local, dict):
+            raise ValueError('The chosen pictures could not be read.')
+        # Pictures chosen by hand are read and checked now, so a refusal stops the job before anything is written.
+        chosen = {role: catalog_local_picture(role, path) for role, path in local.items()
+                  if isinstance(role, str) and isinstance(path, str) and path}
+        progress(f'Reading metadata: {source.name}')
+        record, tools, hint = catalog_read(source)
+        catalog_settle_episode(record, hint, job.get('use_filename_episode'))
+        kind = job.get('kind') or ('episode' if record['type'] == 'episode' else 'movie')
+        if kind not in CATALOG_TYPED_IDS:
+            raise ValueError('The kind must be movie or episode.')
+        # Typed ids: each is checked against its full pattern (a bad one is refused, as enter_catalog_id does).
+        patterns = dict(CATALOG_TYPED_IDS[kind])
+        for name, value in typed.items():
+            if name not in patterns:
+                raise ValueError(f'An {name} ID is not used for this kind of file.')
+            if not isinstance(value, str) or (value.strip() and not re.fullmatch(patterns[name], value.strip())):
+                raise ValueError(f'Unexpected {name.upper()} ID.')
+        # The FLAC answer is checked against the same rules as the question.
+        transform = None
+        if job.get('remove_flac') is True:
+            offer = None if metadata_only else catalog_flac_offer(source)
+            if not offer or not offer['offered']:
+                raise ValueError((offer or {}).get('reason') or 'Removing the FLAC track is not offered for this file.')
+            if not offer['tools_ready']:
+                raise ValueError('FLAC removal needs the Apple Command Line Tools. Install them or keep both audio tracks.')
+            flac_id = next(track['id'] for track in probe(source)['streams'] if track.get('codec_name') == 'flac')
+            transform = lambda target: remove_verified_flac(target, flac_id)
+        # The catalog entries are applied, the primary catalog last so its values win (the order of catalog_lookup.PROVIDERS).
+        if picks:
+            _wanted, providers, _defaults = catalog_wanted(record, source, kind)
+            by_key = {provider.key: provider for provider in providers}
+            for pick in sorted(picks, key=lambda p: catalog_lookup.PROVIDERS.index(p['provider']) if p['provider'] in catalog_lookup.PROVIDERS else 99, reverse=True):
+                provider = by_key.get(pick['provider'])
+                if provider is None:
+                    raise ValueError('That catalog is not used for this kind of file.')
+                if catalog_lookup._apply(provider, record, pick['candidate'], catalog_note):
+                    progress(f'Applied {provider.name} {pick["candidate"].get("id")}.')
+                    if provider.key == 'tvdb':
+                        record_tvdb_credit(record)
+                else:
+                    progress(f'{provider.name}: the chosen entry could not be applied, so nothing from it was used.')
+            # The TMDB certifications are added next to the existing ones only when asked.
+            tmdb = next((pick for pick in picks if pick['provider'] == 'tmdb'), None)
+            if tmdb and kind == 'movie' and job.get('add_tmdb_ratings') is True:
+                ratings = library.tmdb_regional_ratings(library.tmdb_movie_details(tmdb_token(), tmdb['candidate']['raw']['id']))
+                current = record.setdefault('parental_age_rating', {'schema_version': 1, 'ratings': []})['ratings']
+                current.extend(item for item in ratings if item not in current)
+        # Typed ids are stored over what the lookup found.
+        for name, value in typed.items():
+            if value.strip():
+                record.setdefault('ids', {})[name] = value.strip()
+        # Local pictures found beside the file are kept; catalog pictures replace the matching role when asked.
+        artwork = library.local_artwork(source)
+        images = record.pop('catalog_artwork', {})
+        if job.get('download_catalog_artwork') is True:
+            roles = job.get('artwork_roles')
+            download_catalog_artwork({role: url for role, url in images.items() if roles is None or role in roles}, artwork, record)
+        # Pictures chosen by hand replace the matching role.
+        for role, (extension, raw) in chosen.items():
+            for old in (role + '.jpg', role + '.png'):
+                artwork.pop(old, None)
+            artwork[role + extension] = raw
+        faststart = None if tools else layout_step(keep_fast_start=bool(transform) or library.movie_layout(source)['fast_start'])
+        leftovers.tidy(destination, progress)
+        progress('Writing media tags and library files…')
+        with job_progress.writing('Writing and checking the library package', source, destination, output.name):
+            existed = output.exists()
+            try:
+                library.package(source, output, record, probe, artwork,
+                                generate_preview if job.get('previews') is True and not metadata_only else None,
+                                faststart, transform, matroska_tools=tools, note=progress)
+                job_control.note_saved(output)
+            # A stop that arrived as the package went into place: the finished package stays and the app is told.
+            except job_control.Cancelled:
+                if not existed and output.is_dir():
+                    job_control.note_saved(output)
+                    announce_saved(output)
+                raise
+        announce_saved(output)
+        progress(f'Saved tagged copy and sidecars: {output}')
+        # "Always use these catalogs": the worker cannot write the app's settings, so it tells the app (D-216).
+        if job.get('remember_catalogs') is True and picks:
+            offer_keys = [pick['provider'] for pick in picks]
+            if RUN_TOKEN:
+                app_message('MEEDYA_REMEMBER_CATALOGS', {kind: offer_keys})
+    except Exception as error:
+        report_failure('Look up', error)
+        raise SystemExit(1)
+    finally:
+        close_run_log(handler)
+
+
 # The chapter editor's commands (docs/plans/chapter-editor-and-release-items.md, packages C1 to C5): JSON in, one
 # MEEDYA_CHAPTERS= line out. A failure is a plain message on standard error and exit status 1.
 # The generator block of a .meedyameta entry: this app's name and, when the app told the worker, its version and build number.
@@ -40265,7 +40787,8 @@ def save_chapters(job, tools):
 # disc_bluray.mounted_image only runs when stop handling is on, so without this a stopped listing left the image attached).
 STOPPABLE_COMMANDS = (['--job'], ['--join'], ['--save-disc'], ['--join-check'], ['--auro-detect'], ['--save-chapters'],
                       ['--metadata-edit'], ['--metadata-lookup'], ['--disc-scene-pictures'],
-                      ['--list-disc'], ['--check-disc-path'])
+                      ['--list-disc'], ['--check-disc-path'], ['--catalog-search'], ['--catalog-detail'], ['--catalog-picture'],
+                      ['--catalog-save'])
 
 
 # Hold this command's claims (D-326) while it runs. wanted is a list of (path, role) pairs; a path that is missing or not
@@ -40466,6 +40989,22 @@ def dispatch():
             wanted = []
         with claimed_for_job(wanted, 'a look-up and tag'):
             run_lookup_tag_job(sys.argv[2], batch=batch)
+    # --catalog-search, --catalog-detail, --catalog-picture: the read-only steps of the one-window Look Up & Tag (D-537, J16).
+    elif len(sys.argv) == 3 and sys.argv[1] in ('--catalog-search', '--catalog-detail', '--catalog-picture'):
+        # Each only reads (the file, the catalogs); nothing is claimed or written.
+        {'--catalog-search': run_catalog_search, '--catalog-detail': run_catalog_detail,
+         '--catalog-picture': run_catalog_picture}[sys.argv[1]](sys.argv[2])
+    # --catalog-save: the save step of the one-window Look Up & Tag; it claims the file and the package folder it writes.
+    elif len(sys.argv) == 3 and sys.argv[1] == '--catalog-save':
+        # A job that cannot be read claims nothing; the job itself refuses it with the reason.
+        try:
+            asked = json.loads(sys.argv[2])
+            wanted_source, wanted_folder = Path(asked['source']).expanduser().absolute(), Path(asked['destination']).expanduser().absolute()
+            wanted = [(str(wanted_source), 'source'), (str(wanted_folder / (wanted_source.stem + ' - library package')), 'output')]
+        except (ValueError, KeyError, TypeError):
+            wanted = []
+        with claimed_for_job(wanted, 'a look-up and tag'):
+            run_catalog_save(sys.argv[2], batch=batch)
     # Chapter commands (the CHAPTER_COMMANDS list).
     elif len(sys.argv) == 3 and sys.argv[1] in CHAPTER_COMMANDS:
         try:
