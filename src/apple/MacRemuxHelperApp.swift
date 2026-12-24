@@ -3245,8 +3245,8 @@ final class Workflow: ObservableObject {
     fileprivate var batchFormats: [String] {
         // Union of the formats each inspected file can produce under the current batch options.
         let usable = Set(inspections.values.flatMap { $0.formats(for: options) })
-        // With nothing inspected there is nothing to restrict, so show every format; otherwise keep only the usable ones, in canonical order.
-        return inspections.isEmpty ? MediaTypes.outputs : MediaTypes.outputs.filter(usable.contains)
+        // While the files are still being read nothing is known, so offer the video formats only (sound-only formats would make the row too wide, #709); otherwise keep only the usable ones, in canonical order.
+        return inspections.isEmpty ? MediaTypes.outputs.filter { !MediaTypes.audioOutputs.contains($0) } : MediaTypes.outputs.filter(usable.contains)
     }
 
     /// Give newly added files a format they can have. When every file is audio, change the batch.

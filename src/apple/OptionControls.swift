@@ -101,29 +101,10 @@ struct QueueOptionControls: View {
         return [first.map { "CEA-608: " + $0 }, second.map { "CEA-708: " + $0 }].compactMap { $0 }
     }
 
-    /// A segmented picker for the output format.
+    /// A segmented picker for the output format (FormatRow keeps it to one line that fits its column, #709).
     private var formatPicker: some View {
-        // Label and picker in a row.
-        HStack {
-            // Visible label (the picker's own label is hidden below).
-            Text("Format")
-            // Segmented format chooser bound straight to the options.
-            Picker("Format", selection: $options.format) {
-                // The current choice stays visible even when a file cannot have it, so the reason can be shown.
-                ForEach(MediaTypes.outputs.filter { formats.contains($0) || $0 == options.format }, id: \.self) {
-                    // Each segment's label equals its stored value.
-                    Text($0).tag($0)
-                }
-            }
-            // Hide the picker's own title (the Text above is used).
-            .labelsHidden()
-            // Segmented control look.
-            .pickerStyle(.segmented)
-            // Use the natural width.
-            .fixedSize()
-            // Tooltip: only formats that can hold the tracks without re-encoding are offered.
-            .help("Only formats that can hold these tracks without re-encoding are offered.")
-        }
+        // Only formats that can hold the tracks are offered; the current choice stays visible so the reason can be shown.
+        FormatRow(formats: MediaTypes.outputs.filter { formats.contains($0) || $0 == options.format }, selection: $options.format)
     }
 
     /// Chooses the layout: whole-copy note, audio-only list, or the video controls.
@@ -216,7 +197,7 @@ struct QueueOptionControls: View {
     /// The video layout: format and subtitle choices on the left, audio, HDR and sidecar choices on the right.
     private var videoControls: some View {
         // Two columns side by side: subtitles/names/HDR on the left, audio companions and packaging on the right.
-        HStack(alignment: .top, spacing: 24) {
+        TwoColumnOptions(left: {
             // Left column.
             VStack(alignment: .leading, spacing: 5) {
                 // Output format chooser at the top of the left column.
@@ -273,8 +254,7 @@ struct QueueOptionControls: View {
                     }
                 }
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-
+        }, right: {
             // Right column.
             VStack(alignment: .leading, spacing: 5) {
                 // Add an AAC copy of one compatible source per language and role; originals are kept.
@@ -322,8 +302,7 @@ struct QueueOptionControls: View {
                 }
                 .padding(.leading, 16)
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-        }
+        })
         .toggleStyle(.checkbox)
     }
 }
