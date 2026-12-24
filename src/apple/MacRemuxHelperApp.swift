@@ -13674,20 +13674,6 @@ struct MacRemuxHelperApp: App {
         }
         // Adds blank space around this block so it does not touch the window edge.
         .padding(16)
-        // The Save from a Disc sheet, shown while the opening is set; it closes itself through the closure (D-484).
-        .sheet(item: $workflow.discOpening) { opening in
-            if let script = Bundle.main.url(forResource: "remux_helper", withExtension: "py") {
-                DiscSheet(opening: opening, script: script, host: workflow.discHost) { workflow.discOpening = nil }
-                    // Guide button.
-                    .overlay(alignment: .topTrailing) { GuideButton(topic: "Discs").padding(6) }
-            } else {
-                // A build without the helper cannot read a disc.
-                VStack(spacing: 12) {
-                    Text("The helper program is missing from this copy of the app, so discs cannot be read.")
-                    Button("Done") { workflow.discOpening = nil }.keyboardShortcut(.defaultAction)
-                }.padding(20)
-            }
-        }
         // The Black Bars in This Video sheet, shown while the opening is set; the sheet closes itself through the closure.
         .onChange(of: blackBarsOpening?.id) { workflow.blackBarsShowing = $0 != nil }
         .sheet(item: $blackBarsOpening) { opening in
@@ -14152,6 +14138,21 @@ struct MacRemuxHelperApp: App {
                 ChapterEditorView(target: target) { workflow.finishChapters(target, $0) }
                     // Guide button.
                     .overlay(alignment: .topTrailing) { GuideButton(topic: "Chapter editor").padding(6) }
+            }
+            // The Save from a Disc sheet, shown while the opening is set; it closes itself through the closure (D-484). It belongs to the
+            // main window, beside the chapter sheet, so Open Disc works on every tab (it did nothing unless Properties was selected).
+            .sheet(item: $workflow.discOpening) { opening in
+                if let script = Bundle.main.url(forResource: "remux_helper", withExtension: "py") {
+                    DiscSheet(opening: opening, script: script, host: workflow.discHost) { workflow.discOpening = nil }
+                        // Guide button.
+                        .overlay(alignment: .topTrailing) { GuideButton(topic: "Discs").padding(6) }
+                } else {
+                    // A build without the helper cannot read a disc.
+                    VStack(spacing: 12) {
+                        Text("The helper program is missing from this copy of the app, so discs cannot be read.")
+                        Button("Done") { workflow.discOpening = nil }.keyboardShortcut(.defaultAction)
+                    }.padding(20)
+                }
             }
             // Per-file options sheet shown when editor is set.
             .sheet(item: $workflow.editor) { selection in

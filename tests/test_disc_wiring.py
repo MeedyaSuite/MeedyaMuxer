@@ -58,6 +58,21 @@ class DiscWiring(unittest.TestCase):
         self.assertIn('discs cannot be read', APP)
         self.assertIn('host: workflow.discHost', APP)
 
+    # Scenario (F1): the sheet hangs on the main window with the other sheets, not on one tab's content, so Open Disc works on every
+    # tab. The sheet must sit after the window's minimum-size line (the window level) and before the per-file options sheet.
+    def test_the_sheet_belongs_to_the_main_window_not_to_the_properties_tab(self):
+        # Exactly one place attaches it.
+        self.assertEqual(APP.count('.sheet(item: $workflow.discOpening)'), 1)
+        # The window-level modifiers: the minimum size, then the chapter sheet.
+        window = APP.index('.frame(minWidth: 580, minHeight: 600, alignment: .topLeading)')
+        sheet = APP.index('.sheet(item: $workflow.discOpening)')
+        # After the minimum-size line and the chapter sheet, before the options sheet.
+        self.assertGreater(sheet, APP.index('.sheet(item: $workflow.chapterTarget)', window))
+        self.assertLess(sheet, APP.index('.sheet(item: $workflow.editor)', window))
+        # The Properties content (which only exists while that tab is chosen) no longer holds it.
+        properties = APP[APP.index('PropertiesTextView(text: propertiesText'):window]
+        self.assertNotIn('discOpening', properties.split('.sheet(item: $blackBarsOpening)')[0])
+
     # Scenario: the queue branches for a disc job are all present and the disc job has no Edit.
     def test_queue_branches(self):
         self.assertRegex(member(APP, 'private func claimWants('), r'case \.discSave: what = "a disc save"')
