@@ -1306,29 +1306,6 @@ struct HDRStreamJob: Encodable {
 
 // HDRChoices (the editable HDR selections) now lives in OptionApplicability.swift with the rule that resolves them (D-362).
 
-/// Carries the worker’s per-video HDR summary, supported actions and blockers.
-struct VideoHDRInspection: Decodable {
-    // Video stream index.
-    let stream: Int
-    // Track number as shown to the user.
-    let track: Int
-    // Human-readable HDR summary of the stream.
-    let summary: String
-    /// Contains worker-validated operation names, while reasons describes the unavailable ones.
-    let eligible: Set<String>
-    // For each unavailable operation, why it cannot be done.
-    let reasons: [String: String]
-    // The worker's Dolby Vision record: profile, and for profile 7 the second layer (el_type). Absent from an older worker.
-    let dolbyVision: DolbyVisionFacts?
-    /// The picture's HDR kinds ("hdr10plus", "hdr10", "pq", "hlg", "sdr", "dolby-vision"); absent from an older worker.
-    let formats: [String]?
-    /// The video codec ("hevc", "av1", ...); absent from an older worker.
-    let codec: String?
-
-    /// The same facts in the form the pure rules read (OptionRules.hdrPlan).
-    var facts: HDRFacts { HDRFacts(eligible: eligible, reasons: reasons, track: track, dolbyVision: dolbyVision, formats: formats, codec: codec) }
-}
-
 /// Names the retained picture when the inspected tracks agree on the result: HDR10 base, HLG base, SDR base or HDR10+ (D-549).
 func dolbyVisionRemovalLabel(for videos: [VideoHDRInspection], alsoRemovingHDR10Plus: Bool) -> String {
     // Streams where Dolby Vision removal is allowed.
@@ -4283,6 +4260,8 @@ final class Workflow: ObservableObject {
             // Trash-the-source, and replace-same-format-sources (off unless Settings turns it on, D-519).
             options.trashSourceAfterExport = defaults.trashSource
             options.overwrite = defaults.replaceSameFormat
+            // The Settings choice to measure every scene for Dolby Vision from HDR10 (so a changed Settings value reaches a new batch).
+            options.measureEveryScene = defaults.measureEveryScene
         }
         // List the new files now so rows appear while inspecting.
         sources.append(contentsOf: added)

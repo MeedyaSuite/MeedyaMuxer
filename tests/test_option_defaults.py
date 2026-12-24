@@ -58,6 +58,13 @@ class AppUsesTheDefaults(unittest.TestCase):
         self.assertIn('flag(Self.replaceSameFormatKey, builtIn: false)', DEFAULTS)
         self.assertIn('var overwrite = OptionDefaults.live.replaceSameFormat', OPTIONS)
 
+    # Scenario (build 99 M1): a fresh batch refreshes measure-every-scene from Settings like every other Settings-backed option.
+    def test_fresh_batch_refreshes_measure_every_scene(self):
+        start = APP.index('// Starting a fresh batch: reset options from Settings.')
+        block = APP[start:APP.index('// List the new files now', start)]
+        self.assertIn('options.measureEveryScene = defaults.measureEveryScene', block)
+        self.assertIn('var measureEveryScene: Bool { flag(Self.measureEveryKey, builtIn: false) }', DEFAULTS)
+
     # Scenario: the build compiles the file.
     def test_built_in(self):
         self.assertIn('"$apple_src/OptionDefaults.swift"', BUILD)

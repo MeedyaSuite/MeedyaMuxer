@@ -784,6 +784,13 @@ struct OptionRulesCheck {
         expect(shown3D.twoViewLine?.hasPrefix("Dolby Vision 20 (3D, two views).") == true, "profile 20 wording names Dolby Vision 20")
         let plain3D = facts(#"{"videoHdr":[{"stream":0,"track":1,"summary":"x","codec":"hevc","formats":["hdr10"],"twoView":true,"eligible":["dv-from-hdr10"],"reasons":{}}]}"#).videoHdr[0]
         expect(!HDRShown.of(plain3D).hasOptions && HDRShown.of(plain3D).twoViewLine?.contains("Dolby Vision") == false, "other 3D video: the same line without the Dolby Vision part")
+        // M2 (build 99 review): the app's own decoder (VideoHDRInspection) must keep twoView and lightLevels from the worker's hdr_streams entry,
+        // or the 3D line never shows. The sample has the keys the worker writes (remux_helper.py, hdr_streams.append).
+        let workerEntry = #"{"stream":0,"track":1,"codec":"hevc","summary":"HDR10","formats":["hdr10"],"dolbyVision":null,"lightLevels":false,"twoView":true,"eligible":["dv-from-measured"],"reasons":{}}"#
+        let decoded = try! JSONDecoder().decode(VideoHDRInspection.self, from: Data(workerEntry.utf8))
+        expect(decoded.twoView == true && decoded.lightLevels == false, "M2: VideoHDRInspection decodes twoView and lightLevels")
+        expect(decoded.facts.twoView == true && decoded.facts.lightLevels == false, "M2: the facts carry twoView and lightLevels on")
+        expect(!HDRShown.of(decoded.facts).hasOptions && HDRShown.of(decoded.facts).twoViewLine != nil, "M2: a two-view HDR10 file shows the 3D line, no switches")
         // Removal wording: HDR10+ kept, or the picture that stays.
         var kept = HDRShown(); kept.removeBases = [.hdr10]
         expect(kept.removeLabel(keepsHDR10Plus: true) == "Remove Dolby Vision (Keep HDR10+)", "removal that keeps HDR10+ says so")

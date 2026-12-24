@@ -206,6 +206,33 @@ enum IAMFNotice {
     }
 }
 
+/// Carries the worker’s per-video HDR summary, supported actions and blockers.
+struct VideoHDRInspection: Decodable {
+    // Video stream index.
+    let stream: Int
+    // Track number as shown to the user.
+    let track: Int
+    // Human-readable HDR summary of the stream.
+    let summary: String
+    /// Contains worker-validated operation names, while reasons describes the unavailable ones.
+    let eligible: Set<String>
+    // For each unavailable operation, why it cannot be done.
+    let reasons: [String: String]
+    // The worker's Dolby Vision record: profile, and for profile 7 the second layer (el_type). Absent from an older worker.
+    let dolbyVision: DolbyVisionFacts?
+    /// The picture's HDR kinds ("hdr10plus", "hdr10", "pq", "hlg", "sdr", "dolby-vision"); absent from an older worker.
+    let formats: [String]?
+    /// The video codec ("hevc", "av1", ...); absent from an older worker.
+    let codec: String?
+    /// True when the picture carries both MaxCLL and MaxFALL; absent from an older worker.
+    let lightLevels: Bool?
+    /// True when the video holds two views (3D, including MV-HEVC); absent from an older worker.
+    let twoView: Bool?
+
+    /// The same facts in the form the pure rules read (OptionRules.hdrPlan).
+    var facts: HDRFacts { HDRFacts(eligible: eligible, reasons: reasons, track: track, dolbyVision: dolbyVision, formats: formats, codec: codec, lightLevels: lightLevels, twoView: twoView) }
+}
+
 /// What one video track says about the Dolby Vision and HDR10+ changes it can take (the app's `VideoHDRInspection`).
 struct HDRFacts: Decodable, Equatable {
     /// The worker's validated operation names (for example "dv-from-hdr10plus", "strip-dv").
