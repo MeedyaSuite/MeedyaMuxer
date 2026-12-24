@@ -483,6 +483,8 @@ struct RemuxSettings: View {
     @AppStorage(LossNotice.choiceKey) private var cosmeticChoice = LossNotice.askEveryTime
     // Where a batch-wide "Add Dolby Vision" reaches (D-362): the main video only unless switched.
     @AppStorage(HDRAddScope.key) private var hdrAddScope = HDRAddScope.main
+    // Measure every scene when adding Dolby Vision to HDR10 (D-552); off unless turned on.
+    @AppStorage(OptionDefaults.measureEveryKey) private var measureEveryScene = false
 
     var body: some View {
         // Shared settings-page wrapper with the Remuxing title.
@@ -530,6 +532,14 @@ struct RemuxSettings: View {
             SettingNote(summary: "The main video is the first video track, the one players show. A file's own options can still tick any track.",
                         detail: "The main video is the first video track, the one players show. A file's own options can still tick any track. "
                         + "It never re-encodes the picture. Removals are not affected. Each extra track makes the job longer.")
+            // Measure every scene for Dolby Vision from HDR10 (D-552); a file's own Edit Options choice wins (D-518).
+            Toggle("Measure every scene for Dolby Vision from HDR10 (takes about 20 minutes for a 2-hour 4K film)", isOn: $measureEveryScene)
+            // What it does and when it is used anyway.
+            SettingNote(summary: "Off unless you turn it on. Without it, the quick route is used when the video carries its brightness figures.",
+                        detail: "Off by default. Adding Dolby Vision to an HDR10 video normally uses the brightness figures stored in the file, which is quick. "
+                        + "When on, the app measures the brightness of each scene instead, which takes about 20 minutes for a 2-hour 4K film and "
+                        + "gives scene-by-scene data. A video with no brightness figures is always measured, and so is one that also gets HDR10+. "
+                        + "The data is measured by MeedyaMuxer, not the film-maker's own. A file's own Edit Options choice wins.")
             // Web-optimised switch (moov atom before the media data, the "fast start" layout).
             Toggle("Make MP4 and MOV files web-optimised", isOn: $webOptimised)
             // Explains the extra pass, the free space needed and that edits follow the setting.
@@ -1280,7 +1290,7 @@ struct RemuxTrimTarget: Identifiable {
 struct HDRStreamJob: Encodable {
     // Index of the video stream in the file.
     let stream: Int
-    // Which source to build Dolby Vision from ("hdr10plus", "hdr10" or "hlg", worker names); nil for none.
+    // Which source to build Dolby Vision from ("hdr10plus", "hdr10", "hlg" or "measured", worker names); nil for none.
     let generate_dolby_vision: String?
     // Remove Dolby Vision layers from this stream.
     let strip_dolby_vision: Bool

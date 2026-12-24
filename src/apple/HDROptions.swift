@@ -39,8 +39,17 @@ struct HDRShown: Equatable {
     var removeHDR10Plus = false
     /// Every track is plain SDR (or has no HDR): the one line "This video is not HDR." is shown.
     var notHDR = false
+    /// The one line shown for two-view (3D) video, which has no HDR switches at all (D-552). Nil when no track is two-view.
+    var twoViewLine: String?
     /// Why a track is kept as it is (Dolby Vision 5, 9, 10, 20, HDR in AV1 or VP9): shown as "Kept as it is" lines when no option is.
     var keptReasons: [String] = []
+
+    /// The line for two-view video, for Dolby Vision profile 20 (with its Dolby Vision part) or for any other two-view video.
+    static func twoViewText(dolbyVision20: Bool) -> String {
+        dolbyVision20
+            ? "Dolby Vision 20 (3D, two views). Both eyes and the Dolby Vision data are kept as they are in MP4 and MOV. HDR changes are not available for 3D video."
+            : "Two views (3D). Both eyes are kept as they are in MP4 and MOV. HDR changes are not available for 3D video."
+    }
 
     /// True when at least one option is shown.
     var hasOptions: Bool { !addKinds.isEmpty || !removeBases.isEmpty || change7 || addHDR10Plus || removeHDR10Plus }
@@ -64,6 +73,11 @@ struct HDRShown: Equatable {
         let isHDR = hasDV || hasPlus || !kinds.isDisjoint(with: ["hdr10", "pq", "hlg"]) || track.addAction != nil
         // Not HDR at all: one line.
         guard isHDR else { shown.notHDR = true; return shown }
+        // Two views (3D, including Dolby Vision 20): no HDR switch at all, one line instead.
+        if track.twoView == true {
+            shown.twoViewLine = twoViewText(dolbyVision20: track.dolbyVision?.profile == 20)
+            return shown
+        }
         // Only HEVC can be changed: HDR in AV1, VP9 and the like is kept as it is.
         if let codec = track.codec, !codec.isEmpty, codec != "hevc" {
             shown.keptReasons = [keptReason(profile: nil, codec: codec, worker: nil)]
@@ -120,6 +134,7 @@ struct HDRShown: Equatable {
             all.change7 = all.change7 || one.change7
             all.removeHDR10Plus = all.removeHDR10Plus || one.removeHDR10Plus
             if one.notHDR { plain += 1 }
+            if all.twoViewLine == nil || one.twoViewLine?.hasPrefix("Dolby Vision 20") == true { all.twoViewLine = one.twoViewLine ?? all.twoViewLine }
             for reason in one.keptReasons where !all.keptReasons.contains(reason) { all.keptReasons.append(reason) }
         }
         all.notHDR = !tracks.isEmpty && plain == tracks.count // every track is plain

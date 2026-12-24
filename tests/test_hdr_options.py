@@ -40,9 +40,27 @@ class AdaptiveHDR(unittest.TestCase):
         self.assertIn('"dv84-from-hlg": "hlg"', APP)
         self.assertIn('DV 8.4 from HLG', APP)
 
+    # Scenario: the measured routes are wired: the job key, the setting (default off, D-518 order), the note and the 3D line.
+    def test_measured_routes_and_3d_line(self):
+        self.assertIn('"dv-from-measured": "measured"', APP)
+        self.assertIn('var measureEveryScene = OptionDefaults.live.measureEveryScene', APP)
+        self.assertIn('OptionField("measureEveryScene", \\.measureEveryScene)', APP)
+        self.assertIn('flag(Self.measureEveryKey, builtIn: false)', APP)
+        self.assertIn('Measure every scene for Dolby Vision from HDR10 (takes about 20 minutes for a 2-hour 4K film)', APP)
+        self.assertIn('Measures the brightness of each scene yourself; takes about 20 minutes for a 2-hour 4K film. '
+                      "Measured by MeedyaMuxer, not the film-maker's own data.", APP)
+        self.assertIn('Dolby Vision 20 (3D, two views). Both eyes and the Dolby Vision data are kept as they are in MP4 and MOV. '
+                      'HDR changes are not available for 3D video.', APP)
+
+    # Scenario: the worker tells the app about brightness figures and two views.
+    def test_worker_reports_light_levels_and_two_views(self):
+        worker = (ROOT / 'src' / 'engine' / 'remux_helper.py').read_text(encoding='utf-8')
+        self.assertIn("'lightLevels':", worker)
+        self.assertIn("'twoView': hdr_two_view_track(", worker)
+
     # Scenario: the guide describes the section.
     def test_guide(self):
-        for words in ('ONE **Add Dolby Vision** switch', 'Add Dolby Vision 8.4 (from HLG)', 'This video is not HDR.', 'Kept as it is'):
+        for words in ('ONE **Add Dolby Vision** switch', 'Add Dolby Vision 8.4 (from HLG)', 'This video is not HDR.', 'Kept as it is', 'Measure every scene for Dolby Vision from HDR10', 'Dolby Vision 20 (3D, two views)'):
             self.assertIn(words, GUIDE, words)
 
     # Scenario: the new files are in the build list.

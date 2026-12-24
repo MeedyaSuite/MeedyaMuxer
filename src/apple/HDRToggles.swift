@@ -20,6 +20,8 @@ struct HDRToggles: View {
     let videos: [VideoHDRInspection]
     /// Adds reach every video track (the Settings choice, D-362) instead of the main video only; removals always reach every track.
     var everyTrack = false
+    /// The setting that measures every scene when Dolby Vision is added to HDR10 (D-552); only changes the note under the option.
+    var measureEveryScene = false
     /// A short line to show under a toggle (the Batch Defaults panel, #388). Nil shows no lines.
     var caption: ((String) -> String?)? = nil
 
@@ -54,12 +56,19 @@ struct HDRToggles: View {
         line(action)
     }
 
+    /// The short note shown under an option that measures the picture (D-552).
+    static let measuredNote = "Measures the brightness of each scene yourself; takes about 20 minutes for a 2-hour 4K film. Measured by MeedyaMuxer, not the film-maker's own data."
+
     /// The options that fit these videos, or the one line that says there is nothing to do.
     var body: some View {
         let facts = videos.map(\.facts) // the rules read plain facts
         let shown = HDRShown.of(facts, everyTrack: everyTrack) // what to show
         // Stack the toggles and their optional lines.
         VStack(alignment: .leading, spacing: 5) {
+            // Two views (3D): every HDR switch is hidden and one line says so.
+            if let line = shown.twoViewLine {
+                Text(line).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
             // A plain picture: one line.
             if shown.notHDR {
                 Text("This video is not HDR.").font(.caption).foregroundStyle(.secondary)
@@ -73,6 +82,14 @@ struct HDRToggles: View {
             if !shown.addKinds.isEmpty {
                 row(shown.addLabel, \.addDolbyVision, OptionRules.addDolbyVisionAction, OptionText.addDolbyVision,
                     help: "Adds Dolby Vision without re-encoding the picture. Needs dovi_tool (and hdr10plus_tool for HDR10+).")
+                // The measuring note, when the measured route will be used for an HDR10 picture: its quick route is not allowed, the
+                // setting asks for it, or HDR10+ is added in the same job.
+                if facts.contains(where: { $0.addAction == "dv-from-measured" })
+                    || (shown.addKinds.contains("hdr10") && (measureEveryScene || (choices.addHDR10Plus && shown.addHDR10Plus)))
+                    && facts.contains(where: { $0.eligible.contains("dv-from-measured") }) {
+                    Text(Self.measuredNote).font(.caption).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true).padding(.leading, 20)
+                }
             }
             // Change Dolby Vision profile 7 to 8.1 (#582, D-429): off by default; needs dovi_tool. The greyed reason is the worker's own.
             if shown.change7 {
@@ -89,6 +106,9 @@ struct HDRToggles: View {
             if shown.addHDR10Plus {
                 row(OptionText.addHDR10Plus.title, \.addHDR10Plus, OptionRules.addHDR10PlusAction, OptionText.addHDR10Plus,
                     help: "Measures each scene's brightness and adds HDR10+ data. The picture is not re-encoded and any Dolby Vision is kept.")
+                // HDR10+ is always made by measuring.
+                Text(Self.measuredNote).font(.caption).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true).padding(.leading, 20)
             }
             // Strip HDR10+ dynamic metadata.
             if shown.removeHDR10Plus {

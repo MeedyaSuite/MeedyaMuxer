@@ -61,6 +61,8 @@ struct QueueOptionControls: View {
             || (mediaTypes.contains("hdr-dv84-from-hlg") && !mediaTypes.contains("tool-dovi_tool"))
             // Measured HDR10+: needs hdr10plus_tool (and dovi_tool when it sits beside Dolby Vision).
             || (mediaTypes.contains("hdr-add-hdr10plus") && !mediaTypes.contains("tool-hdr10plus_tool"))
+            // Measured Dolby Vision 8.1: needs dovi_tool only.
+            || (mediaTypes.contains("hdr-dv-from-measured") && !mediaTypes.contains("tool-dovi_tool"))
             // HDR10 route: needs dovi_tool only.
             || (mediaTypes.contains("hdr-dv-from-hdr10") && !mediaTypes.contains("tool-dovi_tool"))
             // Changing 7 to 8.1 needs dovi_tool only.
@@ -232,7 +234,13 @@ struct QueueOptionControls: View {
                                available: { judge(.hdr($0)).enabled },
                                reason: { judge(.hdr($0)).tooltip }, videos: hdrVideos,
                                everyTrack: options.effectiveHDRAddScope == HDRAddScope.every,
+                               measureEveryScene: options.measureEveryScene,
                                caption: { judge(.hdr($0)).caption })
+                    // Measure every scene (D-552): offered only when a plain HDR10 picture could take either route.
+                    if hdrVideos.contains(where: { $0.facts.eligible.contains("dv-from-hdr10") && $0.facts.eligible.contains("dv-from-measured") }) {
+                        Toggle("Measure every scene for Dolby Vision from HDR10", isOn: $options.measureEveryScene)
+                            .help("Takes about 20 minutes for a 2-hour 4K film. Measured by MeedyaMuxer, not the film-maker's own data. Starts from the Settings choice.")
+                    }
                     // Where "Add Dolby Vision" reaches; shown only when some file has two or more video tracks (D-362).
                     if let offer = addScopeOffer {
                         // Empty follows the Settings choice; a file's own options copy what is chosen here.

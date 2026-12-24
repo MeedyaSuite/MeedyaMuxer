@@ -221,6 +221,10 @@ struct HDRFacts: Decodable, Equatable {
     var formats: [String]?
     /// The video codec as ffprobe names it ("hevc", "av1", "vp9"). Nil from an older worker.
     var codec: String?
+    /// True when the picture carries both MaxCLL and MaxFALL. Nil from an older worker.
+    var lightLevels: Bool?
+    /// True when the video holds two views (3D, including MV-HEVC). Nil from an older worker.
+    var twoView: Bool?
 
     /// The second layer of a Dolby Vision 7 video: "MEL" (minimal), "FEL" (full), or nil when it was not found out.
     var elType: String? { dolbyVision?.elType }
@@ -240,9 +244,12 @@ struct HDRFacts: Decodable, Equatable {
         let kinds = formats ?? [] // the kinds the worker found
         if kinds.contains("hdr10plus") { return "dv-from-hdr10plus" } // HDR10+ wins over its HDR10 base
         if kinds.contains("hlg") { return "dv84-from-hlg" } // HLG gives Dolby Vision 8.4
-        if kinds.contains("hdr10") || kinds.contains("pq") { return "dv-from-hdr10" } // plain HDR10 gives 8.1
+        if kinds.contains("hdr10") || kinds.contains("pq") { // plain HDR10 gives 8.1
+            // Without MaxCLL and MaxFALL the quick route is not allowed; the measured route is (D-552).
+            return !eligible.contains("dv-from-hdr10") && eligible.contains("dv-from-measured") ? "dv-from-measured" : "dv-from-hdr10"
+        }
         // An older worker: the first add it says is possible.
-        return ["dv-from-hdr10plus", "dv84-from-hlg", "dv-from-hdr10"].first { eligible.contains($0) }
+        return ["dv-from-hdr10plus", "dv84-from-hlg", "dv-from-hdr10", "dv-from-measured"].first { eligible.contains($0) }
     }
 }
 
@@ -306,7 +313,7 @@ struct HDRChoices: Equatable {
 
 /// What the job does to one video track once the choices and the worker's verdicts are put together (#582).
 struct HDRPlan: Equatable {
-    /// "hdr10plus", "hdr10" or "hlg" when Dolby Vision is to be made, else nil.
+    /// "hdr10plus", "hdr10", "hlg" or "measured" when Dolby Vision is to be made, else nil.
     var generate: String?
     /// Remove Dolby Vision.
     var stripDolbyVision = false
@@ -993,13 +1000,23 @@ enum OptionRules {
 
     /// The one rule that turns the choices and the worker's verdicts into what happens to a track (job, row text and loss row).
     /// Changing 7 to 8.1 is exclusive with adding and removing Dolby Vision: when it is chosen and possible it alone is done.
-    static func hdrPlan(facts: HDRFacts, choices: HDRChoices) -> HDRPlan {
+    /// `measureEveryScene` is the setting that makes plain HDR10 use the measured route; the measured route is also used when the quick
+    /// one is not allowed (no MaxCLL or MaxFALL) and when HDR10+ is measured in the same job, which gives the data for free.
+    static func hdrPlan(facts: HDRFacts, choices: HDRChoices, measureEveryScene: Bool = false) -> HDRPlan {
         var plan = HDRPlan()
         plan.convertTo81 = choices.dolbyVision7To81 && facts.eligible.contains("dv-to-81")
         if !plan.convertTo81 {
             // The one add switch uses the kind this picture has (D-549): "hdr10plus", "hlg" or "hdr10".
-            if choices.addDolbyVision, let action = facts.addAction, facts.eligible.contains(action) {
-                plan.generate = ["dv-from-hdr10plus": "hdr10plus", "dv84-from-hlg": "hlg", "dv-from-hdr10": "hdr10"][action]
+            if choices.addDolbyVision, var action = facts.addAction {
+                // Plain HDR10 goes the measured way when asked, or when HDR10+ is measured in the same job (no extra cost).
+                let plusToo = choices.addHDR10Plus && !choices.removeHDR10Plus && facts.eligible.contains(addHDR10PlusAction)
+                if action == "dv-from-hdr10" && facts.eligible.contains("dv-from-measured") && (measureEveryScene || plusToo) {
+                    action = "dv-from-measured"
+                }
+                if facts.eligible.contains(action) {
+                    plan.generate = ["dv-from-hdr10plus": "hdr10plus", "dv84-from-hlg": "hlg", "dv-from-hdr10": "hdr10",
+                                     "dv-from-measured": "measured"][action]
+                }
             }
             plan.stripDolbyVision = plan.generate == nil && choices.removeDolbyVision && facts.eligible.contains("strip-dv")
         }

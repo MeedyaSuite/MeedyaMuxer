@@ -753,6 +753,22 @@ struct OptionRulesCheck {
         // The one add switch is judged by the picture's own kind.
         let hlgFile = facts(#"{"videoHdr":[{"stream":0,"track":1,"summary":"x","codec":"hevc","formats":["hlg"],"eligible":["dv84-from-hlg"],"reasons":{}}]}"#)
         expect(judge(.hdr(OptionRules.addDolbyVisionAction), hlgFile) == .applies, "the one add switch applies to an HLG file through its own action")
+        // Measured routes (D-552): no MaxCLL/MaxFALL means the measured route; the setting and a same-job HDR10+ choose it too.
+        let noLight = track(["hdr10"], eligible: ["dv-from-measured", "add-hdr10plus"])
+        expect(noLight.addAction == "dv-from-measured", "an HDR10 picture with no brightness figures is added to by measuring")
+        expect(OptionRules.hdrPlan(facts: noLight, choices: add).generate == "measured", "plan: no MaxCLL means measured")
+        let bothRoutes = track(["hdr10"], eligible: ["dv-from-hdr10", "dv-from-measured", "add-hdr10plus"])
+        expect(OptionRules.hdrPlan(facts: bothRoutes, choices: add).generate == "hdr10", "plan: the quick route is the default")
+        expect(OptionRules.hdrPlan(facts: bothRoutes, choices: add, measureEveryScene: true).generate == "measured", "plan: the setting measures every scene")
+        var addBoth = add; addBoth.set(\.addHDR10Plus, to: true)
+        expect(OptionRules.hdrPlan(facts: bothRoutes, choices: addBoth).generate == "measured" && OptionRules.hdrPlan(facts: bothRoutes, choices: addBoth).addHDR10Plus, "plan: HDR10+ in the same job makes the measured data free")
+        // Two views (3D): no HDR switch at all, one line.
+        let twoView = facts(#"{"videoHdr":[{"stream":0,"track":1,"summary":"x","codec":"hevc","formats":["hdr10","dolby-vision"],"twoView":true,"eligible":["strip-dv"],"reasons":{},"dolbyVision":{"profile":20,"compatibility":0}}]}"#).videoHdr[0]
+        let shown3D = HDRShown.of(twoView)
+        expect(!shown3D.hasOptions && shown3D.twoViewLine == HDRShown.twoViewText(dolbyVision20: true), "Dolby Vision 20: every switch hidden, the 3D line shown")
+        expect(shown3D.twoViewLine?.hasPrefix("Dolby Vision 20 (3D, two views).") == true, "profile 20 wording names Dolby Vision 20")
+        let plain3D = facts(#"{"videoHdr":[{"stream":0,"track":1,"summary":"x","codec":"hevc","formats":["hdr10"],"twoView":true,"eligible":["dv-from-hdr10"],"reasons":{}}]}"#).videoHdr[0]
+        expect(!HDRShown.of(plain3D).hasOptions && HDRShown.of(plain3D).twoViewLine?.contains("Dolby Vision") == false, "other 3D video: the same line without the Dolby Vision part")
         // Removal wording: HDR10+ kept, or the picture that stays.
         var kept = HDRShown(); kept.removeBases = [.hdr10]
         expect(kept.removeLabel(keepsHDR10Plus: true) == "Remove Dolby Vision (Keep HDR10+)", "removal that keeps HDR10+ says so")

@@ -13540,6 +13540,15 @@ def _probe_second_layer_now(path, stream):
 
 # Read the HDR details of every video stream. Input: path and movie. Output: dict from stream index to the analysis dict from hdr_metadata
 # (with extra keys track, blocker, eligible and reasons). Failures to read extra data are logged and ignored. Side effects: runs ffprobe.
+def hdr_two_view_track(file_two_views, movie, index):
+    """True when this video track holds two views: the file has a second-view box, or the track lists several views or a stereo mode."""
+    # The probed stream with this index.
+    stream = next((item for item in movie['streams'] if item.get('index') == index), {})
+    # Several view ids in the stream, or a stereo_mode tag, mean two views too.
+    several = len(str(stream.get('view_ids_available', '')).split(',')) > 1
+    return bool(file_two_views or several or stereo_video.stereo_mode(stream))
+
+
 def analyze_movie_hdr(path, movie):
     """Analyse the HDR content of every motion video stream: {stream index: analysis dict}."""
     # The real video streams, in track order.
@@ -22260,6 +22269,8 @@ def queue_inspection(movie, path=None):
     # HDR analysis reads the file, so it is skipped when only the probe result is known.
     if path is not None:
         # Analyse every video track's HDR metadata.
+        # Whether the file holds two-view (3D) video: a second-view box in an MP4 or MOV (read once for the whole file).
+        file_two_views = stereo_video.has_two_views(path)
         for index, analysis in analyze_movie_hdr(path, movie).items():
             # Each action the analysis allows.
             for action in analysis['eligible']:
@@ -22270,6 +22281,11 @@ def queue_inspection(movie, path=None):
                 'stream': index, 'track': analysis['track'], 'codec': analysis['codec'],
                 'summary': analysis['summary'], 'formats': analysis['formats'],
                 'dolbyVision': analysis['dolby_vision'],
+                # MaxCLL and MaxFALL both present: the app measures every scene when they are not (D-552).
+                'lightLevels': bool((analysis.get('content_light') or {}).get('max_cll')
+                                    and (analysis.get('content_light') or {}).get('max_fall')),
+                # Two views (3D): the app hides every HDR change for such video (D-552).
+                'twoView': hdr_two_view_track(file_two_views, movie, index),
                 'eligible': sorted(analysis['eligible']), 'reasons': analysis['reasons']})
         # Add which HDR tools are installed.
         capabilities.update(f'tool-{name}' for name in find_hdr_tools())

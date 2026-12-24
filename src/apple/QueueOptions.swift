@@ -60,6 +60,8 @@ struct QueueOptions {
     var renameAudio = OptionDefaults.live.renameAudio
     // Rename subtitle tracks; starts from the Settings default.
     var renameSubtitles = OptionDefaults.live.renameSubtitles
+    /// Measure every scene when adding Dolby Vision to an HDR10 video (D-552). Starts from Settings (off); a file may change it.
+    var measureEveryScene = OptionDefaults.live.measureEveryScene
     // HDR choices applying to every video track unless a track has its own entry.
     var hdr = HDRChoices()
     // Per-video-stream HDR choices keyed by stream index; take precedence over `hdr`.
@@ -102,7 +104,7 @@ struct QueueOptions {
         OptionField("trickplay", \.trickplay), OptionField("catalogArtwork", \.catalogArtwork),
         OptionField("musicLookup", \.musicLookup), OptionField("renameVideo", \.renameVideo),
         OptionField("renameAudio", \.renameAudio), OptionField("renameSubtitles", \.renameSubtitles),
-        OptionField("hdr", \.hdr), OptionField("hdrByStream", \.hdrByStream), OptionField("hdrAddScope", \.hdrAddScope),
+        OptionField("hdr", \.hdr), OptionField("measureEveryScene", \.measureEveryScene), OptionField("hdrByStream", \.hdrByStream), OptionField("hdrAddScope", \.hdrAddScope),
         OptionField("reencodeByStream", \.reencodeByStream), OptionField("programmes", \.programmes),
         OptionField("pictureShape", \.pictureShape), OptionField("stereoscopic", \.stereoscopic),
         OptionField("speakerFallback", \.speakerFallback)
@@ -166,7 +168,7 @@ struct QueueOptions {
             // This stream's own choices if set, otherwise the file-wide ones, with "add" reaching the main video only unless the scope says every.
             let choices = resolvedHDR(for: video, among: info.videoHdr)
             // The one rule that combines the choices with what the worker found possible.
-            let plan = OptionRules.hdrPlan(facts: video.facts, choices: choices)
+            let plan = OptionRules.hdrPlan(facts: video.facts, choices: choices, measureEveryScene: measureEveryScene)
             // Nothing to do for this stream: return nil so compactMap leaves it out.
             guard !plan.isEmpty else { return nil }
             // One operation record for the worker, with the verified choices.
@@ -185,7 +187,7 @@ struct QueueOptions {
         let cea = applied.includeSubtitles ? (applied.cea608 || applied.cea708) : false
         if applied.isAudio || info.copiesWhole(applied.format) || (applied.format == "MKV" && cea) { return [] }
         return info.videoHdr.compactMap { video in
-            let plan = OptionRules.hdrPlan(facts: video.facts, choices: resolvedHDR(for: video, among: info.videoHdr))
+            let plan = OptionRules.hdrPlan(facts: video.facts, choices: resolvedHDR(for: video, among: info.videoHdr), measureEveryScene: measureEveryScene)
             guard plan.losesFullLayer else { return nil }
             return OptionRules.fullLayerLoss(track: video.track, converting: plan.convertTo81, identified: video.facts.elType != nil)
         }
@@ -208,6 +210,8 @@ struct QueueOptions {
             if job.generate_dolby_vision == "hdr10plus" { parts.append("DV 8.1 from HDR10+" + trackName) }
             // Dolby Vision profile 8.1 built from plain HDR10.
             if job.generate_dolby_vision == "hdr10" { parts.append("DV 8.1 from HDR10" + trackName) }
+            // Dolby Vision profile 8.1 built from the measured brightness of each scene (D-552).
+            if job.generate_dolby_vision == "measured" { parts.append("DV 8.1 from measured scenes" + trackName) }
             // Dolby Vision profile 8.4 built from HLG (D-549).
             if job.generate_dolby_vision == "hlg" { parts.append("DV 8.4 from HLG" + trackName) }
             // HDR10+ made by measuring the picture (D-552).

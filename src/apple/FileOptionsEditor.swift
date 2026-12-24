@@ -229,7 +229,7 @@ struct QueueFileEditor: View {
                                         // Why a choice is not available, if it is not.
                                         reason: { video.facts.why($0) }, videos: [video],
                                         // Options that cannot apply to this stream are hidden, not greyed (D-549); a track's own tick reaches only itself.
-                                        everyTrack: true)
+                                        everyTrack: true, measureEveryScene: options.measureEveryScene)
                                         // Indent the toggles under their heading.
                                         .padding(.leading, 16)
                                 }

@@ -26,6 +26,9 @@ struct OptionDefaults {
     /// Settings key: a same-format result replaces its source, which goes to the Trash (built-in: OFF, D-519).
     static let replaceSameFormatKey = "replaceSameFormatByDefault"
 
+    /// Settings key: measure every scene when adding Dolby Vision to an HDR10 video (built-in: off, D-552).
+    static let measureEveryKey = "measureEveryScene"
+
     /// Where the settings are read from: the real preferences in the app, a dictionary in a test.
     let store: SettingsStore
 
@@ -52,6 +55,9 @@ struct OptionDefaults {
     var renameSubtitles: Bool { flag(Self.renameSubtitlesKey, builtIn: false) }
     /// Move the source to the Trash after export: off unless Settings says otherwise.
     var trashSource: Bool { flag(Self.trashSourceKey, builtIn: false) }
+    /// Measure every scene when adding Dolby Vision to an HDR10 video: OFF unless Settings says otherwise (D-552). It takes about
+    /// 20 minutes for a 2-hour 4K film; without it the quick route is used when the video carries its brightness figures.
+    var measureEveryScene: Bool { flag(Self.measureEveryKey, builtIn: false) }
     /// Replace same-format sources (the old file goes to the Trash): OFF unless Settings says otherwise (D-519). Audio outputs
     /// never replace their original whatever this says (D-030).
     var replaceSameFormat: Bool { flag(Self.replaceSameFormatKey, builtIn: false) }
