@@ -113,7 +113,9 @@ class QueueProgressSource(unittest.TestCase):
         self.assertIn('Button("Show in Finder")', APP)
         self.assertIn('Button("Show Log")', APP)
         # The rows are made with the saved file and the worker's log path.
-        self.assertIn('savedPath: job.folder.appendingPathComponent(job.outputName).path, logPath: workerLogPath', APP)
+        # A disc save may become an MKV, so the saved path is the worker's own when it gave one (S2).
+        self.assertIn('savedPath: savedPath, logPath: workerLogPath', APP)
+        self.assertIn('let savedPath = discSaved?.path ?? job.folder.appendingPathComponent(job.outputName).path', APP)
         # A failed row keeps its log path in the saved queue, as an optional key so older files still load.
         store = (ROOT / 'src' / 'apple' / 'QueueStore.swift').read_text(encoding='utf-8')
         self.assertIn('var logPath: String? = nil', store)

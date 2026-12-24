@@ -280,7 +280,7 @@ struct DiscVersionList: View {
                 .accessibilityLabel("Format of the saved files")
             }
             if model.format != "mkv" && model.tickedHasPictureSubtitles {
-                Text("MP4 and MOV cannot hold DVD picture subtitles. A disc that has them can only be saved as MKV; a job in MP4 or MOV stops with an error and saves nothing.")
+                Text("DVD picture subtitles are kept as pictures in MP4. MOV gets text subtitles plus the .idx and .sub files. If the text cannot be made, the disc is saved as MKV instead, with a note saying so.")
                     .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
             HStack(alignment: .firstTextBaseline) {

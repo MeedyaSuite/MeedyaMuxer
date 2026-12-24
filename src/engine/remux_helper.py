@@ -38958,7 +38958,8 @@ def run_disc_save_job(job, batch=False):
             progress(f'Saved your own path of {len(resolved)} scenes from the disc: {destination}')
         else:
             progress(f'Saved version {version_id}, angle {angle} of the disc: {destination}')
-        print('MEEDYA_DISC_SAVED=' + json.dumps(saved_report), flush=True)
+        # Carries this run's token, so text inside a disc's own names can never forge it (S2).
+        app_message('MEEDYA_DISC_SAVED', saved_report)
     # Any other error ends up here so one failure report is written.
     except Exception as error:
         report_failure(stage_name, error)
