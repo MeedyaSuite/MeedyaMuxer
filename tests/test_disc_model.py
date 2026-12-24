@@ -286,7 +286,9 @@ class SwiftBuiltJobsRun(unittest.TestCase):
         self.assertEqual(tree_hash(self.model.dvd), before)
 
     def test_measurement_mp4_with_dvd_picture_subtitles(self):
-        # Scenario (measurement, stage 6 task A step 6): a DVD with picture subtitles saved as .mp4. Records what the engine does.
+        # Scenario (measurement, stage 6 task A step 6, changed on 24 December 2026 by D-547): a DVD with picture subtitles saved as
+        # .mp4. It used to stop at once with "cannot be kept in MP4". Now the pictures are copied in as they are and text is made from
+        # them, and the originals are kept in a folder beside the film; nothing else is left in the output folder.
         listing = self.model.listing['dvd']
         out = tempfile.mkdtemp(prefix='discmodel-out-', dir=self.model.base)
         destination = os.path.join(out, 'Film.mp4')
@@ -294,10 +296,9 @@ class SwiftBuiltJobsRun(unittest.TestCase):
                               capture_output=True, text=True, timeout=60)
         status, lines = self.run_job(done.stdout.strip())
         unagreed = [line for line in lines if line.startswith('MEEDYA_UNAGREED_LOSSES=')]
-        # Measured on 20 December 2026: there is no "stopped for review" route. The job fails at once, saves nothing and says why.
-        self.assertEqual((status, bool(unagreed), os.path.exists(destination)), (1, False, False), lines[-6:])
-        self.assertTrue(any('cannot be kept in MP4' in line and 'dvd_subtitle' in line for line in lines), lines[-6:])
-        self.assertEqual([name for name in os.listdir(out)], [], 'nothing is left in the output folder')
+        self.assertEqual((status, bool(unagreed), os.path.exists(destination)), (0, False, True), lines[-6:])
+        self.assertFalse(any('cannot be kept in MP4' in line for line in lines), lines[-6:])
+        self.assertEqual(sorted(os.listdir(out)), ['Film.mp4', 'Film.mp4.subtitles'], 'the film and its subtitle folder only')
 
     def test_a_stopped_listing_lets_the_image_go(self):
         # Scenario: SIGTERM during --list-disc on an image: exit 130 (or a finished answer if it was too quick) and the image is not attached.
