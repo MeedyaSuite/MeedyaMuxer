@@ -28,6 +28,8 @@ struct OptionGroupsCheck {
         check(OptionGroup.summary(on: 2, changed: 0) == "2 on", "two on")
         check(OptionGroup.summary(on: 0, changed: 0) == "None on", "none on")
         check(OptionGroup.summary(on: 1, changed: 1) == "1 on · 1 differs from Settings", "one differs")
+        check(OptionGroup.scopeLine(own: 0, total: 3) == "These apply to every file without its own options.", "scope line, none own")
+        check(OptionGroup.scopeLine(own: 1, total: 3) == "These apply to every file without its own options. (1 of 3 files have their own options.)", "scope line, one own")
         check(OptionGroup.summary(on: 3, changed: 2) == "3 on · 2 differ from Settings", "two differ")
         // 3. Open and closed is remembered; the first time only Subtitles is open.
         let store = GroupStore()

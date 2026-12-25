@@ -38,20 +38,19 @@ struct HDRToggles: View {
         if let text = caption?(action) {
             // Small grey text, wrapping, indented under the toggle label.
             Text(text).font(.caption).foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true).padding(.leading, 20)
+                .fixedSize(horizontal: false, vertical: true).padding(.leading, OptionLayout.captionInset)
         }
     }
 
     /// One option: the tick box with its 'i' note, then its optional line.
     @ViewBuilder private func row(_ title: String, _ key: WritableKeyPath<HDRChoices, Bool>, _ action: String,
                                   _ entry: OptionTextEntry, help: String) -> some View {
-        HStack(spacing: 6) {
+        // Same row layout as every other option: the 'i' in the shared right-hand column.
+        OptionRowLine(control: {
             Toggle(title, isOn: checked(key, action))
                 .disabled(!available(action))
                 .help(reason(action) ?? help)
-            // The 'i' note.
-            OptionInfoButton(entry: entry)
-        }
+        }, info: { OptionInfoButton(entry: entry) })
         // The optional line under it.
         line(action)
     }
@@ -88,7 +87,7 @@ struct HDRToggles: View {
                     || (shown.addKinds.contains("hdr10") && (measureEveryScene || (choices.addHDR10Plus && shown.addHDR10Plus)))
                     && facts.contains(where: { $0.eligible.contains("dv-from-measured") }) {
                     Text(Self.measuredNote).font(.caption).foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true).padding(.leading, 20)
+                        .fixedSize(horizontal: false, vertical: true).padding(.leading, OptionLayout.captionInset)
                 }
             }
             // Change Dolby Vision profile 7 to 8.1 (#582, D-429): off by default; needs dovi_tool. The greyed reason is the worker's own.
@@ -108,7 +107,7 @@ struct HDRToggles: View {
                     help: "Measures each scene's brightness and adds HDR10+ data. The picture is not re-encoded and any Dolby Vision is kept.")
                 // HDR10+ is always made by measuring.
                 Text(Self.measuredNote).font(.caption).foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true).padding(.leading, 20)
+                    .fixedSize(horizontal: false, vertical: true).padding(.leading, OptionLayout.captionInset)
             }
             // Strip HDR10+ dynamic metadata.
             if shown.removeHDR10Plus {

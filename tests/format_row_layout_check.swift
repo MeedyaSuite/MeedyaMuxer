@@ -127,6 +127,16 @@ let everyFormat = videoFormats + ["M4A", "MP3", "FLAC", "OGG", "OPUS", "WAV"]
         check("ready", formats: videoFormats, width: CGFloat(width), reading: false)
         check("every-format", formats: everyFormat, width: CGFloat(width), reading: false)
     }
+    // The column rule of the option grid: 1 column when narrow, more when wide, never fewer than 1.
+    expect(OptionGrid.columnCount(width: 0) == 1, "zero width gives one column")
+    expect(OptionGrid.columnCount(width: 299) == 1, "narrower than a column gives one column")
+    expect(OptionGrid.columnCount(width: 300) == 1, "exactly one column")
+    expect(OptionGrid.columnCount(width: 616) == 2, "two columns fit in 616")
+    expect(OptionGrid.columnCount(width: 615) == 1, "two columns do not fit in 615")
+    expect(OptionGrid.columnCount(width: 932) == 3, "three columns fit in 932")
+    expect(OptionGrid.columnCount(width: .infinity) == 1, "an unreal width gives one column")
+    expect(OptionGrid.columnWidth(width: 2000, count: 2) == OptionLayout.maxColumnWidth, "a column never grows past the maximum")
+    expect(OptionGrid.columnWidth(width: 616, count: 2) == 300, "two columns share the width")
     print(failures == 0 ? "PASSED" : "FAILED")
     exit(failures == 0 ? 0 : 1)
 }

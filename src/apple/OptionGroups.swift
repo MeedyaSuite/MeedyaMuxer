@@ -38,6 +38,15 @@ enum OptionGroup: String, CaseIterable {
     /// The headings that are open the first time the panel is shown; the rest are closed and say how many choices are on.
     static let openAtFirst: Set<OptionGroup> = [.subtitles]
 
+    /// The line at the top of the Batch Defaults panel: what the defaults do, and (only when some files have their own options) how many.
+    /// `own` is the number of files with their own options; `total` is all the input files.
+    static func scopeLine(own: Int, total: Int) -> String {
+        let base = "These apply to every file without its own options."
+        // Nothing more to say while every file follows the defaults.
+        guard own > 0 else { return base }
+        return base + " (\(own) of \(total) file\(total == 1 ? " has its" : "s have their") own options.)"
+    }
+
     /// What a closed heading says: how many choices are on, and how many of them differ from Settings (D-525).
     /// `on` counts the choices that are ticked and apply; `changed` counts those that differ from the Settings or built-in value.
     static func summary(on: Int, changed: Int) -> String {

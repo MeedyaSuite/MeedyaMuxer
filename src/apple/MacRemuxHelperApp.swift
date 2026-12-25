@@ -11767,12 +11767,10 @@ struct MacRemuxHelperApp: App {
         if !workflow.sources.isEmpty {
             // GroupBox draws a titled panel (title comes from the label: closure at the end).
             GroupBox {
-                // How many files have no personal override and so follow the batch defaults.
-                let count = workflow.sources.count - workflow.overrides.count
                 // Vertical stack inside the box.
                 VStack(alignment: .leading, spacing: 8) {
                     // Plain count sentence for the user.
-                    Text("\(count) of \(workflow.sources.count) input files use these defaults.")
+                    Text(OptionGroup.scopeLine(own: workflow.overrides.count, total: workflow.sources.count))
                         // Caption size.
                         .font(.caption)
                         // Grey, secondary.

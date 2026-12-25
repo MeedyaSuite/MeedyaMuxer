@@ -76,33 +76,27 @@ struct QueueOptionControls: View {
     }
 
     /// A checkbox bound to one on/off choice, disabled and unticked (but never changed) when the rules say it cannot apply.
-    /// The caption under it appears only when the rules have text for it.
+    /// The caption under it appears only when the rules have text for it. `level` is 1 for a sub-option (one fixed step in).
     @ViewBuilder private func option(_ entry: OptionTextEntry, _ key: WritableKeyPath<QueueOptions, Bool>, _ rule: RemuxOption,
-                                     help: String, indented: Bool = false) -> some View {
+                                     help: String, level: Int = 0) -> some View {
         let answer = judge(rule) // what the rules say for this option
         // Toggle plus optional caption.
         VStack(alignment: .leading, spacing: 2) {
-            // Read: the stored choice, shown unticked while the option cannot apply. Write: only the person's own click.
-            // The tick box and its small 'i' note side by side (D-530).
-            HStack(spacing: 6) {
+            // The tick box on the left and its 'i' note in the shared right-hand column (D-530).
+            OptionRowLine(level: level, control: {
                 Toggle(entry.title, isOn: Binding(get: { options[keyPath: key] && answer.enabled },
                                                   set: { options[keyPath: key] = $0 }))
                     // The reason is the tooltip while the option is greyed; otherwise the ordinary help.
                     .help(answer.tooltip ?? help)
                     // Greyed when the rules say nothing can change; the stored choice is not touched.
                     .disabled(!answer.enabled)
+            }, info: {
                 // The 'i' note with the technical name; never greyed, so the reason and the note can always be read.
                 OptionInfoButton(entry: entry)
-            }
+            })
             // A caption appears only when the rules have text for it (a reason, or a note when the app cannot tell).
-            if let text = answer.caption {
-                Text(text).font(.caption).foregroundStyle(.secondary)
-                    // Wrap long reasons instead of cutting them off; line the text up under the checkbox label.
-                    .fixedSize(horizontal: false, vertical: true).padding(.leading, 20)
-            }
+            if let text = answer.caption { OptionCaptionLine(text: text, level: level) }
         }
-        // The dependent options (AAC changes, artwork, previews) sit slightly in from their parent.
-        .padding(.leading, indented ? 16 : 0)
     }
 
     /// The caption lines for the two CEA checkboxes: one line when both say the same, else one line each, named.
@@ -163,46 +157,32 @@ struct QueueOptionControls: View {
         }
     }
 
-    /// The two CEA checkboxes with their shared lines (embedded in MKV, separate tracks in MP4 and MOV).
+    /// The two CEA checkboxes with their shared lines (embedded in MKV, separate tracks in MP4 and MOV), one under the other
+    /// and one fixed step in under "Keep Subtitles and Captions".
     @ViewBuilder private var captionControls: some View {
         let mkv = options.format == "MKV" // MKV writes captions into the video; the others make separate tracks
         let first = judge(.cea608), second = judge(.cea708) // each kind is judged on its own
-        // The two caption checkboxes side by side, each with its 'i' note.
-        HStack(spacing: 12) {
-            // CEA-608: shown unticked and greyed when the rules say it cannot add anything for this file.
-            HStack(spacing: 6) {
-                Toggle(OptionText.cea608.title,
-                       isOn: Binding(get: { options.cea608 && first.enabled }, set: { options.cea608 = $0 }))
-                    .disabled(!first.enabled)
-                    .help(first.tooltip ?? (mkv
-                          ? "Generate captions from text subtitles and write them into the copied video. Existing captions are protected."
-                          : "Create separate MP4 or MOV caption tracks from eligible subtitles. Requires GStreamer."))
-                // The 'i' note.
-                OptionInfoButton(entry: OptionText.cea608)
-            }
-            // CEA-708: judged on its own, so a file with English 608 only can still be offered 708.
-            HStack(spacing: 6) {
-                Toggle(OptionText.cea708.title,
-                       isOn: Binding(get: { options.cea708 && second.enabled }, set: { options.cea708 = $0 }))
-                    .disabled(!second.enabled)
-                    .help(second.tooltip ?? (mkv
-                          ? "Generate captions from text subtitles and write them into the copied video. Existing captions are protected."
-                          : "Create separate MP4 or MOV caption tracks from eligible subtitles. Requires GStreamer."))
-                // The 'i' note.
-                OptionInfoButton(entry: OptionText.cea708)
-            }
-        }
-        .padding(.leading, 16)
+        let how = mkv
+            ? "Generate captions from text subtitles and write them into the copied video. Existing captions are protected."
+            : "Create separate MP4 or MOV caption tracks from eligible subtitles. Requires GStreamer."
+        // CEA-608: shown unticked and greyed when the rules say it cannot add anything for this file.
+        OptionRowLine(level: 1, control: {
+            Toggle(OptionText.cea608.title, isOn: Binding(get: { options.cea608 && first.enabled }, set: { options.cea608 = $0 }))
+                .disabled(!first.enabled)
+                .help(first.tooltip ?? how)
+        }, info: { OptionInfoButton(entry: OptionText.cea608) })
+        // CEA-708: judged on its own, so a file with English 608 only can still be offered 708.
+        OptionRowLine(level: 1, control: {
+            Toggle(OptionText.cea708.title, isOn: Binding(get: { options.cea708 && second.enabled }, set: { options.cea708 = $0 }))
+                .disabled(!second.enabled)
+                .help(second.tooltip ?? how)
+        }, info: { OptionInfoButton(entry: OptionText.cea708) })
         // The shared reason or note lines, shown only when the rules have text.
-        ForEach(ceaCaptions, id: \.self) { text in
-            Text(text).font(.caption).foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true).padding(.leading, 16)
-        }
+        ForEach(ceaCaptions, id: \.self) { text in OptionCaptionLine(text: text, level: 1) }
         // The MKV limits are worth saying only while at least one of the two can be used.
         if mkv && (first.enabled || second.enabled) {
             // Limits of embedding captions into MKV video.
-            Text("Up to 6 CEA-708 services and 2 CEA-608 channels. The full scan protects existing CEA.")
-                .font(.caption).foregroundStyle(.secondary).padding(.leading, 16)
+            OptionCaptionLine(text: "Up to 6 CEA-708 services and 2 CEA-608 channels. The full scan protects existing CEA.", level: 1)
         }
     }
 
@@ -222,55 +202,61 @@ struct QueueOptionControls: View {
     /// Keep subtitles and the two caption options.
     @ViewBuilder private var subtitleOptions: some View {
         // Keep subtitle and caption tracks (text is converted for MP4/MOV; bitmap subtitles are kept as sidecars).
-        option(OptionText.keepSubtitles, \.includeSubtitles, .keepSubtitles,
-               help: "Copy supported subtitle and caption tracks, convert text for MP4 or MOV and retain bitmap sidecars. Captions embedded in copied video stay with the video.")
-        // CEA-608 and CEA-708 caption checkboxes.
-        captionControls
+        // The parent and its caption options are one block, so a column break never separates them.
+        VStack(alignment: .leading, spacing: 5) {
+            option(OptionText.keepSubtitles, \.includeSubtitles, .keepSubtitles,
+                   help: "Copy supported subtitle and caption tracks, convert text for MP4 or MOV and retain bitmap sidecars. Captions embedded in copied video stay with the video.")
+            // CEA-608 and CEA-708 caption checkboxes.
+            captionControls
+        }
     }
 
     /// The HDR options, hidden for callers that do not offer them and while no file has been read yet (#709).
     @ViewBuilder private var hdrOptions: some View {
         // HDR section, hidden for callers that do not offer it and while no file has been read yet (#709).
         if showsHDR && !hdrVideos.isEmpty {
-            // Section heading: HDR changes never re-encode the picture.
-            Text("Video HDR (copied video, no re-encode)")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .padding(.top, 4)
-            // The HDR options that fit the files (hidden when they cannot apply, D-549); each is judged by the same rules as the other options.
-            HDRToggles(choices: $options.hdr,
-                       available: { judge(.hdr($0)).enabled },
-                       reason: { judge(.hdr($0)).tooltip }, videos: hdrVideos,
-                       everyTrack: options.effectiveHDRAddScope == HDRAddScope.every,
-                       measureEveryScene: options.measureEveryScene,
-                       caption: { judge(.hdr($0)).caption })
-            // Measure every scene (D-552): offered only when a plain HDR10 picture could take either route.
-            if hdrVideos.contains(where: { $0.facts.eligible.contains("dv-from-hdr10") && $0.facts.eligible.contains("dv-from-measured") }) {
-                Toggle("Measure every scene for Dolby Vision from HDR10", isOn: $options.measureEveryScene)
-                    .help("Takes about 20 minutes for a 2-hour 4K film. Measured by MeedyaMuxer, not the film-maker's own data. Starts from the Settings choice.")
-            }
-            // Where "Add Dolby Vision" reaches; shown only when some file has two or more video tracks (D-362).
-            if let offer = addScopeOffer {
-                // Empty follows the Settings choice; a file's own options copy what is chosen here.
-                Picker("Add Dolby Vision to", selection: Binding(
-                    get: { options.hdrAddScope ?? "setting" },
-                    set: { options.hdrAddScope = $0 == "setting" ? nil : $0 })) {
-                    Text("Use setting (\(HDRAddScope.title(HDRAddScope.all.contains(settingScope) ? settingScope : HDRAddScope.main)))").tag("setting")
-                    ForEach(HDRAddScope.all, id: \.self) { Text(HDRAddScope.title($0)).tag($0) }
-                }
-                .disabled(!offer.enabled)
-                .help(offer.tooltip ?? "The main video is the first video track, the one players show. Removals are not affected. Each extra track makes the job longer.")
-                // The reason when it is greyed.
-                if let why = offer.caption {
-                    Text(why).font(.caption).foregroundStyle(.secondary).padding(.leading, 16)
-                }
-            }
-            // Warn when a requested conversion needs a helper program that is not installed.
-            if hdrToolsMissing {
-                // Says the tools are offered for install on a single job and skipped in queued runs.
-                Text("dovi_tool and hdr10plus_tool are offered for install when a job needs them; a queue asks once. A Dolby Vision 7 to 8.1 change whose tool is missing stops and saves nothing; other conversions are skipped.")
+            // All the HDR choices are one block.
+            VStack(alignment: .leading, spacing: 5) {
+                // Section heading: HDR changes never re-encode the picture.
+                Text("Video HDR (copied video, no re-encode)")
                     .font(.caption)
                     .foregroundStyle(.secondary)
+                    .padding(.top, 4)
+                // The HDR options that fit the files (hidden when they cannot apply, D-549); each is judged by the same rules as the other options.
+                HDRToggles(choices: $options.hdr,
+                           available: { judge(.hdr($0)).enabled },
+                           reason: { judge(.hdr($0)).tooltip }, videos: hdrVideos,
+                           everyTrack: options.effectiveHDRAddScope == HDRAddScope.every,
+                           measureEveryScene: options.measureEveryScene,
+                           caption: { judge(.hdr($0)).caption })
+                // Measure every scene (D-552): offered only when a plain HDR10 picture could take either route.
+                if hdrVideos.contains(where: { $0.facts.eligible.contains("dv-from-hdr10") && $0.facts.eligible.contains("dv-from-measured") }) {
+                    Toggle("Measure every scene for Dolby Vision from HDR10", isOn: $options.measureEveryScene)
+                        .help("Takes about 20 minutes for a 2-hour 4K film. Measured by MeedyaMuxer, not the film-maker's own data. Starts from the Settings choice.")
+                }
+                // Where "Add Dolby Vision" reaches; shown only when some file has two or more video tracks (D-362).
+                if let offer = addScopeOffer {
+                    // Empty follows the Settings choice; a file's own options copy what is chosen here.
+                    Picker("Add Dolby Vision to", selection: Binding(
+                        get: { options.hdrAddScope ?? "setting" },
+                        set: { options.hdrAddScope = $0 == "setting" ? nil : $0 })) {
+                        Text("Use setting (\(HDRAddScope.title(HDRAddScope.all.contains(settingScope) ? settingScope : HDRAddScope.main)))").tag("setting")
+                        ForEach(HDRAddScope.all, id: \.self) { Text(HDRAddScope.title($0)).tag($0) }
+                    }
+                    .disabled(!offer.enabled)
+                    .help(offer.tooltip ?? "The main video is the first video track, the one players show. Removals are not affected. Each extra track makes the job longer.")
+                    // The reason when it is greyed.
+                    if let why = offer.caption {
+                        OptionCaptionLine(text: why, level: 0)
+                    }
+                }
+                // Warn when a requested conversion needs a helper program that is not installed.
+                if hdrToolsMissing {
+                    // Says the tools are offered for install on a single job and skipped in queued runs.
+                    Text("dovi_tool and hdr10plus_tool are offered for install when a job needs them; a queue asks once. A Dolby Vision 7 to 8.1 change whose tool is missing stops and saves nothing; other conversions are skipped.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
             }
         }
     }
@@ -278,12 +264,14 @@ struct QueueOptionControls: View {
     /// The extra sound copies (AAC, ALAC, FLAC, IAMF).
     @ViewBuilder private var soundOptions: some View {
         // Add an AAC copy of one compatible source per language and role; originals are kept.
-        option(OptionText.aac, \.aac, .aac,
-               help: "Pick one compatible AAC source per language and audio role. Prefer more channels, then lossless. Original tracks are kept.")
-        // Allow sample-rate reduction, reduced encoder input precision or speaker relabelling for the AAC copy; indented as a child of the AAC option.
-        option(OptionText.audioChanges, \.audioChanges, .audioChanges,
-               help: "Allow lower sample rate, reduced encoder input precision or speaker relabelling. Use Advanced to approve a downmix.",
-               indented: true)
+        VStack(alignment: .leading, spacing: 5) {
+            option(OptionText.aac, \.aac, .aac,
+                   help: "Pick one compatible AAC source per language and audio role. Prefer more channels, then lossless. Original tracks are kept.")
+            // Allow sample-rate reduction, reduced encoder input precision or speaker relabelling for the AAC copy; a child of the AAC option.
+            option(OptionText.audioChanges, \.audioChanges, .audioChanges,
+                   help: "Allow lower sample rate, reduced encoder input precision or speaker relabelling. Use Advanced to approve a downmix.",
+                   level: 1)
+        }
         // Add an ALAC (Apple Lossless) copy of an eligible lossless track.
         option(OptionText.alac, \.addALAC, .alac,
                help: "Add ALAC from eligible lossless audio and keep the original track.")
@@ -314,21 +302,21 @@ struct QueueOptionControls: View {
     /// Tags, library files, catalog lookup, artwork and previews.
     @ViewBuilder private var tagsOptions: some View {
         // Package: native tags plus library sidecar files beside the output (MKV tagging needs MKVToolNix).
-        option(OptionText.package, \.package, .package,
-               help: "Embed native tags and save library files beside the output. MKV tagging requires MKVToolNix.")
-        // Group of options that depend on the package, indented as a block.
+        // The package option and the ones that depend on it are one block.
         VStack(alignment: .leading, spacing: 5) {
+            option(OptionText.package, \.package, .package,
+                   help: "Embed native tags and save library files beside the output. MKV tagging requires MKVToolNix.")
+            // The options that depend on the package sit one fixed step in.
             // Search a provider and review its matches before applying one.
             option(OptionText.lookup, \.lookup, .lookup,
-                   help: "Search a provider and review its matches before applying one.")
+                   help: "Search a provider and review its matches before applying one.", level: 1)
             // Download artwork from the selected match.
             option(OptionText.catalogArtwork, \.catalogArtwork, .catalogArtwork,
-                   help: "Download available artwork from the selected catalog match.")
+                   help: "Download available artwork from the selected catalog match.", level: 1)
             // Create JPEG preview images used for seeking in Jellyfin (HDR is tone mapped).
             option(OptionText.trickplay, \.trickplay, .trickplay,
-                   help: "Create SDR JPEG previews for seeking in Jellyfin, including tone mapping compatible HDR video.")
+                   help: "Create SDR JPEG previews for seeking in Jellyfin, including tone mapping compatible HDR video.", level: 1)
         }
-        .padding(.leading, 16)
     }
 
     /// The rule that judges each yes/no choice, by field name. A choice with no entry always applies.
@@ -371,7 +359,7 @@ struct QueueOptionControls: View {
         let body = content()
         return DisclosureGroup(isExpanded: openBinding(group)) {
             // The choices, a little in from the heading.
-            VStack(alignment: .leading, spacing: 5) { body }.padding(.top, 4)
+            OptionGrid { body }.padding(.top, 4)
         } label: {
             // Heading and summary read as one item for VoiceOver.
             HStack(spacing: 8) {

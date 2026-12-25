@@ -108,3 +108,28 @@ class PanelAndMemory(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class SharedOptionLayout(unittest.TestCase):
+    """Every group uses one layout helper, so ticks, labels and 'i' buttons line up the same way in each (build 102 report)."""
+
+    def test_every_row_uses_the_shared_helpers(self):
+        hdr = (ROOT / 'src' / 'apple' / 'HDRToggles.swift').read_text(encoding='utf-8')
+        self.assertIn('OptionRowLine(', CONTROLS)
+        self.assertIn('OptionRowLine(', hdr)
+        # The group content is one OptionGrid, and no hand-made indent of 16 is left.
+        self.assertIn('OptionGrid { body }', CONTROLS)
+        self.assertNotIn('.padding(.leading, 16)', CONTROLS)
+        # No loose tick-plus-'i' row built by hand.
+        self.assertNotIn('HStack(spacing: 6) {\n                Toggle', CONTROLS)
+        self.assertNotIn('HStack(spacing: 6) {\n            Toggle', hdr)
+
+    def test_scope_wording(self):
+        self.assertIn('OptionGroup.scopeLine(', MAIN)
+        self.assertNotIn('use these defaults', MAIN)
+
+    def test_blocks_keep_children_with_their_parent(self):
+        # The grid places whole blocks; a parent and its sub-options are wrapped in one VStack in every group.
+        self.assertIn('struct OptionGrid: Layout', (ROOT / 'src' / 'apple' / 'OptionColumns.swift').read_text(encoding='utf-8'))
+        self.assertIn('The parent and its caption options are one block', CONTROLS)
+        self.assertIn('The package option and the ones that depend on it are one block', CONTROLS)
