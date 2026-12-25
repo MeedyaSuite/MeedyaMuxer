@@ -1491,6 +1491,40 @@ struct WebOptimisedBadge: Decodable, Equatable {
     }
 }
 
+/// Asks the worker how long clips play (`--clip-facts`, D-536). The decoding of the answer is JoinClipRows.decode, which a check tests.
+enum ClipFactsReader {
+    /// Runs the worker once for all the files, off the main actor so the window never waits.
+    /// - Parameters:
+    ///   - files: the clip files.
+    ///   - script: the worker script.
+    /// - Returns: each file's state by its path text; empty when the worker could not run, ended with an error or timed out.
+    static func read(_ files: [URL], script: URL) async -> [String: ClipFactsState] {
+        await Task.detached {
+            // The worker is a child process of the system Python 3.
+            let worker = Process()
+            // Its standard output comes back through this pipe.
+            let pipe = Pipe()
+            worker.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
+            // -B: no .pyc files; -X faulthandler: traceback on a crash; then the script, its mode flag and the file paths.
+            worker.arguments = ["-B", "-X", "faulthandler", script.path, "--clip-facts"] + files.map(\.path)
+            // The app's own environment for the worker.
+            worker.environment = FFmpegChoiceSetting.workerBase()
+            worker.standardOutput = pipe
+            worker.standardError = FileHandle.nullDevice
+            do { try worker.run() } catch { return [:] }
+            // A stalled volume must not hang the reading for ever: stop the worker after 20 seconds for each file (at most two minutes).
+            DispatchQueue.global().asyncAfter(deadline: .now() + min(20 * Double(files.count), 120)) { if worker.isRunning { worker.terminate() } }
+            // Close our copy of the write end so reading reaches end-of-file when the worker exits.
+            try? pipe.fileHandleForWriting.close()
+            let data = pipe.fileHandleForReading.readDataToEndOfFile()
+            worker.waitUntilExit()
+            // A failed worker gives no answers.
+            guard worker.terminationStatus == 0 else { return [:] }
+            return JoinClipRows.decode(data)
+        }.value
+    }
+}
+
 /// What examining one track's sound for Auro-3D found: "detected", "not found" or "not checked".
 private struct AuroState: Decodable {
     // Track number.
@@ -2809,6 +2843,8 @@ final class Workflow: ObservableObject, ListUndoSource {
     @Published fileprivate var joinAuroUnread: Set<URL> = []
     // The "Web optimised" badge of each joined clip's file (read-only; only files where it applies have one).
     @Published fileprivate var joinWebOptimised: [URL: WebOptimisedBadge] = [:]
+    // What the worker said about each joined clip's playing time (D-536); a file missing here has not been asked about yet.
+    @Published fileprivate var joinClipFacts: [URL: ClipFactsState] = [:]
     // What examining each file's sound for Auro-3D found, for both Joining and Remuxing: a state for each track
     // that could carry it. A file in auroUnchecked could not be examined at all.
     @Published fileprivate var auroDetection: [URL: [Int: String]] = [:]
@@ -7684,6 +7720,8 @@ final class Workflow: ObservableObject, ListUndoSource {
         joinList.append(contentsOf: added)
         // Select the first clip if none is selected.
         if joinSelection == nil { joinSelection = joinList.first?.id }
+        // Read how long each clip plays, for the row text and the total (D-536); this never blocks the window.
+        readClipFacts(added.map(\.url))
         // Read which Auro-3D tracks each clip has.
         readAuroTracks(added.map(\.url))
         // Start detecting Auro-3D in them.
@@ -7777,10 +7815,35 @@ final class Workflow: ObservableObject, ListUndoSource {
         joinRanges = [:]
         // Forget the Auro-3D track choices.
         joinAuro = [:]
+        // Forget the playing times.
+        joinClipFacts = [:]
         // Nothing selected.
         joinSelection = nil
         // Stop Auro-3D checks for the removed files.
         releaseAuroChecks(removed)
+    }
+
+    /// Ask the worker how long each of these clips plays and show it on the clip rows (D-536, #699).
+    /// The files show "reading the length…" until the worker answers; the answer comes back off the main thread, so the window stays usable.
+    /// A file the worker cannot read, or a worker that gives no answer, shows "length unknown" and is mentioned in one line under the list.
+    fileprivate func readClipFacts(_ files: [URL]) {
+        // Nothing to ask, or no worker: leave the rows without a length.
+        guard !files.isEmpty, let script = engine else { return }
+        // Only files not yet answered are asked about (the same file added twice is asked once).
+        let wanted = Array(Set(files)).filter { joinClipFacts[$0] == nil }
+        // Every file asked about shows as being read.
+        for file in wanted { joinClipFacts[file] = .reading }
+        // Nothing new to ask.
+        guard !wanted.isEmpty else { return }
+        // Ask in the background; the answers are stored back on the main actor.
+        Task {
+            // The worker's answers by file path.
+            let answers = await ClipFactsReader.read(wanted, script: script)
+            // Each file gets its answer, or "unreadable" when the worker said nothing about it.
+            for file in wanted {
+                joinClipFacts[file] = answers[file.path] ?? .unreadable("The worker gave no answer.")
+            }
+        }
     }
 
     /// Read which tracks of these files can be treated as Auro-3D.
@@ -12103,6 +12166,25 @@ struct MacRemuxHelperApp: App {
         }
     }
 
+    /// The total playing time of the joined file and, when some clips could not be read, one plain line saying so (D-536, #699).
+    /// Nothing shows for an empty list or while the worker is still reading a length.
+    @ViewBuilder private var joinLengthLines: some View {
+        // Each clip's state and typed range, in list order; a clip not asked about yet counts as being read.
+        let rows = workflow.joinList.map { entry in
+            (state: workflow.joinClipFacts[entry.url] ?? ClipFactsState.reading, start: workflow.joinRanges[entry.id]?.start ?? "",
+             end: workflow.joinRanges[entry.id]?.end ?? "")
+        }
+        let unit = TrimUnit(jobText: workflow.joinUnit)
+        // The total line.
+        if let total = JoinClipRows.totalLine(rows: rows, unit: unit) {
+            Text(total).font(.callout).monospacedDigit().foregroundStyle(.secondary)
+        }
+        // The line about clips that could not be read.
+        if let skipped = JoinClipRows.unreadableLine(count: JoinClipRows.unreadableCount(rows.map(\.state))) {
+            Text(skipped).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
     /// Changing between time and frame entry asks first, then clears typed values in both tabs, which would otherwise change meaning.
     /// Binding for the Time/Frame choice in Joining.
     private var joinUnitChoice: Binding<String> {
@@ -12176,6 +12258,16 @@ struct MacRemuxHelperApp: App {
                                 .font(.caption).foregroundStyle(.secondary).lineLimit(1)
                                 // ...middle cut.
                                 .truncationMode(.middle)
+                            // The clip's playing time, and what the typed Start and End keep of it (D-536), once the worker has been asked.
+                            if let state = workflow.joinClipFacts[clip] {
+                                // Small and grey, like the folder line; the digits do not jump about as they change.
+                                Text(JoinClipRows.rowText(state: state, start: workflow.joinRanges[entry.id]?.start ?? "",
+                                                          end: workflow.joinRanges[entry.id]?.end ?? "", unit: TrimUnit(jobText: workflow.joinUnit)))
+                                    .font(.caption).monospacedDigit().foregroundStyle(.secondary).lineLimit(1)
+                                    // VoiceOver reads it as the clip's length.
+                                    .accessibilityLabel("Length: " + JoinClipRows.rowText(state: state, start: workflow.joinRanges[entry.id]?.start ?? "",
+                                                                                          end: workflow.joinRanges[entry.id]?.end ?? "", unit: TrimUnit(jobText: workflow.joinUnit)))
+                            }
                             // The "Web optimised" badge for this clip, when it applies (read-only; nothing is changed).
                             if let badge = workflow.joinWebOptimised[clip] {
                                 // Same small badge as the Properties tab, with the tooltip and VoiceOver explanation.
@@ -12332,6 +12424,8 @@ struct MacRemuxHelperApp: App {
                         .allowsHitTesting(false)
                 }
             }
+            // The total playing time under the list, and one plain line when some clips could not be read (D-536).
+            joinLengthLines
             // Row: unit choice on the left, trim buttons on the right.
             HStack {
                 // Segmented choice between times and frame numbers; joinUnitChoice asks, then clears typed values in both tabs when changed.
