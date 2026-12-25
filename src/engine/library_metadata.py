@@ -6263,6 +6263,36 @@ def publish_flat_package(staging, output, media_name, publish_media=None, note=N
             continue
         # Remember the final name for this staged item.
         names[item.name] = name
+    # Two staged files can end up with ONE final name (for example "fanart.jpg", which becomes "<name>-fanart.jpg", and a staged
+    # "<name>-fanart.jpg" of its own). The name is published once: the file already named after the media wins, otherwise the
+    # first by name. The other is dropped from the list but still counted as that final name, so the manifest stays right.
+    same_name = []
+    # Group the staged names by the final name they would get.
+    by_final = {}
+    # Every staged name that will be published.
+    for staged_name, final_name in names.items():
+        # Add it to its group.
+        by_final.setdefault(final_name, []).append(staged_name)
+    # Only the groups with more than one file need a decision.
+    for final_name, group in by_final.items():
+        # One file: nothing to do.
+        if len(group) < 2:
+            # Next group.
+            continue
+        # The file that already carries the final name first, then the others in name order.
+        group.sort(key=lambda staged_name: (staged_name != final_name, staged_name))
+        # The first is published; the rest are not.
+        for dropped in group[1:]:
+            # Not published again.
+            del names[dropped]
+            # Not swapped in either.
+            swaps.pop(dropped, None)
+            # Nor a folder swap.
+            dir_swaps.pop(dropped, None)
+            # Still listed in the manifest under the one name that is published.
+            kept_names[dropped] = final_name
+        # Named in the Run Log.
+        same_name.append(final_name)
     # Old pictures of the same role and name but another file type (for example an old poster.png beside a new poster.jpg) are no longer used (D-380).
     different_type = []
     # Only pictures fetched by this run's lookup have an old twin.
@@ -6288,7 +6318,8 @@ def publish_flat_package(staging, output, media_name, publish_media=None, note=N
     # The staged picture names, before they are rewritten, so only pictures are listed as replaced pictures.
     staged_art = set(manifest['artwork'])
     # Rewrite the manifest's file lists with the final names.
-    manifest['artwork'] = [names.get(name) or kept_names[name] for name in manifest['artwork']]
+    # dict.fromkeys keeps the order and lists a name once, even when two staged pictures share a final name.
+    manifest['artwork'] = list(dict.fromkeys(names.get(name) or kept_names[name] for name in manifest['artwork']))
     # Old misnamed season pictures from an earlier run of this media file (named in its earlier manifest) are not used any more.
     unused = []
     # The earlier manifest of this media file, if any.
@@ -6398,10 +6429,12 @@ def publish_flat_package(staging, output, media_name, publish_media=None, note=N
                 try:
                     publish_sidecar(item, target)
                 # A season picture that appeared a moment ago is kept too; any other clash is an error.
-                except FileExistsError:
-                    # Re-raise for everything but a season picture.
+                except FileExistsError as clash:
+                    # Anything but a season picture is a real clash: say in plain words which file, and keep the original error attached.
                     if not season_art.fullmatch(old):
-                        raise
+                        # The message is shown to the person, so it names the file and says what it means.
+                        raise FileExistsError(clash.errno, f'The destination folder already has a file named "{name}" that does not '
+                                              'belong to this title, so it was not replaced and the package was not published') from clash
                     # Kept, and never in `published`.
                     kept.append(name)
                 # Published by this run: remember it for a possible undo.
@@ -6447,8 +6480,12 @@ def publish_flat_package(staging, output, media_name, publish_media=None, note=N
                 pass
         # Say what was replaced, kept or no longer used (the Run Log lines, when the caller gave one).
         if note and earlier_run:
-            # Names only.
-            say(f'Replaced {len(earlier_run)} files from an earlier run: ' + ', '.join(sorted(earlier_run)) + '.')
+            # Names only, each once.
+            say(f'Replaced {len(set(earlier_run))} files from an earlier run: ' + ', '.join(sorted(set(earlier_run))) + '.')
+        # Two files of this run had the same name: said once, so nothing looks missing.
+        if note and same_name:
+            # Sentence.
+            say('Two files of this package had the same name, so it was published once: ' + ', '.join(sorted(same_name)) + '.')
         # The same note lines for pictures and season pictures.
         if note:
             # Replaced.
