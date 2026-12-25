@@ -27,7 +27,7 @@ class AppWiring(unittest.TestCase):
     # Scenario: "Use MKV" works for a check made beside a running queue and says so in words when it cannot start (S-4).
     def test_use_mkv_beside_a_queue(self):
         use = body('func useMKVForJoin()')
-        self.assertIn('!running || queueRunning', use)
+        self.assertIn('!running || (queueRunning && joinRerunBesideQueue)', use)
         self.assertIn('status = "The clips cannot be checked again just now', use)
 
     # Scenario: a join brought back from the queue reads its clip lengths again (M-6).
