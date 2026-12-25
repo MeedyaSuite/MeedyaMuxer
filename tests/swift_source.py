@@ -15,6 +15,10 @@ APP_FILES = ('MacRemuxHelperApp.swift', 'QueueOptions.swift', 'QueueInspection.s
              'OptionControls.swift', 'FileOptionsEditor.swift', 'InputFileRow.swift', 'QueuePane.swift', 'OptionResolver.swift', 'OptionDefaults.swift', 'OptionGroups.swift', 'FileReadiness.swift', 'OptionText.swift', 'OptionColumns.swift', 'HDROptions.swift', 'DroppedFiles.swift', 'InputRowParts.swift', 'ListUndo.swift', 'JoinChecking.swift', 'ClipLengths.swift', 'TrimText.swift', 'JoinRefusal.swift', 'JoinAlerts.swift', 'JoinReview.swift', 'KeptPart.swift', 'JoinClipRows.swift')
 
 
+# The Look Up & Tag window and the cover picture row (J16, J17), kept on their own line so a change elsewhere does not clash.
+APP_FILES = APP_FILES + ('EngineLines.swift', 'EngineCall.swift', 'CoverRules.swift', 'CoverPicture.swift', 'LookUpModel.swift', 'LookUpSession.swift', 'LookUpWindow.swift')
+
+
 def app_source() -> str:
     """Return the text of the app file and every file split out of it, joined with newlines."""
     return '\n'.join((APPLE / name).read_text(encoding='utf-8') for name in APP_FILES)
