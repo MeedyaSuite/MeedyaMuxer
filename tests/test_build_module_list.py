@@ -77,6 +77,33 @@ class BuildListTests(unittest.TestCase):
         # Fails with the list of missing module files.
         self.assertEqual(missing, [], f'not copied by BuildApp.command: {missing}')
 
+    # Scenario: build a folder from ONLY the files in BuildApp.command's list (like the app's Resources folder) and import
+    # remux_helper from it in a fresh Python that sees no other source folder. A failure means the built app's worker
+    # would stop at start-up with ModuleNotFoundError (the build-105 fault with subtitle_files).
+    def test_worker_imports_from_a_folder_made_only_of_the_copy_list(self):
+        # Standard-library helpers for the temporary folder and the child Python.
+        import subprocess, shutil, tempfile
+        # Whole build script as text.
+        build = (ROOT / 'BuildApp.command').read_text(encoding='utf-8')
+        # The listed names.
+        listed = re.search(r'cp "\$engine_src"/\{([^}]*)\}', build).group(1).split(',')
+        # A temporary folder standing in for the app's Resources folder.
+        folder = Path(tempfile.mkdtemp())
+        try:
+            # Copy only the listed files.
+            for name in listed:
+                shutil.copy2(SRC / 'engine' / name, folder / name)
+            # The subtitle writer package is copied as a folder too.
+            shutil.copytree(SRC / 'engine' / 'subtitle_writer', folder / 'subtitle_writer', ignore=shutil.ignore_patterns('tests', '__pycache__'))
+            # Python 3 -I ignores the environment and the current folder; the folder is put on the path by hand.
+            done = subprocess.run(['/usr/bin/python3', '-I', '-c', 'import sys; sys.path.insert(0, sys.argv[1]); import remux_helper, library_metadata', str(folder)],
+                                  capture_output=True, text=True, cwd=str(folder))
+            # Import must succeed.
+            self.assertEqual(done.returncode, 0, done.stderr[-600:])
+        finally:
+            # Remove only the temporary folder this test made.
+            shutil.rmtree(folder, ignore_errors=True)
+
     # Scenario: find the swiftc line that builds MacRemuxHelperApp, and check
     # EditionFilterSheet.swift is compiled in, every listed Swift file exists,
     # and the Python helpers the sheet calls are copied too. A failure means the
