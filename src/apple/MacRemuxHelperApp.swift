@@ -12188,6 +12188,12 @@ struct MacRemuxHelperApp: App {
         #endif
     }
 
+    // Opens the trim player on a clip: selects it so the player opens on it, then shows the sheet (the row's Trim… button and its menu item).
+    private func openTrim(_ entry: JoinClip) {
+        workflow.joinSelection = entry.id
+        workflow.trimming = TrimTarget(id: entry.id)
+    }
+
     // Which Start or End box of the Joining list has the keyboard, so its notes wait until the person has left it (D-540).
     @FocusState private var joinFocus: JoinBoxFocus?
 
@@ -12434,20 +12440,40 @@ struct MacRemuxHelperApp: App {
                                     .fixedSize(horizontal: false, vertical: true)
                             }
                         }
+                        // The name column never gets narrower than this, so the row's buttons fold into the menu first.
+                        .frame(minWidth: 160, alignment: .leading)
                         // Gap.
                         Spacer()
-                        // Scissors button opening the trim player for this clip.
-                        Button {
-                            // Selects the clip so the player opens on it.
-                            workflow.joinSelection = entry.id
-                            // Setting trimming shows the sheet (see .sheet below).
-                            workflow.trimming = TrimTarget(id: entry.id)
-                        // Scissors icon.
-                        } label: { Image(systemName: "scissors") }
-                        // Tooltip.
-                        .help("Play this clip and set its start and end")
-                        // VoiceOver label.
-                        .accessibilityLabel("Preview and trim \(clip.lastPathComponent)")
+                        // This clip's own buttons (D-536): Trim..., Use Again and Remove act on THIS row, not on a hidden selection.
+                        // When the row is too narrow they fold into one menu.
+                        ViewThatFits(in: .horizontal) {
+                            // Wide: three buttons.
+                            HStack(spacing: 6) {
+                                // Opens the trim player on this clip.
+                                Button("Trim…") { openTrim(entry) }
+                                    .help("Play this clip and set its start and end")
+                                    .accessibilityLabel("Preview and trim \(clip.lastPathComponent)")
+                                // Lists this clip's file again at the end, to use another section of it.
+                                Button("Use Again") { workflow.repeatJoinClip(entry.id) }
+                                    .help("List this clip again at the end, to use another part of it")
+                                    .accessibilityLabel("Use \(clip.lastPathComponent) again at the end of the list")
+                                // Takes this clip out of the list; the file itself is not touched.
+                                Button { workflow.removeJoinClip(clip: entry.id) } label: { Image(systemName: "minus.circle") }
+                                    .help("Remove this clip from the list (the file is not touched)")
+                                    .accessibilityLabel("Remove \(clip.lastPathComponent) from the list")
+                            }
+                            // Narrow: the same three in one menu.
+                            Menu {
+                                Button("Trim…") { openTrim(entry) }
+                                Button("Use Again") { workflow.repeatJoinClip(entry.id) }
+                                Button("Remove") { workflow.removeJoinClip(clip: entry.id) }
+                            } label: { Image(systemName: "ellipsis.circle") }
+                                .menuStyle(.borderlessButton).fixedSize()
+                                .help("Trim, use again or remove this clip")
+                                .accessibilityLabel("Actions for \(clip.lastPathComponent)")
+                        }
+                        // Offered its room first, so the buttons fold into the menu only when the name column would be squeezed below its minimum.
+                        .layoutPriority(1)
                         // Start time (or frame) field bound by joinTime to this clip's range.
                         TextField("Start", text: joinTime(entry.id, \.start),
                                   // Placeholder text: first frame number 1 in frame mode, zero time in time mode (hours:minutes:seconds with nine decimals).

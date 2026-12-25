@@ -351,7 +351,7 @@ Each clip that is an MP4, M4A, M4V or MOV shows a small badge under its name: **
 
 1. Click **Add Clips…** or drop MKV, MP4, M4V or MOV files, television recordings (TS, M2TS, MTS) or DVD and camcorder files (VOB, MPG, MPEG, EVO, MOD, TOD, VRO).
 2. Put them in order by dragging, or with the arrow buttons.
-3. To use only part of a clip, type a start, an end or both, or use the trim player.
+3. To use only part of a clip, type a start, an end or both, or use the trim player. Each clip's row has its own **Trim…**, **Use Again** and remove (minus) buttons, which act on that clip. **Use Again** lists the same file again at the end, so another part of it can be used. When the window is too narrow for the three buttons they fold into one menu (the three dots) on that row. Each row also shows the clip's playing time, such as "42:10, using 41:55", and the total is under the list.
 4. Choose **MKV**, **MP4** or **MOV** under **Output**.
 5. Check **Save to**. **Choose Folder…** picks another folder or drive.
 6. Check **File name**. The line under it shows the whole name the file will be saved as. See **Output names**.
