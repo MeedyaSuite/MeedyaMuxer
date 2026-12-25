@@ -6186,7 +6186,8 @@ def folder_is_own(output, stem, media_name):
         # Shared.
         return False
     # A subfolder that holds videos means the folder is a library root of several titles: its plain files are not this title's.
-    return not any(holds_videos(output / name) for name in names if (output / name).is_dir() and not (output / name).is_symlink())
+    # Hidden folders (this run's own working folder ".meedya-job-..." sits in the destination folder) are not other titles.
+    return not any(holds_videos(output / name) for name in names if not name.startswith('.') and (output / name).is_dir() and not (output / name).is_symlink())
 
 
 # holds_videos(folder): whether a folder holds a video file directly inside it or in any folder below it (D-556). Input: a folder. Output: True
@@ -6335,6 +6336,39 @@ def plan_subtitle_names(staging, output, stem, listed_before):
         if same and len(in_the_way) == len(members):
             # Not published again.
             skip.update(name for name, _ in members)
+            # Next track.
+            continue
+        # The names this track would have under a given number (a small helper: same code, number, middle part and ending).
+        def numbered(value):
+            # One new name per staged file of the track.
+            return {name: f'{stem}.{found.group("code")}.{value}{found.group("mid") or ""}.{found.group("end")}' for name, found in members}
+        # Go through the numbers already in use: a whole group there with the same content as this track is this track's copy from an earlier run (D-557).
+        value, hit = number + 1, None
+        # Only numbers that exist in the folder.
+        while any(new.lower() in present for new in numbered(value).values()):
+            # The names with this number.
+            trial = numbered(value)
+            # Same bytes for every member, no staged file claims a name, and all are plain files.
+            if not any(new.lower() in used for new in trial.values()) and all((output / new).is_file() and not (output / new).is_symlink() and subtitle_files.same_content(staging / name, output / new) for name, new in trial.items()):
+                # Found the copy.
+                hit = trial
+                break
+            # Next number.
+            value += 1
+        # A matching copy that no manifest lists (a person's, or an earlier run's whose manifest is not here): already saved, not published again.
+        if hit and not all(new in listed_before for new in hit.values()):
+            # Skip all the members.
+            skip.update(name for name, _ in members)
+            # Next track.
+            continue
+        # A matching copy this title's earlier manifest lists: keep its number so the same track keeps the same name.
+        if hit:
+            # Publish to that number.
+            final.update(hit)
+            # Those names are used.
+            used.update(new.lower() for new in hit.values())
+            # Reported.
+            renumbered.extend(hit.values())
             # Next track.
             continue
         # The next free number for the whole track.
@@ -7051,7 +7085,7 @@ def publish_flat_package(staging, output, media_name, publish_media=None, note=N
             trashed_subs, kept_subs, left_subs = send_to_trash(old_subtitles)
             # Said once each way.
             if note and trashed_subs:
-                say('Moved subtitle files that an earlier run saved and this run no longer makes to the Trash (you can get them back from the Trash): ' + ', '.join(trashed_subs) + '.')
+                say('Moved subtitle files that an earlier run saved and this run replaced or no longer lists to the Trash (you can get them back from the Trash): ' + ', '.join(trashed_subs) + '.')
             # Kept or changed ones.
             if note and (kept_subs or left_subs):
                 say('Kept these older subtitle files where they were: ' + ', '.join(kept_subs + left_subs) + '.')

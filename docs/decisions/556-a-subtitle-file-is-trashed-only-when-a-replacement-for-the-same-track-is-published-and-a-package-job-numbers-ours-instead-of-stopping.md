@@ -9,5 +9,6 @@
 **Where:** `subtitle_slot`, `SUBTITLE_NAME_PATTERN`, `holds_videos`, `folder_is_own`, `plan_subtitle_names` and `publish_flat_package` in `src/engine/library_metadata.py`; `check_subtitle_names_early` call (`package_publishes`) in `src/engine/remux_helper.py`; `tests/test_b104_publish_fixes.py` (`RecheckTests`), `tests/test_b104_publish_jobs.py` (`RepackageTests` and the package-job tests).
 **Refines:** [D-555](555-a-plain-library-file-is-this-titles-own-only-when-provable-subtitle-files-never-replace-a-persons-file-and-a-name-clash-stops-the-job-at-the-start.md) (points 3 and 5).
 **Supersedes:** none.
+**Refined by:** [D-557](557-a-numbered-subtitle-file-already-saved-is-reused-not-added-again-and-the-jobs-own-hidden-working-folder-is-not-another-title.md) (an already saved numbered subtitle file is reused, not added again; the job's own hidden working folder is not another title).
 
 **Issue:** [#568](https://github.com/MeedyaSuite/MeedyaMuxer/issues/568)

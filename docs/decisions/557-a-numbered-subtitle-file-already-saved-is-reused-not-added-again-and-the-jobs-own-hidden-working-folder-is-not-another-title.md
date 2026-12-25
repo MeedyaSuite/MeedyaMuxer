@@ -1,0 +1,13 @@
+# D-557 · A numbered subtitle file that is already saved is reused, not added again; the job's own hidden working folder is not another title
+
+**Date:** 2026-12-25
+**Status:** in force
+
+**Question:** The third review of D-553 to D-556 found two serious problems that lose no data. (a) In a folder shared by several films, packaging the same film again added another identical numbered copy of a subtitle each time (`BOut.und.sup`, then `.2`, `.3`, `.4`, ...), because the film's own manifest is not published there and nothing compared the numbered files already present. The same gap, with two tracks, could send track 2's file to the Trash while track 1 stayed twice. (b) A film alone in its folder with a loose `poster.jpg` did not get its freshly fetched poster, because the app counted its own hidden working folder (`.meedya-job-...`, inside the destination folder) as a second video.
+**Answer:** Applied as a small fix with no further review rounds (owner, 25 December 2026: "Apply those two small fixes, no more rounds"). Refines D-556. (1) **Before taking a number, the numbers already in use are checked.** If a whole group of numbered files (one per file of the track) has the same content as the staged track (the same-content comparison), then: when it is not listed in this title's earlier manifest it counts as already saved and is not published again; when it is listed, its number is reused. Otherwise the next free number is taken as before. So repeated package runs stop at `.2`, and track 2 keeps its file. (2) **A folder name starting with a dot is not searched for videos** when deciding whether a folder is this title's own, so the job's own working folder never makes a lone film's folder look shared. (3) The Run Log line for subtitle files an earlier run saved now says "replaced or no longer lists", which is true for replaced files too.
+**Rules out:** an endless run of identical numbered subtitle copies in a shared folder; trashing track 2's file because track 1's group was matched wrongly; treating the job's own hidden working folder as another title.
+**Where:** `plan_subtitle_names`, `holds_videos` caller in `folder_is_own` and the Run Log line in `publish_flat_package` in `src/engine/library_metadata.py`; `tests/test_b104_publish_fixes.py` (`ThirdReviewTests`).
+**Refines:** [D-556](556-a-subtitle-file-is-trashed-only-when-a-replacement-for-the-same-track-is-published-and-a-package-job-numbers-ours-instead-of-stopping.md).
+**Supersedes:** none.
+
+**Issue:** [#568](https://github.com/MeedyaSuite/MeedyaMuxer/issues/568), [#720](https://github.com/MeedyaSuite/MeedyaMuxer/issues/720)

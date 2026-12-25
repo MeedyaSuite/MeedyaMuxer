@@ -240,6 +240,65 @@ class RecheckTests(unittest.TestCase):
         self.assertEqual(numbered, [])
 
 
+# Tests for the two small fixes after the third review (decision D-557).
+class ThirdReviewTests(unittest.TestCase):
+    # A fresh temporary root, removed afterwards.
+    def setUp(self):
+        self.root = Path(tempfile.mkdtemp(prefix='b104-third-'))
+        self.addCleanup(shutil.rmtree, self.root, True)
+        self.out = self.root / 'lib'
+        self.out.mkdir()
+
+    # Names in the folder that belong to one subtitle stem, sorted.
+    def names(self, prefix):
+        return sorted(p.name for p in self.out.iterdir() if p.name.startswith(prefix))
+
+    # In a shared folder (manifest.json belongs to film A) with a person's different BOut.und.sup, packaging B again and again stops at .2.
+    def test_shared_folder_repackage_stops_growing_at_number_two(self):
+        (self.out / 'A.mkv').write_bytes(b'a')
+        (self.out / 'manifest.json').write_text(json.dumps({'media': 'A.mkv', 'artwork': [], 'nfo_aliases': [], 'subtitle_files': []}))
+        (self.out / 'BOut.und.sup').write_bytes(b'person')
+        for _ in range(5):
+            publish(self.root, self.out, 'BOut.mp4', 'x', art=(), files=('BOut.und.sup',), subtitles=('BOut.und.sup',))
+            (self.out / 'manifest.json').write_text(json.dumps({'media': 'A.mkv', 'artwork': [], 'nfo_aliases': [], 'subtitle_files': []}))
+        self.assertEqual(self.names('BOut.und'), ['BOut.und.2.sup', 'BOut.und.sup'])
+        self.assertEqual((self.out / 'BOut.und.sup').read_bytes(), b'person')
+
+    # Publish film A with its own subtitle files, each with its own bytes (files: name -> bytes). Output: names sent to the Trash.
+    def package(self, files):
+        staging = Path(tempfile.mkdtemp(dir=self.root))
+        (staging / 'A.mkv').write_bytes(b'media')
+        for name, data in files.items():
+            (staging / name).write_bytes(data)
+        (staging / 'manifest.json').write_text(json.dumps({'media': 'A.mkv', 'artwork': [], 'nfo_aliases': [], 'subtitle_files': list(files)}))
+        trashed = []
+        (self.out / 'A.mkv').unlink(missing_ok=True)
+        library.publish_flat_package(staging, self.out, 'A.mkv', None, note=lambda line: None, trash=lambda path: (trashed.append(path.name), path.unlink()))
+        return trashed
+
+    # Own folder with a person's A.en.sup and two different tracks of ours: a later run with track 1 only keeps track 2's file.
+    def test_second_track_is_kept_when_a_later_run_has_only_the_first(self):
+        (self.out / 'A.en.sup').write_bytes(b'person')
+        both = {'A.en.sup': b'track one', 'A.en.2.sup': b'track two'}
+        for _ in range(2):
+            self.package(both)
+        trashed = self.package({'A.en.sup': b'track one'})
+        # Track 2's file is never sent to the Trash (track 1's identical file may be swapped in place), and all three files are still there.
+        self.assertNotIn('A.en.2.sup', trashed)
+        self.assertEqual(sorted((self.out / n).read_bytes() for n in self.names('A.en')), [b'person', b'track one', b'track two'])
+
+    # The job's own hidden working folder inside the destination folder is not another title: a lone film is still own.
+    def test_hidden_working_folder_does_not_make_a_folder_shared(self):
+        (self.out / 'A.mkv').write_bytes(b'x')
+        work = self.out / '.meedya-job-1234' / 'package'
+        work.mkdir(parents=True)
+        (work / 'A.mkv').write_bytes(b'x')
+        (self.out / 'poster.jpg').write_bytes(b'old')
+        self.assertTrue(library.folder_is_own(self.out, 'A', 'A.mkv'))
+        trashed, _ = publish(self.root, self.out, 'A.mkv', 'new', art=('poster.jpg',), roles=('poster',))
+        self.assertEqual((self.out / 'poster.jpg').read_bytes(), b'A.mkv-poster.jpg-new')
+
+
 # Tests of the subtitle file names themselves.
 class NamesTests(unittest.TestCase):
     # M2: codes that differ only in capitals both get a file; the second is numbered.
