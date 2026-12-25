@@ -596,7 +596,8 @@ Open it with the scissors beside a clip, or select a clip and press **Command-T*
 - **Home** and **End**: first and last frame
 - **I**: set the start here
 - **O**: set the end here
-- **Escape**: close
+- **Escape**: cancel. Closes the player and puts back the starts and ends that were there before you opened it (D-542)
+- **Return**: Done. Closes the player and keeps what you set
 
 Under the picture the player says which frames will be kept, for the output chosen on the Joining tab, and how the section will start: see **Starting a section on any frame** under Joining. Where your start cannot be exact, it offers to start at the next keyframe instead. The arrows at the top move between clips.
 

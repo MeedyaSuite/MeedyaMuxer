@@ -2023,6 +2023,8 @@ struct TrimPlayerView: View {
     // Called when the user presses Done, to close the sheet.
     let done: () -> Void
 
+    // What every clip's start, end and start method were when the player opened, so Cancel (Escape) can put them back (D-542).
+    @State private var earlier: [UUID: (start: String, end: String, method: String)] = [:]
     // The player's state, created once for this view and kept for its life.
     @StateObject private var model = TrimModel()
     // The handle of the key-event monitor, so it can be removed when the view goes away.
@@ -2061,6 +2063,16 @@ struct TrimPlayerView: View {
         guard !parts.contains(nil) else { return nil }
         // Fold the parts left to right, multiplying by 60 each step: 1:02:03 -> (1*60+2)*60+3 seconds.
         return parts.reduce(0) { $0 * 60 + ($1 ?? 0) }
+    }
+
+    /// Puts every clip's start, end and start method back as they were when the player opened (Cancel, D-542). Nothing is changed for
+    /// a clip whose range was never read at opening (the list cannot change while the player is open).
+    private func putEarlierBack() {
+        // Each clip in turn; empty text clears a start or an end, so a range that was blank before becomes blank again.
+        for (id, before) in earlier {
+            apply(id, before.start, before.end)
+            chooseMethod(id, before.method)
+        }
     }
 
     /// Sets the section's start to the frame on screen (the I key and the Set Start button).
@@ -2182,8 +2194,12 @@ struct TrimPlayerView: View {
                     .font(.headline).lineLimit(1).truncationMode(.middle).help(clip.path)  // long names are cut in the middle; the full path is the tooltip
                 // Push Done to the right.
                 Spacer()
-                // Escape also presses Done (cancelAction).
-                Button("Done") { done() }.keyboardShortcut(.cancelAction)
+                // Escape cancels: every clip's start, end and start method go back to what they were when the player opened (D-542).
+                Button("Cancel") { putEarlierBack(); done() }.keyboardShortcut(.cancelAction)
+                    .help("Close the player and put back the starts and ends that were there before it opened (Escape)")
+                // Done, and Return, keep what was set.
+                Button("Done") { done() }.keyboardShortcut(.defaultAction)
+                    .help("Close the player and keep the starts and ends set here (Return)")
             }
             // The picture area: a black box with the picture, a progress note, or a message on top.
             ZStack {
@@ -2224,6 +2240,13 @@ struct TrimPlayerView: View {
         .background(WindowReader(host: host))
         // When the sheet appears:
         .onAppear {
+            // Remember every clip's range as it is now, once, so Cancel can put it back (D-542).
+            if earlier.isEmpty {
+                for entry in clips {
+                    let now = values(entry.id)
+                    earlier[entry.id] = (now.start, now.end, method(entry.id))
+                }
+            }
             // Load the selected clip, then listen for key presses; the monitor returns nil to swallow a used key.
             model.load(clip)
             // Listen for key presses in this app.
