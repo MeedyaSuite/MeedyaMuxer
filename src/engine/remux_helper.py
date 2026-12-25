@@ -40165,7 +40165,10 @@ def catalog_settle_kind(record, hint, use, kind):
         for key in ('show', 'season', 'episode'):
             record.pop(key, None)
         # Nor does it have the episode's TVDB number (the film's own number would come from its own pick).
-        record.get('ids', {}).pop('tvdb', None)
+        # Nor do the episode's own film-style numbers: its TMDB and IMDb numbers name the episode (or its show), and a film record
+        # carrying them would be tagged as the episode. What the person types or picks for the film is applied afterwards.
+        for name in ('tvdb', 'tmdb', 'imdb', 'tmdb_series', 'imdb_series', 'tvdb_series'):
+            record.get('ids', {}).pop(name, None)
     return kind
 
 
@@ -40565,14 +40568,16 @@ def run_catalog_save(text, batch=True):
                 if provider.key == 'tmdb' and not any(other['provider'] == 'imdb' for other in picks) and ids_now.get('imdb'):
                     old_imdb = ids_now.pop('imdb')
                     same_film = ids_now.get('tmdb') in (None, str(pick['candidate'].get('id')))
-                if catalog_lookup._apply(provider, record, pick['candidate'], catalog_note):
+                applied = catalog_lookup._apply(provider, record, pick['candidate'], catalog_note)
+                if applied:
                     progress(f'Applied {provider.name} {pick["candidate"].get("id")}.')
                     if provider.key == 'tvdb':
                         record_tvdb_credit(record)
                 else:
                     progress(f'{provider.name}: the chosen entry could not be applied, so nothing from it was used.')
-                # The old IMDb id comes back when the entry gave none and the file is the same film (or says nothing about it).
-                if old_imdb and same_film and not record.setdefault('ids', {}).get('imdb'):
+                # The old IMDb id comes back when nothing from the entry was used (for example TMDB could not be reached), or when
+                # the entry gave none and the file is the same film (or says nothing about it).
+                if old_imdb and (not applied or same_film) and not record.setdefault('ids', {}).get('imdb'):
                     record['ids']['imdb'] = old_imdb
             # The TMDB certifications are added next to the existing ones only when asked.
             tmdb = next((pick for pick in picks if pick['provider'] == 'tmdb'), None)

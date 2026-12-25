@@ -330,6 +330,57 @@ class SaveStep(Case):
         self.assertIsNotNone(self.packages[0]['transform'])
 
 
+# Review round fixes: ids are never lost or carried to the wrong kind (probe cases fail_pick.py and ep_film.py).
+class IdsSurviveReview(Case):
+    # The first TMDB candidate a film search returns.
+    def tmdb_pick(self):
+        data = self.search(kind='movie', providers=['tmdb'])
+        candidate = [r['candidate'] for r in data['candidates'] if r['provider'] == 'tmdb'][0]
+        return [{'provider': 'tmdb', 'candidate': candidate}]
+
+    # The saved record of the one package written.
+    def saved_record(self):
+        return self.packages[-1]['record']
+
+    # Scenario: TMDB cannot be reached when saving a pick for a different film; the file's own IMDb number is kept.
+    def test_imdb_number_is_kept_when_the_tmdb_fetch_fails(self):
+        picks = self.tmdb_pick()
+        self.record = {'type': 'movie', 'title': 'Old', 'ids': {'tmdb': '999', 'imdb': 'tt999'}}
+        with patch.object(worker.library, 'tmdb_movie_details', side_effect=OSError('offline')):
+            code, _out, err = self.invoke(worker.run_catalog_save, self.job(kind='movie', picks=picks))
+        self.assertIsNone(code, err)
+        self.assertEqual(self.saved_record()['ids'].get('imdb'), 'tt999')
+
+    # Scenario: an episode saved as a film carries none of the episode's own numbers, with or without a pick.
+    def test_episode_saved_as_film_drops_the_episode_numbers(self):
+        full = {'tmdb': '62085', 'tmdb_series': '1396', 'imdb': 'tt0959621', 'imdb_series': 'tt0903747',
+                'tvdb': '349232', 'tvdb_series': '81189'}
+        for picks_wanted in (False, True):
+            with self.subTest(picks=picks_wanted):
+                picks = self.tmdb_pick() if picks_wanted else []
+                self.record = {'type': 'episode', 'show': 'Some Show', 'season': 1, 'episode': 2, 'title': 'Pilot', 'ids': dict(full)}
+                self.packages.clear()
+                for old in self.folder.iterdir():
+                    import shutil
+                    shutil.rmtree(old)
+                code, _out, err = self.invoke(worker.run_catalog_save, self.job(kind='movie', picks=picks))
+                self.assertIsNone(code, err)
+                record = self.saved_record()
+                self.assertEqual(record['type'], 'movie')
+                for name in ('tvdb', 'imdb_series', 'tmdb_series', 'tvdb_series', 'imdb'):
+                    self.assertNotIn(name, record['ids'], name)
+                if not picks_wanted:
+                    self.assertNotIn('tmdb', record['ids'])
+
+    # Scenario: a number typed for the film is kept when the episode is saved as a film.
+    def test_typed_film_numbers_survive_the_kind_change(self):
+        self.record = {'type': 'episode', 'show': 'Some Show', 'season': 1, 'episode': 2, 'title': 'Pilot',
+                       'ids': {'tmdb': '62085', 'imdb': 'tt0959621'}}
+        code, _out, err = self.invoke(worker.run_catalog_save, self.job(kind='movie', ids={'tmdb': '28', 'imdb': 'tt0000028'}))
+        self.assertIsNone(code, err)
+        self.assertEqual(self.saved_record()['ids'], {'tmdb': '28', 'imdb': 'tt0000028'})
+
+
 # The new path never asks through a system dialog.
 class NoDialogs(unittest.TestCase):
     # Scenario: none of the new functions calls dialog(. A failure means a question went back into a pop-up.

@@ -400,8 +400,34 @@ for staged in "$test_dir/.MeedyaMuxer.app.new" "$test_dir/.MeedyaMuxerPlus.app.n
     # Ticket check.
     run "$xcrun" stapler validate "$staged"
 done
-# Replace the two apps (only these two names are touched; everything else in the folder stays).
-run /bin/rm -rf -- "$test_dir/MeedyaMuxer.app" "$test_dir/MeedyaMuxerPlus.app"
+# Keep the previous two apps (only these two names are touched; everything else in the folder stays). They are never deleted:
+# they are moved into build/test/build<N>/, N being the previous app's build number (a number is added to the folder name
+# when that folder already exists, so nothing is ever overwritten).
+if [[ "$dry" == true ]]; then
+    # Dry run: say what a real run would do.
+    print -r -- "+ move any previous MeedyaMuxer.app and MeedyaMuxerPlus.app into $test_dir/build<previous build number>/"
+elif [[ -e "$test_dir/MeedyaMuxer.app" || -e "$test_dir/MeedyaMuxerPlus.app" ]]; then
+    # The previous build number, from the previous normal app (else the previous Plus app), else "unknown".
+    previous_build=""
+    for previous_app in "$test_dir/MeedyaMuxer.app" "$test_dir/MeedyaMuxerPlus.app"; do
+        # The first readable build number wins.
+        if [[ -z "$previous_build" && -f "$previous_app/Contents/Info.plist" ]]; then
+            previous_build=$("$plistbuddy" -c 'Print CFBundleVersion' "$previous_app/Contents/Info.plist" 2>/dev/null) || previous_build=""
+        fi
+    done
+    # Only plain digits and letters go into a folder name.
+    previous_build=${previous_build//[^0-9A-Za-z]/}
+    [[ -n "$previous_build" ]] || previous_build="unknown"
+    # A folder that does not exist yet: build<N>, else build<N>-2, build<N>-3 and so on.
+    archive="$test_dir/build$previous_build"
+    suffix=2
+    while [[ -e "$archive" ]]; do archive="$test_dir/build$previous_build-$suffix"; suffix=$((suffix + 1)); done
+    run /bin/mkdir -- "$archive"
+    for previous_app in MeedyaMuxer.app MeedyaMuxerPlus.app; do
+        # Move each previous app that is there.
+        if [[ -e "$test_dir/$previous_app" ]]; then run /bin/mv "$test_dir/$previous_app" "$archive/$previous_app"; fi
+    done
+fi
 # Move the staged normal app into place.
 run /bin/mv "$test_dir/.MeedyaMuxer.app.new" "$test_dir/MeedyaMuxer.app"
 # Move the staged Plus app into place.

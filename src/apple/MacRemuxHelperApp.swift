@@ -10477,6 +10477,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             Workflow.shared.stopMeasuring()
             // Stop chapter helper processes.
             ChapterEditorModel.stopWorkers()
+            // A Look Up save running beside the job is stopped too, so it does not outlive the shutdown.
+            LookUpWindows.stopAll()
             // Stop the job, clean up, then quit; terminateLater tells macOS to wait for that.
             Workflow.shared.stopThenQuit()
             // Delay the quit until the stop finishes.

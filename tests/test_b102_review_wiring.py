@@ -46,6 +46,13 @@ class AppWiring(unittest.TestCase):
         self.assertIn('alert.messageText = "Stop saving?"', quit_text)
         self.assertIn('LookUpWindows.stopAll()', quit_text)
 
+    # Scenario: a Mac power-off with a job and a Look Up save running stops the save too, before the job's stop-and-quit.
+    def test_power_off_stops_a_lookup_save_too(self):
+        quit_text = APP.split('func applicationShouldTerminate(')[1].split('final class')[0]
+        power = quit_text.split('if Workflow.shared.canStop && Workflow.shared.powerOffRequested {')[1].split('// A job is running and the person is quitting.')[0]
+        self.assertIn('LookUpWindows.stopAll()', power)
+        self.assertLess(power.index('LookUpWindows.stopAll()'), power.index('Workflow.shared.stopThenQuit()'))
+
     # Scenario: switching Time/Frame compares every typed box of both tabs, not only the clips that were typed at the start (M-5).
     def test_unit_switch_notices_any_box_typed_meanwhile(self):
         change = body('fileprivate func changeTrimUnit(to unit: String)')

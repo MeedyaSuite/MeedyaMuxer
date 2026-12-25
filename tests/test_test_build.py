@@ -146,6 +146,10 @@ class TestBuildScriptTests(unittest.TestCase):
         for name in ('MeedyaMuxer.app', 'MeedyaMuxerPlus.app'):
             (self.test_dir / name).mkdir()
             (self.test_dir / name / 'OLD').write_text('old')
+            # Each carries its build number (101), which names the folder it is kept in.
+            (self.test_dir / name / 'Contents').mkdir()
+            (self.test_dir / name / 'Contents' / 'Info.plist').write_text(
+                '<?xml version="1.0"?><plist version="1.0"><dict><key>CFBundleVersion</key><string>101</string></dict></plist>')
         # Something that is not one of the two apps.
         (self.test_dir / 'keep-me.txt').write_text('keep')
 
@@ -219,16 +223,35 @@ class TestBuildScriptTests(unittest.TestCase):
         # The result: the two apps replaced, the other file kept, no staging leftovers.
         self.assertFalse((self.test_dir / 'MeedyaMuxer.app' / 'OLD').exists())
         self.assertFalse((self.test_dir / 'MeedyaMuxerPlus.app' / 'OLD').exists())
+        # The previous apps were moved, never deleted: both are in build101/ with their contents.
+        self.assertTrue((self.test_dir / 'build101' / 'MeedyaMuxer.app' / 'OLD').exists())
+        self.assertTrue((self.test_dir / 'build101' / 'MeedyaMuxerPlus.app' / 'OLD').exists())
         self.assertFalse((self.test_dir / 'MeedyaMuxer.app' / 'Contents' / 'MacOS' / 'ffmpeg-fdk').exists())
         self.assertTrue((self.test_dir / 'MeedyaMuxerPlus.app' / 'Contents' / 'MacOS' / 'ffmpeg-fdk').exists())
         self.assertTrue((self.test_dir / 'MeedyaMuxerPlus.app' / 'Contents' / 'MacOS' / 'ffprobe-fdk').exists())
         self.assertEqual((self.test_dir / 'keep-me.txt').read_text(), 'keep')
         self.assertEqual(sorted(path.name for path in self.test_dir.iterdir()),
-                         ['MeedyaMuxer.app', 'MeedyaMuxerPlus.app', 'keep-me.txt'])
+                         ['MeedyaMuxer.app', 'MeedyaMuxerPlus.app', 'build101', 'keep-me.txt'])
         # The scratch folder is gone, and the report says what happened.
         self.assertEqual([path for path in self.folder.glob('MWBMPartners-TestBuild.*')], [])
         self.assertIn('9.9.9 build 99', result.stdout)
         self.assertIn('Nothing was published', result.stdout)
+
+    # Scenario: an archive folder for that build number already exists, so the new archive gets a number added and nothing is overwritten.
+    def test_an_existing_archive_folder_is_never_overwritten(self):
+        self.old_results()
+        (self.test_dir / 'build101').mkdir()
+        (self.test_dir / 'build101' / 'EARLIER').write_text('earlier')
+        result = self.run_script()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual((self.test_dir / 'build101' / 'EARLIER').read_text(), 'earlier')
+        self.assertFalse((self.test_dir / 'build101' / 'MeedyaMuxer.app').exists())
+        self.assertTrue((self.test_dir / 'build101-2' / 'MeedyaMuxer.app' / 'OLD').exists())
+        self.assertTrue((self.test_dir / 'build101-2' / 'MeedyaMuxerPlus.app' / 'OLD').exists())
+
+    # Scenario: the script never deletes the previous apps (a source pin).
+    def test_the_script_does_not_remove_the_previous_apps(self):
+        self.assertNotIn('rm -rf -- "$test_dir/MeedyaMuxer', SOURCE)
 
     # Scenario (#566): a leftover staged folder from an earlier stopped run is removed, so no old file survives into the new app.
     def test_a_stale_staged_folder_is_removed_before_copying(self):
