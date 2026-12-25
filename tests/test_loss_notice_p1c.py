@@ -482,10 +482,10 @@ class Wiring(unittest.TestCase):
     # Scenario: compare positions in the source. A failure means the join starts before the losses are shown, or an
     # older worker's join check no longer falls back to the old prompt.
     def test_the_join_shows_the_losses_before_it_starts_and_an_older_worker_keeps_the_old_prompt(self):
-        # Where the losses are read.
-        shown = APP.index('check.losses?.value')
+        # Where the losses are read (the join review in JoinChecking.swift reads check.losses; the app asks the person here).
+        shown = APP.index('review.lossesToAgree(chosenAnswer')
         # Where the join is started.
-        started = APP.index('["--join", json]')
+        started = APP.index('["--join", ready.json]')
         # The losses must be shown first.
         self.assertLess(shown, started)
         # The fallback branch for older workers.

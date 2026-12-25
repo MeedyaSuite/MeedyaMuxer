@@ -61,7 +61,7 @@ struct JoinRefusalBox: Equatable {
 }
 
 /// The rules, grouped in one caseless enum so no value is made by mistake.
-enum JoinRefusal {
+enum JoinRefusalRules {
     /// The longest reason shown, so one odd line cannot fill the tab; the Run Log holds the whole text.
     static let longest = 400
 
