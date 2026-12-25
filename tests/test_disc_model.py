@@ -298,7 +298,12 @@ class SwiftBuiltJobsRun(unittest.TestCase):
         unagreed = [line for line in lines if line.startswith('MEEDYA_UNAGREED_LOSSES=')]
         self.assertEqual((status, bool(unagreed), os.path.exists(destination)), (0, False, True), lines[-6:])
         self.assertFalse(any('cannot be kept in MP4' in line for line in lines), lines[-6:])
-        self.assertEqual(sorted(os.listdir(out)), ['Film.mp4', 'Film.mp4.subtitles'], 'the film and its subtitle folder only')
+        # The originals sit straight beside the film (D-554): Film.<language>.idx, .sub and .mks, no folder.
+        names = sorted(os.listdir(out))
+        self.assertIn('Film.mp4', names)
+        self.assertNotIn('Film.mp4.subtitles', names)
+        self.assertTrue([name for name in names if name.startswith('Film.') and name.endswith('.idx')], names)
+        self.assertFalse([name for name in names if 'ocr' in name or name == 'manifest.json'], names)
 
     def test_a_stopped_listing_lets_the_image_go(self):
         # Scenario: SIGTERM during --list-disc on an image: exit 130 (or a finished answer if it was too quick) and the image is not attached.

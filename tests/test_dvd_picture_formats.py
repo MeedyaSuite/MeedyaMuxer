@@ -173,8 +173,10 @@ class RemuxingTabTests(unittest.TestCase):
     def test_mp4_both_is_the_default(self):
         _printed, mp4 = self.remux("a.mp4")
         self.assertIn(("dvd_subtitle", "mp4s"), self.codecs(mp4))
-        self.assertTrue(os.path.isdir(mp4 + ".subtitles"))
-        self.assertTrue(os.path.isfile(os.path.join(mp4 + ".subtitles", "03.fr.idx")))
+        # The pictures are saved beside the film as "<name>.<language>.<ending>" (D-554): no folder, no track number.
+        self.assertFalse(os.path.exists(mp4 + ".subtitles"))
+        self.assertTrue(os.path.isfile(os.path.splitext(mp4)[0] + ".fr.idx"))
+        self.assertTrue(os.path.isfile(os.path.splitext(mp4)[0] + ".fr.sub"))
 
     def test_mp4_keep_has_no_sidecar_folder_and_no_text_reading(self):
         with mock.patch.object(worker, "draft_pgs_subtitles", side_effect=AssertionError("no text is read for 'keep'")):
@@ -187,14 +189,19 @@ class RemuxingTabTests(unittest.TestCase):
     def test_mp4_text_has_no_picture_track_and_the_files_beside_it(self):
         _printed, mp4 = self.remux("t.mp4", dvdSubtitlesMP4="text")
         self.assertNotIn("dvd_subtitle", [codec for codec, _tag in self.codecs(mp4)])
-        self.assertTrue(os.path.isfile(os.path.join(mp4 + ".subtitles", "03.fr.sub")))
+        self.assertFalse(os.path.exists(mp4 + ".subtitles"))
+        self.assertTrue(os.path.isfile(os.path.splitext(mp4)[0] + ".fr.sub"))
+        # The text-recognition drafts and review files are working files and are not saved (D-554).
+        self.assertEqual([name for name in os.listdir(os.path.dirname(mp4)) if "ocr" in name or name == "manifest.json"], [])
 
     def test_mov_has_no_picture_track_and_the_files_beside_it(self):
         _printed, mov = self.remux("m.mov")
         self.assertNotIn("dvd_subtitle", [codec for codec, _tag in self.codecs(mov)])
-        with open(os.path.join(mov + ".subtitles", "manifest.json"), encoding="utf-8") as file:
-            manifest = json.load(file)
-        self.assertEqual((manifest[0]["vobsub_idx"], manifest[0]["vobsub_sub"]), ("03.fr.idx", "03.fr.sub"))
+        stem = os.path.splitext(mov)[0]
+        self.assertFalse(os.path.exists(mov + ".subtitles"))
+        # The VobSub pair has one stem, and the Matroska copy it was made from is kept too.
+        for ending in (".fr.idx", ".fr.sub", ".fr.mks"):
+            self.assertTrue(os.path.isfile(stem + ending), ending)
 
     def test_the_cues_and_their_times_are_the_same_in_the_mp4(self):
         _printed, mp4 = self.remux("c.mp4", dvdSubtitlesMP4="keep")

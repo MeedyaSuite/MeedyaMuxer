@@ -88,9 +88,11 @@ class FallbackTests(unittest.TestCase):
         self.assertTrue(out.exists())
         self.assertIn('Bitmap OCR could not finish', text)
         self.assertNotIn('KeyError', text)
-        sidecars = Path(str(out) + '.subtitles')
-        self.assertTrue(list(sidecars.glob('*.sup')), 'the picture originals must be kept')
-        self.assertTrue(list(sidecars.glob('*.singalong.json')), 'the sing-along result made before the failure must survive')
+        # The picture originals sit beside the video as '<name>.<language>.sup' (D-554); the working files (the sing-along result record,
+        # drafts, review files) and the subtitle folder are not published.
+        self.assertTrue(list(out.parent.glob('a.*.sup')), 'the picture originals must be kept')
+        self.assertFalse(Path(str(out) + '.subtitles').exists())
+        self.assertFalse(list(out.parent.glob('a.*.json')), 'working files are not published')
 
     # The sing-along step itself failing with an odd error is treated as "ordinary track": the job still completes.
     def test_sing_along_step_failing_with_any_error_is_handled(self):

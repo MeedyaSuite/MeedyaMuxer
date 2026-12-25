@@ -212,6 +212,8 @@ import job_control
 # library_metadata, imported under the short name `library`: reads and writes native library tags and publishes verified
 # packages.
 import library_metadata as library
+# subtitle_files: which working-folder subtitle files are published beside the video, and their names (D-553).
+import subtitle_files
 # matroska_details: reads every element of a Matroska file so a copy can be compared with its source.
 import matroska_details
 # matroska_keep: puts back what a Matroska copy loses, and names whatever could not be kept (D-058, D-046, D-032).
@@ -7829,10 +7831,8 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
     if pgs_tracks and replace_revision is not None:
         # Say why, in plain English, and what to do instead.
         raise RuntimeError('An export with bitmap subtitle sidecars requires a new destination.')
-    # The sidecar folder must not exist.
-    if pgs_tracks and os.path.lexists(destination.with_name(destination.name + '.subtitles')):
-        # Say why, in plain English, and what to do instead.
-        raise RuntimeError('The subtitle sidecar folder already exists. Choose a new destination.')
+    # Subtitle files are saved as "<name>.<language>.sup" and so on (D-554). A file of that name that holds different bytes stops the
+    # publish before anything is placed; the same bytes (the same film saved under another ending) are not a clash.
     # The stream indexes of the bitmap subtitle tracks (PGS) that will be saved beside the file.
     pgs_indices = {stream['index'] for stream in pgs_tracks}
     # Sing-along text (D-447): in MKV the ASS file is added through the same companion path as a positioned ASS file (checked packet
@@ -8255,9 +8255,9 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
             # Some text tracks can only be kept as sidecars.
             if text_sidecars:
                 # A sidecar export cannot replace the source or reuse an existing sidecar folder.
-                if replace_revision is not None or os.path.lexists(destination.with_name(destination.name + '.subtitles')):
-                    # Refuse: sidecar export needs a new output file and a new sidecar folder.
-                    raise RuntimeError('Subtitle sidecars require a new output and sidecar folder.')
+                if replace_revision is not None:
+                    # Refuse: a sidecar export needs a new output file.
+                    raise RuntimeError('Subtitle sidecars require a new output.')
                 # The entries that fell back to a sidecar.
                 fallback_entries = [entry for _, entry in text_sidecars
                                     if entry['source_stream_index'] not in prepared_text]
@@ -12394,42 +12394,22 @@ def draft_pgs_subtitles(sidecars, manifest, scratch, extension='.mp4', singalong
 
 
 # Publish verified bitmap companions alongside media and roll back newly staged artifacts on failure.
-# Move verified bitmap subtitle companions and the media file to their final place together, undoing the move on failure.
-# Inputs: media is the finished file, destination its final path, sidecars the folder of companion files. Output: none.
-# Side effects: creates <destination>.subtitles, publishes each companion and then the media with library.publish_file.
-# On any error (BaseException, so also Ctrl-C) the companions published so far are deleted and the folder removed before the error is raised again.
+# Move the verified original subtitle files and the media file to their final place together, undoing the move on failure (D-553).
+# Inputs: media is the finished file, destination its final path, sidecars the working folder of companion files. Output: none.
+# The originals are saved straight beside the video as "<video name>.<language>.<ending>" (see subtitle_files.py); the text-recognition
+# drafts, review files and the working manifest stay in the working folder and are never published. Side effects: publishes each
+# original with library.publish_file (which never replaces a file) and then the media. On any error (BaseException, so also Ctrl-C)
+# the companions published so far are deleted before the error is raised again.
 def publish_pgs_export(media, destination, sidecars):
-    # The folder name is the destination name plus .subtitles.
-    folder = destination.with_name(destination.name + '.subtitles')
-    # Create it; this fails if it already exists, which avoids overwriting.
-    folder.mkdir()
-    # Companions published so far, for rollback.
-    published = []
+    # Publish the originals under their final names; a name that is taken stops here with nothing placed.
+    published = subtitle_files.publish(sidecars, destination, library.publish_file)
     try:
-        # Take a copy of the folder listing before publishing.
-        for item in list(sidecars.iterdir()):
-            # The final path of this companion.
-            target = folder / item.name
-            # Publish the companion by hard-linking or copying it (library.publish_file never replaces an existing file).
-            library.publish_file(item, target)
-            # Remember it so a later failure can undo it.
-            published.append(target)
         # Publish the media file last, so a failure before this point leaves no media file without its companions.
         library.publish_file(media, destination)
     # On any failure, including a keyboard interrupt, undo what was published.
     except BaseException:
-        # The clean-up must not replace the real error, so a failure in it is only logged (#440 A5).
-        try:
-            # Walk the companions that were already published.
-            for target in published:
-                # Delete each one.
-                target.unlink()
-            # Remove the now-empty folder (rmdir fails if anything else is in it, which protects unrelated files).
-            folder.rmdir()
-        # A file already gone, or a folder that is not empty.
-        except OSError as problem:
-            # Record it; the original error is still raised below.
-            LOG.warning('Could not clean up %s after a failed subtitle export: %s', folder, problem)
+        # The clean-up must not replace the real error (subtitle_files.remove ignores a file that is already gone).
+        subtitle_files.remove(published)
         # Re-raise the original error after cleaning up, so the caller still sees the failure.
         raise
 
@@ -24830,31 +24810,20 @@ def run_native_job(job, batch=False, nested=False):
                 stage_name = 'Publishing the trimmed file'
                 # Tell the app.
                 statistics(stage_name)
-                # Subtitle sidecar folder beside the temporary output.
+                # Subtitle sidecar folder (working files) beside the temporary output.
                 sidecars = target.with_name(target.name + '.subtitles')
-                # Where it will go beside the destination.
-                final_sidecars = destination.with_name(destination.name + '.subtitles')
                 # Block stop requests while publishing.
                 with job_control.unstoppable():
-                    # If there is a sidecar folder...
-                    if sidecars.is_dir():
-                        # ...it must not already exist at the destination.
-                        if os.path.lexists(final_sidecars):
-                            # Message.
-                            raise RuntimeError(f'{final_sidecars.name} already exists. Nothing was saved.')
-                        # Copy the folder.
-                        shutil.copytree(sidecars, final_sidecars)
+                    # The original subtitle files go beside the destination under their final names (D-553); a taken name stops here.
+                    placed_subtitles = subtitle_files.publish(sidecars, destination, library.publish_file) if sidecars.is_dir() else []
                     # try: publishing may fail.
                     try:
                         # Move the output into place without overwriting.
                         library.publish_file(target, destination)
                     # On any failure, even Ctrl-C...
                     except BaseException:
-                        # ...remove the copied sidecars...
-                        if sidecars.is_dir():
-                            # Remove the copied sidecar folder; ignore_errors stops a failure here from hiding the
-                            # error that caused the clean-up.
-                            shutil.rmtree(final_sidecars, ignore_errors=True)
+                        # ...remove the placed subtitle files...
+                        subtitle_files.remove(placed_subtitles)
                         # ...and re-raise.
                         raise
                 # Tell the user.
@@ -24874,34 +24843,18 @@ def run_native_job(job, batch=False, nested=False):
                     raise RuntimeError(f'The original was not replaced, because its chapter pictures could not be kept: {blocked} Nothing was changed.')
                 # Block stop requests during replacement.
                 with job_control.unstoppable():
-                    # Sidecar folder beside the temporary output.
+                    # Sidecar folder (working files) beside the temporary output.
                     sidecars = target.with_name(target.name + '.subtitles')
-                    # Where it will go.
-                    final_sidecars = destination.with_name(destination.name + '.subtitles')
-                    # If there is one...
-                    if sidecars.is_dir():
-                        # ...create the destination folder...
-                        final_sidecars.mkdir()
-                        # try: the copy may fail.
-                        try:
-                            # Copy the sidecars over.
-                            shutil.copytree(sidecars, final_sidecars, dirs_exist_ok=True)
-                        # On any failure...
-                        except BaseException:
-                            # ...remove the half-copied folder...
-                            shutil.rmtree(final_sidecars)
-                            # ...and re-raise.
-                            raise
+                    # The original subtitle files placed beside the destination (D-553); a taken name stops here with nothing placed.
+                    placed_subtitles = subtitle_files.publish(sidecars, destination, library.publish_file) if sidecars.is_dir() else []
                     # try: replace the original.
                     try:
                         # Move the original to Trash and publish the new file.
                         trash_original_and_publish(target, source, revision)
                     # On any failure...
                     except BaseException:
-                        # ...remove the copied sidecars...
-                        if sidecars.is_dir():
-                            # ...if they were made...
-                            shutil.rmtree(final_sidecars)
+                        # ...remove the subtitle files placed beside the destination...
+                        subtitle_files.remove(placed_subtitles)
                         # ...and re-raise.
                         raise
                     # Tell job control the save is done.
@@ -38697,7 +38650,7 @@ def disc_has_picture_subtitles(kind, streams):
 def free_name_beside(path):
     path = Path(path)
     candidate, number = path, 2
-    while os.path.lexists(candidate) or os.path.lexists(candidate.with_name(candidate.name + '.subtitles')):
+    while os.path.lexists(candidate):
         candidate = path.with_name(f'{path.stem} ({number}){path.suffix}')
         number += 1
     return candidate
@@ -38736,19 +38689,16 @@ def finish_disc_save_with_pictures(job, joined, destination, stage, dvd_mode, ba
         with job_control.unstoppable():
             library.publish_file(joined, saved)
         return saved, note
-    # Publish the film and the folder of subtitle files beside it, together: a failure removes what was placed.
-    sidecars = final.with_name(final.name + '.subtitles')
-    placed = destination.with_name(destination.name + '.subtitles')
+    # Publish the film and the original subtitle files beside it, together (D-554): a failure removes what was placed. The nested job has
+    # already saved the originals beside its own output as "<name>.<language>.<ending>", so they are taken from there under the same names.
+    originals = [(path, path.name) for path in sorted(made_in.iterdir())
+                 if path != final and path.is_file() and path.name.startswith(final.stem + '.')]
     with job_control.unstoppable():
-        if sidecars.is_dir():
-            if os.path.lexists(placed):
-                raise RuntimeError(f'{placed.name} already exists. Nothing was saved.')
-            shutil.move(str(sidecars), str(placed))
+        placed = subtitle_files.publish_files(originals, destination.parent, library.publish_file)
         try:
             library.publish_file(final, destination)
         except BaseException:
-            if placed.is_dir():
-                shutil.rmtree(placed, ignore_errors=True)
+            subtitle_files.remove(placed)
             raise
     return destination, None
 
@@ -38905,8 +38855,9 @@ def run_disc_save_job(job, batch=False):
             via_mkv = extension in QUICKTIME_EXTENSIONS and disc_has_picture_subtitles(kind, first)
             work_extension = '.mkv' if via_mkv else extension
             if via_mkv:
-                if os.path.lexists(destination.with_name(destination.name + '.subtitles')):
-                    raise ValueError('The subtitle folder already exists beside the chosen name. Choose a new name.')
+                # Subtitle files of this name beside the chosen name stop the job now, before the long work (D-554).
+                if subtitle_files.exists_beside(destination):
+                    raise ValueError('Subtitle files of that name already exist beside the chosen name. Choose a new name.')
                 joined = stage / 'joined.mkv'
             join_job = {'sources': [str(path) for path in files], 'destination': str(joined), 'chapterPictures': False,
                         'trims': [dict(trim) for trim in plan['trims']]}

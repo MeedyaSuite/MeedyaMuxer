@@ -2,10 +2,10 @@
 # Copyright © 2026 MWBM Partners. All rights reserved.
 # Test framework: https://docs.python.org/3/library/unittest.html
 #
-# Purpose: when publishing the media file fails, the roll-back removes the companions and the folder. If the folder
-# holds a stray file, rmdir fails; the user must still see the original error.
+# Purpose: when publishing the media file fails, the roll-back removes the subtitle files placed beside it (D-554). If one of them
+# is already gone, the clean-up must not hide the original error: the user must still see it.
 
-"""Patches library.publish_file to fail on the media file and leaves a stray file in the .subtitles folder."""
+"""Patches library.publish_file to fail on the media file after removing a placed subtitle file."""
 from pathlib import Path  # Builds file paths.
 from unittest import mock  # Replaces publish_file.
 import shutil  # Copies files.
@@ -33,7 +33,7 @@ class PublishPgsExport(unittest.TestCase):
             # One byte stands in for the media file.
             media.write_bytes(b'm')
             # One byte stands in for a PGS subtitle companion.
-            (sidecars / 'a.sup').write_bytes(b's')
+            (sidecars / '03.en.sup').write_bytes(b's')
             # Where the export is published to.
             destination = root / 'out.mkv'
 
@@ -41,8 +41,8 @@ class PublishPgsExport(unittest.TestCase):
             def publish(source, target):
                 # The media file fails.
                 if source == media:
-                    # A stray file makes the roll-back's rmdir fail.
-                    (root / 'out.mkv.subtitles' / 'stray.txt').write_bytes(b'x')
+                    # A placed file that has already vanished makes the roll-back's unlink fail.
+                    (root / 'out.en.sup').unlink()
                     # Raise the error the user should see in the end.
                     raise OSError('the real reason')
                 # Companions are copied normally, so there is something to roll back.
@@ -53,7 +53,7 @@ class PublishPgsExport(unittest.TestCase):
                 with self.assertRaises(OSError) as caught:
                     # Run the export; the failure and the broken roll-back happen inside it.
                     worker.publish_pgs_export(media, destination, sidecars)
-            # The user sees the real reason, not "Directory not empty".
+            # The user sees the real reason, not "No such file".
             self.assertEqual(str(caught.exception), 'the real reason')
 
 

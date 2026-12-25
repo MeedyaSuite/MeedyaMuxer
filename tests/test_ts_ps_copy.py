@@ -505,8 +505,8 @@ class PictureSubtitleTests(unittest.TestCase):
         # The output folder holds only the output (no temporary or sidecar leftovers); the listing is the failure message.
         self.assertFalse([path for path in out.parent.iterdir() if path != out], list(out.parent.iterdir()))
 
-    # Scenario: MP4 and MOV cannot hold PGS, so the subtitles are saved as .sup files in a
-    # '.subtitles' folder beside the output, and not embedded. A failure means the subtitles
+    # Scenario: MP4 and MOV cannot hold PGS, so the subtitles are saved as .sup files beside
+    # the output ('<name>.<language>.sup', D-554), and not embedded. A failure means the subtitles
     # vanish for these containers.
     def test_mp4_and_mov_get_the_picture_subtitles_as_sidecars(self):
         # Both container types.
@@ -519,12 +519,13 @@ class PictureSubtitleTests(unittest.TestCase):
                 codecs = [stream['codec_name'] for stream in worker.probe(out)['streams']]
                 # No PGS stream inside the file.
                 self.assertNotIn('hdmv_pgs_subtitle', codecs)
-                # Expected sidecar folder name: the output name plus '.subtitles'.
-                sidecars = out.with_name(out.name + '.subtitles')
-                # The folder exists; the listing explains a failure.
-                self.assertTrue(sidecars.is_dir(), list(out.parent.iterdir()))
-                # It holds at least one .sup (PGS subtitle) file.
-                self.assertTrue(list(sidecars.glob('*.sup')), list(sidecars.iterdir()))
+                # No sidecar folder any more (D-554): the original is saved beside the output as '<name>.<language>.sup'.
+                self.assertFalse(out.with_name(out.name + '.subtitles').exists(), list(out.parent.iterdir()))
+                # It holds at least one .sup (PGS subtitle) file, named like the output without its ending.
+                found = list(out.parent.glob(out.stem + '.*.sup'))
+                self.assertTrue(found, list(out.parent.iterdir()))
+                # No track number in the name and no draft or review file.
+                self.assertFalse([path for path in out.parent.iterdir() if 'ocr' in path.name or path.name == 'manifest.json'])
 
     # Scenario (#181 point 4): 5.1 PCM sound plus PGS subtitles, once refused everywhere, must
     # now save in MKV, MP4 and MOV with the PCM kept. A failure means that combination is refused again.

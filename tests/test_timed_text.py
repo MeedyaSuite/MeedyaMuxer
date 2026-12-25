@@ -85,9 +85,11 @@ class TimedTextTests(unittest.TestCase):
             for extension in ('mp4', 'mov'):
                 # Report each extension separately.
                 with self.subTest(extension=extension):
-                    # Output file for the declined/sidecar run.
-                    target = root / f'export.{extension}'
-                    # Where sidecar subtitle files go: '<output>.subtitles' beside the output. (Re-uses the name 'folder', shadowing the temp folder variable, which is no longer needed.)
+                    # Output file for the declined/sidecar run, in a folder of its own for each ending (the subtitle files are named after the
+                    # video without its ending, so an MP4 and a MOV of the same name would otherwise share them, D-554).
+                    (root / extension).mkdir()
+                    target = root / extension / f'export.{extension}'
+                    # Subtitle sidecars are saved beside the output as '<name>.<language>.<ending>' (D-554); there is no '.subtitles' folder.
                     folder = target.with_name(target.name + '.subtitles')
                     # Declining the sidecar prompt must cancel the whole export: remux returns None...
                     self.assertIsNone(remux.remux(source, target, lambda _: None,
@@ -95,8 +97,9 @@ class TimedTextTests(unittest.TestCase):
                                                   confirm_text_sidecars=lambda _: False))
                     # ...and no output file may be left behind...
                     self.assertFalse(target.exists())
-                    # ...nor a sidecar folder.
+                    # ...nor a sidecar folder or any subtitle file.
                     self.assertFalse(folder.exists())
+                    self.assertEqual(list(target.parent.iterdir()), [])
                     # Collects the stream indexes for which standard placement is offered and refused.
                     declined = []
                     # Now accept the sidecar (exactly one entry) but refuse standard placement; the export must complete (not None).
@@ -110,14 +113,15 @@ class TimedTextTests(unittest.TestCase):
                     ))
                     # Only stream 2 (the {\an8} track) must have been offered.
                     self.assertEqual(declined, [2])
-                    # Read the sidecar manifest, the JSON list describing each saved text file.
-                    entries = json.loads((folder / 'manifest.json').read_text(encoding='utf-8'))
-                    # Exactly one sidecar, for source stream 2.
-                    self.assertEqual([entry['source_stream_index'] for entry in entries], [2])
-                    # The forced flag must be recorded in the manifest so it can be restored.
-                    self.assertEqual(entries[0]['disposition']['forced'], 1)
+                    # The text track kept as a sidecar sits beside the output as '<name>.<language>.mks'; no folder, no manifest (D-554).
+                    self.assertFalse(folder.exists())
+                    sidecar_files = sorted(path for path in target.parent.iterdir() if path != target)
+                    self.assertEqual([path.suffix for path in sidecar_files], ['.mks'], sidecar_files)
+                    self.assertTrue(sidecar_files[0].name.startswith('export.'), sidecar_files)
+                    # The forced flag is kept in the sidecar file itself.
+                    self.assertTrue(remux.probe(sidecar_files[0])['streams'][0]['disposition']['forced'])
                     # The sidecar file's cues must equal...
-                    self.assertEqual(remux.subtitle_cues(folder / entries[0]['file'], 0),
+                    self.assertEqual(remux.subtitle_cues(sidecar_files[0], 0),
                                      # ...the source stream's cues, so nothing was altered on the way out.
                                      remux.subtitle_cues(source, 2))
                     # The plain track inside the output must still carry the expected text and timing.
@@ -129,7 +133,7 @@ class TimedTextTests(unittest.TestCase):
                     # 'tbox' is the text-box atom holding the position; refusing standard placement keeps it.
                     self.assertIn(b'tbox', dict(boxes))
                     # Output file for the accept-standard-placement run.
-                    accepted = root / f'standard.{extension}'
+                    accepted = root / extension / f'standard.{extension}'
                     # Records which streams were offered standard placement.
                     offers = []
 
@@ -156,12 +160,11 @@ class TimedTextTests(unittest.TestCase):
                         self.assertNotIn(b'tbox', dict(boxes))
                     # The third track (stream 3) was not changed, so it still has its position box.
                     self.assertIn(b'tbox', dict(remux.timed_text_packets(accepted, 3)[0][-1]))
-                    # Path of the sidecar manifest this run should have written.
-                    manifest = accepted.with_name(accepted.name + '.subtitles') / 'manifest.json'
-                    # Unpack the manifest; the trailing comma asserts there is exactly one entry.
-                    entry, = json.loads(manifest.read_text(encoding='utf-8'))
-                    # The manifest must say the embedded copy uses standard placement.
-                    self.assertEqual(entry['embedded_placement'], 'standard')
+                    # The working manifest is not published (D-554), and neither is a subtitle folder.
+                    self.assertFalse(accepted.with_name(accepted.name + '.subtitles').exists())
+                    self.assertFalse((accepted.parent / 'manifest.json').exists())
+                    # The original text track is still kept beside the output (the embedded copy uses standard placement).
+                    self.assertTrue(list(accepted.parent.glob('standard.*.mks')))
 
 
 # Protects: the Advanced setting MEEDYA_CEA_DEFAULTS pre-selects the CEA-608 and/or CEA-708

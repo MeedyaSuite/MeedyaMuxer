@@ -696,9 +696,10 @@ class DvdPictureSubtitleFormatTests(unittest.TestCase):
         self.assertTrue(all(abs(((a >> s) & 255) - ((b >> s) & 255)) <= 5
                             for a, b in zip(mp4_colours, mkv_colours) for s in (0, 8, 16)))
         self.assertEqual(info(mp4)["streams"][2]["tags"]["language"], "fre")
-        beside = os.path.join(out, "o.mp4.subtitles")
-        self.assertTrue(all(os.path.isfile(os.path.join(beside, name)) for name in ("03.fr.mks", "03.fr.idx", "03.fr.sub", "manifest.json")))
-        self.assertEqual({"o.mp4", "o.mp4.subtitles"} - set(os.listdir(out)), set())
+        # The originals sit straight beside the film as "<name>.<language>.<ending>" (D-554); no folder, no track number, no working files.
+        self.assertTrue(all(os.path.isfile(os.path.join(out, name)) for name in ("o.fr.mks", "o.fr.idx", "o.fr.sub")))
+        self.assertFalse(os.path.exists(os.path.join(out, "o.mp4.subtitles")))
+        self.assertEqual([name for name in os.listdir(out) if "ocr" in name or name == "manifest.json"], [])
         self.assertEqual([name for name in os.listdir(out) if name.startswith(".meedya-")], [])
 
     def test_keep_puts_only_the_pictures_in_the_mp4_and_makes_no_extra_files(self):
@@ -713,18 +714,19 @@ class DvdPictureSubtitleFormatTests(unittest.TestCase):
         failed, mp4, _printed, _out = self.save("t.mp4", dvdSubtitlesMP4="text")
         self.assertIsNone(failed, failed)
         self.assertNotIn("dvd_subtitle", [codec for codec, _tag in self.kinds(mp4)])
-        self.assertTrue(os.path.isfile(os.path.join(mp4 + ".subtitles", "03.fr.idx")))
-        self.assertTrue(os.path.isfile(os.path.join(mp4 + ".subtitles", "03.fr.sub")))
+        self.assertTrue(os.path.isfile(os.path.splitext(mp4)[0] + ".fr.idx"))
+        self.assertTrue(os.path.isfile(os.path.splitext(mp4)[0] + ".fr.sub"))
+        self.assertFalse(os.path.exists(mp4 + ".subtitles"))
 
     def test_a_mov_gets_no_picture_track_and_has_the_vobsub_files_beside_it(self):
         """MOV cannot hold the pictures: any MP4 choice is ignored; the .idx and .sub files sit beside the film."""
         failed, mov, _printed, _out = self.save("m.mov", dvdSubtitlesMP4="keep")
         self.assertIsNone(failed, failed)
         self.assertNotIn("dvd_subtitle", [codec for codec, _tag in self.kinds(mov)])
-        with open(os.path.join(mov + ".subtitles", "03.fr.idx"), encoding="utf-8") as file:
+        with open(os.path.splitext(mov)[0] + ".fr.idx", encoding="utf-8") as file:
             idx = file.read()
         self.assertIn("palette:", idx)
-        self.assertGreater(os.path.getsize(os.path.join(mov + ".subtitles", "03.fr.sub")), 0)
+        self.assertGreater(os.path.getsize(os.path.splitext(mov)[0] + ".fr.sub"), 0)
 
     def test_a_wrong_choice_is_refused_before_anything_is_read(self):
         """A choice that is not text, keep or both fails at once with a plain sentence and leaves nothing."""
@@ -765,11 +767,11 @@ class DvdPictureSubtitleFormatTests(unittest.TestCase):
             self.assertEqual(file.read(), b"mine")
         self.assertTrue(os.path.isfile(os.path.join(out, "r (2).mkv")))
 
-    def test_an_existing_subtitle_folder_stops_the_job_before_the_long_work(self):
-        """A folder already called o.mp4.subtitles: refused, nothing written."""
+    def test_an_existing_subtitle_file_stops_the_job_before_the_long_work(self):
+        """A subtitle file already called o.fr.idx beside the chosen name (D-554): refused, nothing written."""
         out = tempfile.mkdtemp(prefix="discsave-pictures-folder-")
         self.addCleanup(shutil.rmtree, out, True)
-        os.mkdir(os.path.join(out, "o.mp4.subtitles"))
+        open(os.path.join(out, "o.fr.idx"), "wb").close()
         job = {"source": {"type": "folder", "path": self.dvd}, "kind": "disc", "version": "title01", "angle": 1,
                "destination": os.path.join(out, "o.mp4")}
         with mock.patch.object(worker, "start_run_log", return_value=(os.path.join(out, "log"), None)), \
@@ -777,7 +779,7 @@ class DvdPictureSubtitleFormatTests(unittest.TestCase):
                 mock.patch.object(worker, "report_failure") as report:
             with self.assertRaises(SystemExit):
                 worker.run_disc_save_job(job)
-        self.assertIn("already exists", str(report.call_args.args[1]))
+        self.assertIn("already exist", str(report.call_args.args[1]))
         self.assertFalse(os.path.exists(os.path.join(out, "o.mp4")))
 
     def test_a_disc_without_picture_subtitles_still_takes_the_plain_route(self):
