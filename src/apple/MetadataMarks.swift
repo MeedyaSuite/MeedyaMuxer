@@ -49,7 +49,8 @@ enum MetadataMarks {
     }
 
     /// What a queued save lists for these edits, or an empty string. Track ids count from 0; people count from 1.
-    static func summary(fieldCount: Int, marks: [String: String]) -> String {
+    /// - Parameter coverNote: the words for a cover picture change (CoverRules.queueNote), or nil for none.
+    static func summary(fieldCount: Int, marks: [String: String], coverNote: String? = nil) -> String {
         var lines = marks.sorted { (Int($0.key) ?? 0) < (Int($1.key) ?? 0) }.map { id, mark -> String in
             let number = (Int(id) ?? 0) + 1
             switch mark {
@@ -59,6 +60,7 @@ enum MetadataMarks {
             default: return "Track \(number) mark removed"
             }
         }
+        if let coverNote { lines.append(coverNote) }
         if fieldCount > 0 { lines.append(fieldCount == 1 ? "1 tag change" : "\(fieldCount) tag changes") }
         return lines.joined(separator: ", ")
     }

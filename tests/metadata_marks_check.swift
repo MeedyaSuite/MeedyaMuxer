@@ -28,6 +28,8 @@ struct MetadataMarksCheck {
         check("untick", MetadataMarks.toggled("dark,chill", "dark", on: false, order: ["dark", "chill"]), "chill")
         check("summary", MetadataMarks.summary(fieldCount: 2, marks: ["1": "binaural"]),
               "Track 2 marked binaural, 2 tag changes")
+        check("summary names the cover", MetadataMarks.summary(fieldCount: 1, marks: [:], coverNote: "Cover picture removed"),
+              "Cover picture removed, 1 tag change")
         check("empty summary", MetadataMarks.summary(fieldCount: 0, marks: [:]), "")
         if failures > 0 { exit(1) }
         print("OK")

@@ -88,6 +88,15 @@ enum CoverRules {
         return line
     }
 
+    /// The few words a queued save lists for the cover, or nil when the cover is kept.
+    static func queueNote(_ choice: CoverChoice) -> String? {
+        switch choice {
+        case .keep: return nil
+        case .remove: return "Cover picture removed"
+        case .replace(let path): return "Cover picture replaced by “\((path as NSString).lastPathComponent)”"
+        }
+    }
+
     /// What will happen to the cover when the changes are saved, or nil for nothing.
     static func pendingNote(_ choice: CoverChoice) -> String? {
         switch choice {

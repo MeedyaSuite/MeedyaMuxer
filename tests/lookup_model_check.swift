@@ -114,6 +114,10 @@ struct LookUpModelCheck {
         let afterSwitch = LookUpRules.typedIDsAfterSearch(["tmdb": "999", "tvdb": "5"], reply: reply)
         expect(afterSwitch["tvdb"] == nil && afterSwitch["tmdb"] == "999" && afterSwitch["imdb"] == "tt1", "only IDs the reply offers stay; a missing box takes the file's own value (\(afterSwitch))")
 
+        // MARK: a queued save lists the cover (review S-3)
+        expect(CoverRules.queueNote(.keep) == nil && CoverRules.queueNote(.remove) == "Cover picture removed", "queue words for keep and remove")
+        expect(CoverRules.queueNote(.replace(path: "/p/new.jpg")) == "Cover picture replaced by “new.jpg”", "queue words for a replacement name the file")
+
         // MARK: Save is refused until it could work
         var plain = LookUpChoices(); plain.kind = "movie"; plain.destination = "/out"
         expect(LookUpRules.canSave(reply: nil, choices: plain, exists: { _ in false }).reason == "Search first.", "no search yet")
