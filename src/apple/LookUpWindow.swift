@@ -16,6 +16,12 @@ enum LookUpWindows {
     // The open windows by file path, with the delegate that cleans up when each closes.
     private static var open: [String: (window: NSWindow, delegate: LookUpWindowDelegate)] = [:]
 
+    /// True while any Look Up & Tag window is writing its tagged copy (quit and the after-queue actions wait for it).
+    static var isSaving: Bool { open.values.contains { $0.delegate.isSaving } }
+
+    /// Presses Stop in every window that is saving.
+    static func stopAll() { for item in open.values where item.delegate.isSaving { item.delegate.stopSaving() } }
+
     /// Opens the window for a file, or brings the one already open for it forward.
     /// - Parameters:
     ///   - source: the video file to look up.
@@ -56,6 +62,12 @@ final class LookUpWindowDelegate: NSObject, NSWindowDelegate {
         self.session = session
         self.finished = finished
     }
+
+    /// True while this window's save is running.
+    var isSaving: Bool { session.phase == .saving }
+
+    /// Presses Stop on this window's save.
+    func stopSaving() { session.stop() }
 
     /// A save in progress is not dropped without asking; closing then stops it and removes the unfinished copy.
     func windowShouldClose(_ sender: NSWindow) -> Bool {

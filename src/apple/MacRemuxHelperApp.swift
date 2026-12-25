@@ -2013,6 +2013,8 @@ struct MetadataSetup {
     let edits: String
     // The Auro "protect tracks that cannot be checked" setting as it was when the job was added (D-315, #506).
     let protectsUnchecked: Bool
+    // The cover picture choice (keep, remove or a picture file) as it was when the job was added, so Edit brings it back.
+    let cover: CoverChoice
 }
 
 /// Keeps an immutable snapshot of a job’s arguments and destination reservation.
@@ -5115,6 +5117,7 @@ final class Workflow: ObservableObject, ListUndoSource {
         draft.trackProperties = setup.trackProperties
         draft.custom = setup.custom
         draft.marks = setup.marks
+        draft.cover = setup.cover
         draft.editing = true
         metadataDraft = draft
         metadataDocument = setup.document
@@ -5161,6 +5164,8 @@ final class Workflow: ObservableObject, ListUndoSource {
         let files = setup.clips.map(\.url)
         readAuroTracks(files)
         detectAuro(files)
+        // The lengths, total, kept-part band and notes come back too (review M-6).
+        readClipFacts(files)
         tab = .joining
         status = format == nil ? "The join is back in the Joining tab. Add it to the queue again when it is ready."
             : "The join is back in the Joining tab as \(format?.uppercased() ?? ""). Checking it again before it is queued."
@@ -6074,7 +6079,9 @@ final class Workflow: ObservableObject, ListUndoSource {
             return
         }
         reservedDestinations.insert(key)
-        let changed = MetadataMarks.summary(fieldCount: custom.count, marks: marks)
+        // The cover choice is taken now, before the draft is reset below.
+        let coverChoice = metadataDraft.cover
+        let changed = MetadataMarks.summary(fieldCount: custom.count, marks: marks, coverNote: CoverRules.queueNote(coverChoice))
         let metadataJob = QueuedRemux(source: source, folder: folder, destinationKey: key, trashesSourceAfterExport: false,
                                        settingsSummary: (replaceOriginal ? "Metadata · replaces the original (old file to Trash)"
                                                                          : "Metadata · tagged copy and sidecars")
@@ -6084,7 +6091,8 @@ final class Workflow: ObservableObject, ListUndoSource {
                                        metadataSetup: MetadataSetup(document: document, fields: fields, tracks: tracks,
                                                                     trackProperties: trackProperties, custom: custom,
                                                                     marks: marks, edits: request.edits,
-                                                                    protectsUnchecked: AudioSettings.protectsUnchecked))
+                                                                    protectsUnchecked: AudioSettings.protectsUnchecked,
+                                                                    cover: coverChoice))
         pendingJobs.append(metadataJob)
         askTimeMachineSoon(for: [metadataJob])
         // The changes are now with the job.
@@ -6473,15 +6481,17 @@ final class Workflow: ObservableObject, ListUndoSource {
         let target = TrimUnit(jobText: unit), current = TrimUnit(jobText: joinUnit)
         // Each typed Joining clip, as it was first typed (or from the boxes' text when that changed from outside).
         var typed: [UUID: TypedRange] = [:]
-        var texts: [UUID: (start: String, end: String)] = [:]
         for entry in joinList {
             guard let range = joinRanges[entry.id], !(blank(range.start) && blank(range.end)) else { continue }
             typed[entry.id] = TypedRange.synced(existing: joinTyped[entry.id], start: range.start, end: range.end, unit: current)
-            texts[entry.id] = (range.start, range.end)
         }
         // The clips whose picture tables are needed (only where something typed is in the other unit); one read for a file used twice.
         let urls = Dictionary(uniqueKeysWithValues: joinList.map { ($0.id, $0.url) })
         let needing = typed.filter { $0.value.needsPictureTable(for: target) }.keys.compactMap { id in urls[id].map { (id, $0) } }
+        // Every typed section of both tabs as it is now, so a box typed in ANY clip (or the Remux tab) while the pictures are read is noticed.
+        let typedOnly = { (ranges: [UUID: ClipRange]) in ranges.filter { !(blank($0.value.start) && blank($0.value.end)) } }
+        let joinSnapshot = typedOnly(joinRanges)
+        let remuxSnapshot = remuxRanges.filter { !(blank($0.value.start) && blank($0.value.end)) }
         switchingTrimUnit = true
         Task {
             // Read the picture tables off the main thread, one file at a time (the same read the trim player uses).
@@ -6496,9 +6506,10 @@ final class Workflow: ObservableObject, ListUndoSource {
             }
             switchingTrimUnit = false
             // The boxes were edited while the pictures were being read: change nothing and ask the person to pick again.
-            let unchanged = texts.allSatisfy { joinRanges[$0.key]?.start == $0.value.start && joinRanges[$0.key]?.end == $0.value.end }
+            let unchanged = typedOnly(joinRanges) == joinSnapshot
+                && remuxRanges.filter({ !(blank($0.value.start) && blank($0.value.end)) }) == remuxSnapshot
             guard unchanged, TrimUnit(jobText: joinUnit) == current else {
-                showDroppedNote("The Start and End boxes changed while the pictures were being read, so nothing was switched. Pick Time or Frame again.")
+                showDroppedNote("A Start or End box (in the Joining or Remuxing tab) changed while the pictures were being read, so nothing was switched. Pick Time or Frame again.")
                 objectWillChange.send()
                 return
             }
@@ -6634,6 +6645,8 @@ final class Workflow: ObservableObject, ListUndoSource {
         }
         // Unsaved tag edits.
         if metadataDraft.editing || metadataDraft.hasEdits { return "metadata changes are not saved" }
+        // A Look Up & Tag window is writing its tagged copy (review M-3).
+        if LookUpWindows.isSaving { return "a Look Up & Tag save is still running" }
         // A trim window or an options sheet for a file is open.
         if trimming != nil || trimmingRemux != nil || editor != nil { return "a window for a file is open" }
         // Sleep, restart or shut down would end the other copy's work (D-326).
@@ -8462,6 +8475,11 @@ final class Workflow: ObservableObject, ListUndoSource {
     /// Ends a join that was refused: shows what the check found (information lines, start notes, the reasons), then stops with
     /// the refusal's status line. The refusal's kind and its MKV offer are not used by any window yet.
     private func stopJoin(_ refusal: JoinRefusal, clips: [JoinClip]) {
+        // A Stop the person pressed ends the check quietly: the worker's answer to being ended is not "the join could not be made" (review M-7).
+        if joining && stopRequested {
+            stopJoin("Joining stopped. Nothing was saved.")
+            return
+        }
         // Lines shown and logged first, as they were before the join was refused.
         if !refusal.shown.isEmpty {
             joinInformation = refusal.shown
@@ -8497,7 +8515,13 @@ final class Workflow: ObservableObject, ListUndoSource {
     /// "Use MKV" in the refusal box: Output switches to MKV and the same check is made again at once, with the same clips, trims, name and
     /// follow-up, so nothing is queued twice (D-523). Does nothing while a check or join is under way or when there is nothing to repeat.
     func useMKVForJoin() {
-        guard let again = joinRerun, !joinTabLocked, !running else { return }
+        guard let again = joinRerun else { return }
+        // A check made beside a running queue may be repeated beside it too (as canChangeWaitingJobs allows); anything else under way
+        // says so in words, never silence (review S-4).
+        guard !joinTabLocked, !running || queueRunning else {
+            status = "The clips cannot be checked again just now. Try again when the current job has finished."
+            return
+        }
         joinRefusalBox = nil
         joinFormat = "mkv"
         again()
@@ -10414,6 +10438,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             alert.addButton(withTitle: "Stay")
             alert.addButton(withTitle: "Quit")
             guard alert.runModal() == .alertSecondButtonReturn else { return .terminateCancel }
+        }
+        // A Look Up & Tag save is writing a tagged copy (review M-3): asked like a running job, and never holding up a shut down.
+        if LookUpWindows.isSaving {
+            if !Workflow.shared.powerOffRequested {
+                let alert = NSAlert()
+                alert.messageText = "Stop saving?"
+                alert.informativeText = "A Look Up & Tag window is still writing its tagged copy. Stop and Quit ends it: the unfinished copy is removed and your file is not changed."
+                alert.addButton(withTitle: "Keep Saving")
+                alert.addButton(withTitle: "Stop and Quit")
+                guard alert.runModal() == .alertSecondButtonReturn else { return .terminateCancel }
+            }
+            LookUpWindows.stopAll()
+            // With no other job to stop, give the save a few seconds to take its unfinished copy away, then quit.
+            if !Workflow.shared.running {
+                Workflow.shared.stopMeasuring()
+                ChapterEditorModel.stopWorkers()
+                Task { @MainActor in
+                    var waited = 0
+                    while LookUpWindows.isSaving && waited < 50 { try? await Task.sleep(nanoseconds: 100_000_000); waited += 1 }
+                    NSApp.reply(toApplicationShouldTerminate: true)
+                }
+                return .terminateLater
+            }
         }
         // The Mac is shutting down: quit without a question.
         if Workflow.shared.canStop && Workflow.shared.powerOffRequested {
