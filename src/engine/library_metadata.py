@@ -22,7 +22,7 @@
 import job_control
 # check_steps: names each long checking step of a package and moves the bar through it (#405).
 import check_steps
-# subtitle_files: names of the original subtitle files published beside the video (D-553).
+# subtitle_files: names of the original subtitle files published beside the video (D-554).
 import subtitle_files
 # errno gives the symbolic error numbers (ENOTSUP, EXDEV ...) used to decide when a hard link is not possible.
 import errno
@@ -6034,7 +6034,7 @@ def _package(source, output, record, probe, artwork=None, preview=None, faststar
             manifest['trickplay'] = preview_info
         # ensure_ascii=False keeps real characters (accents) readable; indent=2 for people; trailing newline for editors. The file is written as UTF-8 explicitly, whatever the platform default is.
         (staging / 'manifest.json').write_text(json.dumps(manifest, ensure_ascii=False, indent=2)+'\n', encoding='utf-8')
-        # The original subtitle files go in as "<video name>.<language>.<ending>", straight beside the video (D-553). The working folder
+        # The original subtitle files go in as "<video name>.<language>.<ending>", straight beside the video (D-554). The working folder
         # (text-recognition drafts, review files, its own manifest) is not copied: it is for the job only.
         if subtitle_sidecars and Path(subtitle_sidecars).is_dir():
             # Copy each original under its final name.
@@ -6357,7 +6357,10 @@ def retired_names(output, stem, published):
                     # Next.
                     continue
                 # Its plain replacement ("poster.jpg", "manifest.json") really published in this run.
-                if name in listed and f'{role}.{ending}' in published:
+                # A picture's replacement is the plain picture of the same role in any picture type (the poster of this run, whatever its type).
+                replaced = (any(f'{role}.{kind}' in published for kind in ('jpg', 'jpeg', 'png', 'webp')) if role != 'manifest'
+                            else 'manifest.json' in published)
+                if name in listed and replaced:
                     # Safe to retire.
                     retire.append(name)
                 # Anything else is kept and named.
@@ -6636,21 +6639,31 @@ def publish_flat_package(staging, output, media_name, publish_media=None, note=N
                      and name.startswith(stem + '.') and '/' not in name and (output / name).is_file() and not (output / name).is_symlink()]
     # Old misnamed season pictures from an earlier run of this media file (named in its earlier manifest) are not used any more.
     unused = []
-    # The earlier manifest of this media file, if any.
-    earlier = output / f'{stem}.manifest.json'
-    # Read it only as a plain file.
-    if earlier.is_file() and not earlier.is_symlink():
+    # The earlier manifests of this media file, if any: the plain manifest.json that names it, and an old "<stem>.manifest.json".
+    for earlier_name in ('manifest.json', f'{stem}.manifest.json'):
+        # Read it only as a plain file.
+        earlier = output / earlier_name
+        # Not there or a link: next.
+        if not earlier.is_file() or earlier.is_symlink():
+            # Next file.
+            continue
         # A damaged or odd manifest is ignored.
         try:
+            # Its data.
+            earlier_data = json.loads(earlier.read_text(encoding='utf-8'))
+            # It must be about this title (another title's manifest lists another title's pictures).
+            if earlier_data.get('media') and Path(earlier_data['media']).stem != stem:
+                # Not ours.
+                continue
             # Its artwork names.
-            old_names = json.loads(earlier.read_text(encoding='utf-8')).get('artwork', [])
+            old_names = earlier_data.get('artwork', [])
         # Not readable: nothing to say.
-        except (OSError, ValueError, AttributeError):
+        except (OSError, ValueError, AttributeError, TypeError):
             # No names.
             old_names = []
         # A name that is the media's prefix followed by a season picture name, and still exists.
-        unused = [old for old in old_names if isinstance(old, str) and old.startswith(stem + '-')
-                  and season_art.fullmatch(old[len(stem) + 1:]) and (output / old).is_file()]
+        unused += [old for old in old_names if isinstance(old, str) and old.startswith(stem + '-')
+                   and season_art.fullmatch(old[len(stem) + 1:]) and (output / old).is_file() and old not in unused]
     # Add the old different-type pictures (named once, never deleted).
     unused = unused + [old for old in different_type if old not in unused]
     # Say what was replaced and what was kept in the saved manifest.

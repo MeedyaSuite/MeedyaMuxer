@@ -212,7 +212,7 @@ import job_control
 # library_metadata, imported under the short name `library`: reads and writes native library tags and publishes verified
 # packages.
 import library_metadata as library
-# subtitle_files: which working-folder subtitle files are published beside the video, and their names (D-553).
+# subtitle_files: which working-folder subtitle files are published beside the video, and their names (D-554).
 import subtitle_files
 # matroska_details: reads every element of a Matroska file so a copy can be compared with its source.
 import matroska_details
@@ -12489,7 +12489,7 @@ subtitle_files.same_content = same_subtitle_file
 
 
 # Publish verified bitmap companions alongside media and roll back newly staged artifacts on failure.
-# Move the verified original subtitle files and the media file to their final place together, undoing the move on failure (D-553).
+# Move the verified original subtitle files and the media file to their final place together, undoing the move on failure (D-554).
 # Inputs: media is the finished file, destination its final path, sidecars the working folder of companion files. Output: none.
 # The originals are saved straight beside the video as "<video name>.<language>.<ending>" (see subtitle_files.py); the text-recognition
 # drafts, review files and the working manifest stay in the working folder and are never published. Side effects: publishes each
@@ -24944,7 +24944,7 @@ def run_native_job(job, batch=False, nested=False):
                 sidecars = target.with_name(target.name + '.subtitles')
                 # Block stop requests while publishing.
                 with job_control.unstoppable():
-                    # The original subtitle files go beside the destination under their final names (D-553); a taken name stops here.
+                    # The original subtitle files go beside the destination under their final names (D-554); a taken name stops here.
                     placed_subtitles = subtitle_files.publish(sidecars, destination, library.publish_file) if sidecars.is_dir() else []
                     # try: publishing may fail.
                     try:
@@ -24975,7 +24975,7 @@ def run_native_job(job, batch=False, nested=False):
                 with job_control.unstoppable():
                     # Sidecar folder (working files) beside the temporary output.
                     sidecars = target.with_name(target.name + '.subtitles')
-                    # The original subtitle files placed beside the destination (D-553); a taken name stops here with nothing placed.
+                    # The original subtitle files placed beside the destination (D-554); a taken name stops here with nothing placed.
                     placed_subtitles = subtitle_files.publish(sidecars, destination, library.publish_file) if sidecars.is_dir() else []
                     # try: replace the original.
                     try:

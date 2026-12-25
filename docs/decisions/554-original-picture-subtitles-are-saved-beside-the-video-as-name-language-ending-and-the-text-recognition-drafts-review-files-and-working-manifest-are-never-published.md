@@ -9,5 +9,6 @@
 **Where:** `src/engine/subtitle_files.py`; `publish_pgs_export`, the trim and in-place publish steps and `finish_disc_save_with_pictures` in `src/engine/remux_helper.py`; `package` in `src/engine/library_metadata.py`; `tests/test_subtitle_files.py`; "Where files go" in `docs/USER_GUIDE.md`.
 **Refines:** [D-547](547-dvd-subtitles-in-mp4-keep-the-pictures-and-add-text-in-mov-add-text-and-keep-the-pictures-beside-the-file.md) (the pictures saved "beside the file"), [D-399](399-the-trash-step-is-last-an-old-manifest-is-kept-aside-first-sidecars-are-copied-on-drives-without-hard-links-and-the-not-published-folder-tells-media-servers-to-skip-it.md).
 **Supersedes:** none.
+**Refined by:** [D-555](555-a-plain-library-file-is-this-titles-own-only-when-provable-subtitle-files-never-replace-a-persons-file-and-a-name-clash-stops-the-job-at-the-start.md)
 
 **Issue:** [#568](https://github.com/MeedyaSuite/MeedyaMuxer/issues/568)

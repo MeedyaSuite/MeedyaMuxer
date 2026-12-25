@@ -131,6 +131,8 @@ class FlatPublishTests(unittest.TestCase):
     def test_old_prefixed_files_are_retired_to_the_trash(self):
         for name in (f'{STEM}-fanart.jpg', f'{STEM}.manifest.json', f'{STEM}-poster.png', 'Other (2021)-fanart.jpg'):
             (self.out / name).write_bytes(b'old')
+        # D-555: only files this title's earlier manifest LISTS are retired, so the earlier manifest names the two pictures.
+        (self.out / f'{STEM}.manifest.json').write_text(json.dumps({'media': NAME, 'artwork': [f'{STEM}-fanart.jpg', f'{STEM}-poster.png']}))
         notes = self.publish('a')
         self.assertEqual(sorted(self.trashed), sorted([f'{STEM}-fanart.jpg', f'{STEM}.manifest.json', f'{STEM}-poster.png']))
         self.assertTrue((self.out / 'Other (2021)-fanart.jpg').is_file())

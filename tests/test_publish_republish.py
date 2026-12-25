@@ -67,7 +67,8 @@ class RepublishTests(unittest.TestCase):
         # The media file.
         (stage / NAME).write_bytes(f'media-{tag}'.encode())
         # The manifest.
-        (stage / 'manifest.json').write_text(json.dumps({'artwork': ['poster.jpg', f'{STEM}.jpg'], 'nfo_aliases': [f'{STEM}.nfo']}))
+        # A real package's manifest always names its media file (D-555 relies on that to know whose plain files are whose).
+        (stage / 'manifest.json').write_text(json.dumps({'media': NAME, 'artwork': ['poster.jpg', f'{STEM}.jpg'], 'nfo_aliases': [f'{STEM}.nfo']}))
         # Its path.
         return stage
 
@@ -209,6 +210,8 @@ class RepublishTests(unittest.TestCase):
 
     # Scenario: another title's file whose name collides is kept: poster.jpg is not replaced and no copy with the stem is made (D-553).
     def test_other_titles_file_is_kept(self):
+        # Another title's video is in the folder, so the folder is shared and a plain poster is not provably ours (D-555).
+        (self.out / 'Other (2019).mkv').write_bytes(b'x')
         # Another title's bare poster.
         (self.out / 'poster.jpg').write_bytes(b'theirs')
         # Publish.
@@ -217,6 +220,17 @@ class RepublishTests(unittest.TestCase):
         self.assertEqual((self.out / 'poster.jpg').read_bytes(), b'theirs')
         # Ours is left out, and is NOT made with the stem in front (D-553).
         self.assertFalse((self.out / f'{STEM}-poster.jpg').exists())
+
+    # Scenario (D-555): a loose poster.jpg in a folder that holds only this one title is this title's own (the usual one-folder-per-film layout), so it is replaced and the old one goes to the Trash.
+    def test_lone_title_folder_poster_is_replaced(self):
+        # A poster that is in the folder alone with no other video and no manifest.
+        (self.out / 'poster.jpg').write_bytes(b'old poster')
+        # Publish.
+        self.publish('one')
+        # Replaced.
+        self.assertEqual((self.out / 'poster.jpg').read_bytes(), b'poster.jpg-one')
+        # The old one went to the Trash, not deleted for good.
+        self.assertIn(('poster.jpg', b'old poster'), self.trashed)
 
     # Scenario: the media file itself is never replaced by this rule; an existing one still stops the publish and is restored.
     def test_existing_media_still_refused(self):

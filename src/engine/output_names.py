@@ -34,13 +34,16 @@ FAT_RESERVED = {'CON', 'PRN', 'AUX', 'NUL'} | {f'{kind}{number}' for kind in ('C
 # What can be written beside an output under a name made from it. 'file' names are added to the whole file name,
 # 'stem' names to the name without its extension.
 # problems() counts these longer names too, so a name that fits alone but whose sidecar does not is caught early.
+# The longest subtitle file name made from a video name (D-554): a language code with a region, a second track of that language, the crop-adjusted
+# marker and the ending. Names of the plain library files (poster.jpg, manifest.json ...) do not depend on the video name any more (D-553).
+SUBTITLE_STEM = '.pt-BR.2.crop-adjusted.sup'
 DERIVED = {
-    # Subtitle sidecar (".subtitles" is appended to the whole file name).
-    'subtitles': {'file': ('.subtitles',), 'stem': ()},
+    # Original subtitle files saved beside the video (D-554): the video's name without its ending, then the language and the subtitle ending.
+    'subtitles': {'file': (), 'stem': (SUBTITLE_STEM,)},
     # Timed-data sidecar.
     'data': {'file': (), 'stem': (' - data.m2ts',)},
-    # A library package: subtitle, VSMeta, manifest and artwork files.
-    'package': {'file': ('.subtitles', '.vsmeta'), 'stem': ('.manifest.json', '-fanart.jpg', '-poster.jpg')},
+    # A library package: the Video Station file, the NFO and the subtitle files (the pictures and manifest have plain names, D-553).
+    'package': {'file': ('.vsmeta',), 'stem': ('.nfo', SUBTITLE_STEM)},
     # The .meedyameta file beside a saved file: the name without the ending plus .meedyameta (D-248, spec 4.1, #408). Not part of 'package',
     # because the app's own table (OutputName.swift) is checked against the same cases and that file is not changed here.
     'meedyameta': {'file': (), 'stem': ('.meedyameta',)},

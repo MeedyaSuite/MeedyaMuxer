@@ -1,4 +1,4 @@
-# Subtitle files saved beside the film: their names and how they are put in place (D-553, D-554).
+# Subtitle files saved beside the film: their names and how they are put in place (D-554, D-555).
 # Copyright © 2026 MWBM Partners. All rights reserved.
 # How it fits: while a job runs, the worker builds a private working folder "<name>.subtitles" holding the original picture
 # subtitle files (numbered "03.en.sup"), the text-recognition drafts, their review files and a manifest.json. Nothing in that

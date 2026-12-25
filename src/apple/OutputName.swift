@@ -27,11 +27,12 @@ enum OutputNameRules {
     private static let fatReserved: Set<String> = Set(["CON", "PRN", "AUX", "NUL"]
         + (1...9).flatMap { ["COM\($0)", "LPT\($0)"] })
     /// What can be written beside an output under a name made from it: added to the whole name, or to the stem.
-    // For each kind of extra file saved beside an output, what its name adds: `file` suffixes go after the WHOLE name (name.mkv.subtitles), `stem` suffixes after the name without its extension (name - data.m2ts). The longest of these decides whether the name can fit (see problems).
+    // For each kind of extra file saved beside an output, what its name adds: `file` suffixes go after the WHOLE name (name.mkv.vsmeta), `stem` suffixes after the name without its extension (name - data.m2ts). The longest of these decides whether the name can fit (see problems).
     private static let derivedSuffixes: [String: (file: [String], stem: [String])] = [
-        "subtitles": ([".subtitles"], []),
+        // Original subtitle files beside the video (D-554): the longest ordinary name is a language with a region, a second track, the crop-adjusted marker and the ending. The plain library files (poster.jpg, manifest.json) no longer take the video's name (D-553).
+        "subtitles": ([], [".pt-BR.2.crop-adjusted.sup"]),
         "data": ([], [" - data.m2ts"]),
-        "package": ([".subtitles", ".vsmeta"], [".manifest.json", "-fanart.jpg", "-poster.jpg"]),
+        "package": ([".vsmeta"], [".nfo", ".pt-BR.2.crop-adjusted.sup"]),
     ]
 
     /// Two names with the same key are the same file on a drive that ignores capitals and Unicode normalisation.
