@@ -46,7 +46,7 @@ def code_for(entry):
 # Work out which files are published and what each is called. Inputs: folder (the working folder), video_name (the final video
 # file name, such as "Film.mp4"). Output: a list of (source path, final file name) in a stable order: tracks in source order, and for a
 # track the original first, then its .idx and .sub pair, then the crop-adjusted copy.
-# Naming: "<video stem>.<code>.<ending>". When one language has several tracks the second is "<stem>.<code>.2.<ending>", the third
+# Naming: "<video stem>.<code>.<ending>". Language codes are compared without regard to capitals. When one language has several tracks the second is "<stem>.<code>.2.<ending>", the third
 # ".3." and so on; all files of one track share the number, so a VobSub pair always has the same stem. Only files that exist are listed.
 def plan(folder, video_name):
     folder = Path(folder)
@@ -71,10 +71,13 @@ def plan(folder, video_name):
             entries.append(entry)
     entries = sorted(enumerate(entries), key=lambda pair: (pair[1].get('source_stream_index', 10 ** 6), pair[0]))
     counts, result = {}, []
+    # Final names (lower case) placed so far: two names that differ only in capitals are one name on many drives, so they must never repeat (D-555).
+    placed_names = set()
     for _, entry in entries:
         code = code_for(entry)
-        counts[code] = counts.get(code, 0) + 1
-        number = '' if counts[code] == 1 else f'.{counts[code]}'
+        # Codes that differ only in capitals ("pt-BR" and "pt-br") are the same language: the second is numbered, not lost.
+        counts[code.lower()] = counts.get(code.lower(), 0) + 1
+        number = '' if counts[code.lower()] == 1 else f'.{counts[code.lower()]}'
         base = f'{stem}.{code}{number}'
         pieces = [(entry.get('file'), ''), (entry.get('vobsub_idx'), ''), (entry.get('vobsub_sub'), ''),
                   (entry.get('crop_adjusted'), '.crop-adjusted')]
@@ -92,8 +95,20 @@ def plan(folder, video_name):
                 final = f'{base}{middle}.sup'
             else:
                 final = f'{base}{middle}.{ending}'
+            # A name made twice in one run would silently lose a track: say so instead.
+            if final.lower() in placed_names:
+                raise RuntimeError(f'Two subtitle tracks would both be saved as {final}. Nothing was saved.')
+            placed_names.add(final.lower())
             result.append((path, final))
     return result
+
+
+# How two files of the same name are compared (D-555). The default asks whether the bytes are equal. The worker replaces it with one that
+# also treats two Matroska subtitle files (.mks) of one source track as the same when their codec set-up and every cue match, because two
+# FFmpeg exports of one track can differ in bytes (a random file number and the time are written into each) although they hold the same cues.
+# Input: two paths. Output: True when the files are the same subtitle.
+def same_content(first, second):
+    return filecmp.cmp(first, second, shallow=False)
 
 
 # The names from a plan that are already taken by a DIFFERENT file beside the destination. Inputs: the plan, the destination folder. Output:
@@ -105,7 +120,7 @@ def taken(files, directory):
         target = Path(directory) / final
         if not os.path.lexists(target):
             continue
-        same = target.is_file() and not target.is_symlink() and filecmp.cmp(path, target, shallow=False)
+        same = target.is_file() and not target.is_symlink() and same_content(path, target)
         if not same:
             clashes.append(final)
     return clashes

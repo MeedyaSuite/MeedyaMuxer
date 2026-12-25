@@ -7576,7 +7576,8 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
           remove_added_sei=False, sound_placed_later=False, stream_hdr=None, speaker_fallback=None,
           edited_chapters=None, replace_stereo_hints=False, stereoscopic=None, package_follows=False,
           audio_reencode=None, iamf_in_movie=None, make_chapter_pictures=True, picture_source=None,
-          hide_bars_record=None, afd_record=None, afd_wanted=False, hide_bars_skipped=False, held_pictures=None, held_pictures_sidecar=False):
+          hide_bars_record=None, afd_record=None, afd_wanted=False, hide_bars_skipped=False, held_pictures=None, held_pictures_sidecar=False,
+          subtitles_stay_in_folder=False, subtitle_destination=None):
     # Replacing the source in place: check it is still the same file.
     if replace_revision is not None:
         # Make the source a Path so the checks below can use its methods.
@@ -8314,6 +8315,11 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
                     # Remove the track from the reviewed subtitles.
                     reviewed_subtitles = {index: draft for index, draft in reviewed_subtitles.items()
                                           if index != source_index}
+        # Subtitle files of the final name that already sit beside the video stop the job NOW, before the long copy (D-555), unless they are
+        # the same subtitle. For a working-folder target the final place is subtitle_destination.
+        if pgs_tracks or text_sidecars:
+            # The check.
+            check_subtitle_names_early(source, before, pgs_tracks, text_sidecars, subtitle_destination or destination, Path(stage), report)
         # A DTS headphone mix that is converted keeps its sound but not the marking (D-311); the original stays.
         for line in headphone_conversion_notes(source, planned, tool, before):
             report(line)
@@ -10618,7 +10624,7 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
             # Block stop requests while the files move.
             with job_control.unstoppable():
                 # Move the output and its sidecar folder into place together, so one never exists without the other.
-                publish_pgs_export(partial, destination, sidecars)
+                publish_pgs_export(partial, destination, sidecars, keep_folder=subtitles_stay_in_folder)
         # A new output file: publish it atomically.
         elif replace_revision is None:
             # Block stop requests while the file moves, so the move is never half done.
@@ -10862,7 +10868,7 @@ def preflight_text_tracks(source, streams, stage, report, video_size, muxer, con
         # Copy this one track out of the combined file, keeping its disposition flags ('0' clears them when none were set).
         run(*command, '-i', str(extracted), '-map', f'0:{index}', '-c', 'copy',
             '-disposition:s:0', flags or '0', '-default_mode', 'passthrough',
-            '-avoid_negative_ts', 'disabled', '-f', 'matroska', str(original))
+            '-avoid_negative_ts', 'disabled', '-fflags', '+bitexact', '-f', 'matroska', str(original))
         # Read back what ffprobe sees in the new file: its only stream.
         written = probe(original)['streams'][0]
         # Verify: same packets (timing and data hash), same codec, same codec setup data and flags, and same title and language tags as in the source.
@@ -11575,7 +11581,7 @@ def extract_pgs_sidecars(source, movie, tracks, folder):
         name = f'{index + 1:02d}.{code}.{extension}'
         # Add the output for this track: copy the packets unchanged, keep timestamps as they are, never overwrite (-n).
         command.extend(('-map', f'0:{index}', '-c', 'copy', '-avoid_negative_ts', 'disabled',
-                        '-f', 'sup' if pgs else 'matroska', '-n', str(folder / name)))
+                        '-fflags', '+bitexact', '-f', 'sup' if pgs else 'matroska', '-n', str(folder / name)))
         # Describe the file for the manifest, including its flags (default, forced and so on).
         manifest.append({'file': name, 'source_stream_index': index, 'language': language,
                          'codec': stream.get('codec_name'),
@@ -12393,6 +12399,95 @@ def draft_pgs_subtitles(sidecars, manifest, scratch, extension='.mp4', singalong
     return singalong_results
 
 
+# Whether two subtitle files of one name are the same subtitle (D-555). Equal bytes are. Two Matroska subtitle files (.mks) are also the same
+# when both hold one stream with the same codec, set-up data hash and picture size and every cue has the same time, length and data hash,
+# because two FFmpeg exports of one track can differ in bytes. Any doubt (a file that cannot be read, a different cue) means "not the same".
+# Inputs: two paths. Output: True or False. Never raises for a bad file.
+def same_subtitle_file(first, second):
+    # Same bytes: the same file.
+    if filecmp.cmp(first, second, shallow=False):
+        # Same.
+        return True
+    # Only Matroska subtitle files can be the same without being byte-equal.
+    if Path(first).suffix.lower() != '.mks' or Path(second).suffix.lower() != '.mks':
+        # Different.
+        return False
+    # Compare by what they hold.
+    try:
+        # Each file holds one stream.
+        one, = probe(Path(first))['streams']
+        # The other too.
+        two, = probe(Path(second))['streams']
+        # Same codec, set-up data and picture size.
+        if any(one.get(key) != two.get(key) for key in ('codec_name', 'extradata_hash', 'width', 'height')):
+            # Different set-up.
+            return False
+        # The cues of each, without the stream number.
+        cues_one = [{key: value for key, value in packet.items() if key != 'stream_index'} for packet in pgs_packet_info(Path(first)).get(one['index'], [])]
+        # The other's cues.
+        cues_two = [{key: value for key, value in packet.items() if key != 'stream_index'} for packet in pgs_packet_info(Path(second)).get(two['index'], [])]
+        # Same cues, and at least one (an empty file proves nothing).
+        return bool(cues_one) and cues_one == cues_two
+    # Anything unreadable counts as different, so nothing is ever replaced on a guess.
+    except (OSError, ValueError, KeyError, RuntimeError, subprocess.SubprocessError):
+        # Different.
+        return False
+
+
+# Stop a job at the very start when subtitle files it would save already sit beside the chosen name and are not the same subtitle (D-555).
+# Without this the job did all its work and failed at the end with "already exists". Nothing is checked, and nothing is read from the
+# source, when no subtitle file of that name pattern is beside the destination, which is the usual case. Otherwise the originals are
+# extracted into a scratch folder in stage (the extraction is quick next to the whole job), named as they will be, and compared with
+# the files already there. Inputs: source and its probe result, the bitmap tracks and text sidecars that will be saved, the video's
+# FINAL path, the staging folder and the report function. Raises RuntimeError("<name> already exists. Nothing was saved.") when a different file
+# is in the way. A file the check cannot make is not a reason to refuse here: the final publish checks every name again.
+def check_subtitle_names_early(source, before, pgs_tracks, text_sidecars, destination, stage, report):
+    # The usual case: nothing of that kind is beside the video.
+    if not subtitle_files.exists_beside(destination):
+        # Nothing to compare.
+        return
+    # A scratch folder for the names as they will be.
+    scratch = Path(stage) / 'early-subtitles'
+    # Make it.
+    scratch.mkdir()
+    # The folder's manifest entries.
+    manifest = []
+    # Make the same files the job will make; a failure here is left to the real step later, which reports it properly.
+    try:
+        # Bitmap tracks.
+        if pgs_tracks:
+            # Extract and prove them.
+            manifest = extract_pgs_sidecars(source, before, pgs_tracks, scratch)
+            # The DVD tracks also become .idx and .sub files.
+            for entry in manifest:
+                # Written beside the Matroska copy.
+                write_vobsub_sidecar(scratch, entry, lambda line: None)
+        # Text tracks that can only be kept as files.
+        for path, entry in text_sidecars:
+            # A copy of the file under the name it will have.
+            shutil.copy2(path, scratch / path.name)
+            # Its description.
+            manifest.append(dict(entry))
+        # The plan reads this manifest.
+        (scratch / 'manifest.json').write_text(json.dumps(manifest, ensure_ascii=False), encoding='utf-8')
+        # The names beside the video that hold a different file.
+        clash = subtitle_files.taken(subtitle_files.plan(scratch, destination.name), destination.parent)
+    # Could not build the comparison: the final publish still checks.
+    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as problem:
+        # Say so in the log file only.
+        LOG.warning('Early subtitle name check skipped: %s', problem)
+        # Carry on.
+        return
+    # A different file is in the way.
+    if clash:
+        # Plain words: which name, and what to do.
+        raise RuntimeError(f'{clash[0]} already exists beside the chosen name and is a different subtitle. Nothing was saved. Choose another name or move that file.')
+
+
+# The worker compares subtitle files by what they hold, not only by their bytes (D-555).
+subtitle_files.same_content = same_subtitle_file
+
+
 # Publish verified bitmap companions alongside media and roll back newly staged artifacts on failure.
 # Move the verified original subtitle files and the media file to their final place together, undoing the move on failure (D-553).
 # Inputs: media is the finished file, destination its final path, sidecars the working folder of companion files. Output: none.
@@ -12400,7 +12495,40 @@ def draft_pgs_subtitles(sidecars, manifest, scratch, extension='.mp4', singalong
 # drafts, review files and the working manifest stay in the working folder and are never published. Side effects: publishes each
 # original with library.publish_file (which never replaces a file) and then the media. On any error (BaseException, so also Ctrl-C)
 # the companions published so far are deleted before the error is raised again.
-def publish_pgs_export(media, destination, sidecars):
+def publish_pgs_export(media, destination, sidecars, keep_folder=False):
+    # A working-folder target (a library package, a trimmed or a replacing job) is not the final file: later steps rename, package, trim or
+    # replace it and only then put the subtitle files beside the real video under the real name. So the whole working folder is kept
+    # as "<name>.subtitles" next to the working file, as it was before D-554, and nothing is lost or renamed too early.
+    if keep_folder:
+        # The folder name is the destination name plus .subtitles; mkdir fails when it exists, which avoids overwriting.
+        folder = destination.with_name(destination.name + '.subtitles')
+        folder.mkdir()
+        # Companions placed so far, for the undo.
+        placed = []
+        try:
+            # Move or copy every working file in.
+            for item in list(sidecars.iterdir()):
+                # library.publish_file never replaces an existing file.
+                library.publish_file(item, folder / item.name)
+                # Remember it for the undo.
+                placed.append(folder / item.name)
+            # The media file last.
+            library.publish_file(media, destination)
+        # On any failure, including a keyboard interrupt, undo what was placed.
+        except BaseException:
+            # The clean-up must not replace the real error.
+            for path in placed:
+                try:
+                    path.unlink()
+                except OSError:
+                    pass
+            try:
+                folder.rmdir()
+            except OSError as problem:
+                LOG.warning('Could not clean up %s after a failed subtitle export: %s', folder, problem)
+            raise
+        # Done: the later steps publish the files under their final names.
+        return
     # Publish the originals under their final names; a name that is taken stops here with nothing placed.
     published = subtitle_files.publish(sidecars, destination, library.publish_file)
     try:
@@ -24553,6 +24681,8 @@ def run_native_job(job, batch=False, nested=False):
                             replace_stereo_hints=job.get('replace_stereo_dolby') is True, stereoscopic=choice,
                             # With a package the working copy goes to the package and is never published itself (B81-b).
                             package_follows=bool(package and quicktime), audio_reencode=chosen_reencodes,
+                            # The target is a working file when packaging, trimming or replacing: the subtitle folder stays beside it until the final publish (D-555).
+                            subtitles_stay_in_folder=target != destination, subtitle_destination=destination,
                             iamf_in_movie=iamf_in_movie,
                             # Pictures for chapters without one, unless the job says no (a missing value is on, D-370).
                             make_chapter_pictures=job.get('chapterPictures') is not False, picture_source=picture_source,

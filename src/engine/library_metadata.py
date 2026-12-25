@@ -38,6 +38,8 @@ import gzip
 from datetime import date, datetime, timezone
 # HTMLParser (standard library) is the base class for reading metadata out of web pages.
 from html.parser import HTMLParser
+# filecmp tells whether two files hold the same bytes (subtitle files already beside the video, D-555).
+import filecmp
 # json parses catalog replies and the metadata record stored inside files.
 import json
 # os gives file-system calls such as chmod, rename and path checks.
@@ -6141,56 +6143,229 @@ def plain_picture(name):
     return re.fullmatch(r'(?:backdrop|fanart|landscape|poster)\.(?:jpe?g|png)', name) is not None
 
 
-# folder_is_own(output, stem, media_name): whether the folder already holds this media file's OWN earlier package, so that plain-named
-# files in it (poster.jpg, manifest.json) can be taken as this title's and replaced (D-553, D-395). True when "<stem>.nfo" or an earlier
-# "<stem>.manifest.json" is there, or an earlier manifest.json that names this media file. Inputs: the folder, the media name without
-# its ending, the media file name. A damaged manifest counts as "not own". Never raises.
+# VIDEO_ENDINGS: file endings counted as "a video" when deciding whether a shared folder holds only one title (D-555).
+VIDEO_ENDINGS = ('.mkv', '.mp4', '.m4v', '.mov', '.avi', '.ts', '.m2ts', '.mts', '.webm', '.wmv', '.mpg', '.mpeg', '.flv', '.ogv', '.iso')
+
+
+# folder_is_own(output, stem, media_name): whether a plain-named file of the folder (poster.jpg, fanart.jpg, manifest.json) is provably THIS
+# title's own (D-555, which refines D-553). It is only when the plain manifest.json names this media file (the same name without its ending,
+# so the same film saved as MP4 and then MOV still matches), or when there is no manifest.json at all and no other video is in the folder.
+# A folder with a manifest.json that names another title is never this title's, and neither is a folder with another video in it:
+# nothing in it is replaced or sent to the Trash. A "<stem>.nfo" alone proves nothing (another title's package can sit beside it).
+# Inputs: the folder, the media name without its ending, the media file name. A damaged manifest counts as "not own". Never raises.
 def folder_is_own(output, stem, media_name):
-    # This title's file-named NFO or its earlier prefixed manifest are proof on their own.
-    for name in (f'{stem}.nfo', f'{stem}.manifest.json'):
-        # A plain file (never a link).
-        if (output / name).is_file() and not (output / name).is_symlink():
-            # This folder holds an earlier package of this media file.
-            return True
-    # The plain manifest names its media file.
+    # The plain manifest decides when there is one.
     plain = output / 'manifest.json'
-    # Only a plain file is read.
-    if plain.is_file() and not plain.is_symlink():
+    # Only a plain file (never a link) is read.
+    if os.path.lexists(plain):
+        # A link or a folder of that name is not proof of anything.
+        if plain.is_symlink() or not plain.is_file():
+            # Not proven own.
+            return False
         # A damaged or odd file is simply not this title's.
         try:
-            # Does it name this media file?
-            return json.loads(plain.read_text(encoding='utf-8')).get('media') == media_name
+            # The media file name it names.
+            named = json.loads(plain.read_text(encoding='utf-8')).get('media')
+        # Not readable: not proven own.
         except (OSError, ValueError, AttributeError):
-            # Not readable: not proven own.
+            # Not proven.
             return False
-    # Nothing found.
-    return False
+        # The same title (same name without its ending), whatever the container.
+        return isinstance(named, str) and Path(named).stem == stem
+    # No manifest: this title's own only when it is the only video in the folder (other videos mean a shared folder).
+    try:
+        # Every name in the folder.
+        names = os.listdir(output)
+    # An unreadable folder proves nothing.
+    except OSError:
+        # Not proven.
+        return False
+    # Any video that is not this media file means a shared folder.
+    return not any(name.lower().endswith(VIDEO_ENDINGS) and name != media_name and Path(name).stem != stem for name in names)
 
 
-# retired_names(output, stem, taken): the names an EARLIER build wrote for this title with the media name in front of one of the six plain
-# names ("<stem>-fanart.jpg", "<stem>.manifest.json", ...) that are still in the folder as plain files. They are no longer made (D-553) and
-# are handed to the Trash, never deleted. Inputs: the folder, the media name without its ending, the names this run publishes (never
-# retired). Output: a list of file names. The match is exact (this media name, one separator, one of the six names), so another
-# title's files never match.
-def retired_names(output, stem, taken):
-    # Endings by role: pictures, JSON for the manifest, NFO for the movie file.
-    endings = {'manifest': ('json',), 'movie': ('nfo',)}
-    # Every candidate name.
-    found = []
-    # Each of the six plain names.
+# earlier_subtitle_names(output, stem): the subtitle file names this title's EARLIER packages saved beside the video, taken from its earlier
+# manifests (the plain manifest.json when it names this title, and "<stem>.manifest.json"). Only a file named there is the title's own and may be
+# replaced (D-555). Input: the folder and the media name without its ending. Output: a set of names (empty when nothing is known). Never raises.
+def earlier_subtitle_names(output, stem):
+    # The names found.
+    found = set()
+    # The two places an earlier manifest can be.
+    for file_name in ('manifest.json', f'{stem}.manifest.json'):
+        # A plain file only.
+        path = output / file_name
+        # Not there, or a link: nothing.
+        if not path.is_file() or path.is_symlink():
+            # Next file.
+            continue
+        # A damaged manifest lists nothing.
+        try:
+            # Its data.
+            data = json.loads(path.read_text(encoding='utf-8'))
+            # It must be about this title.
+            if isinstance(data, dict) and isinstance(data.get('media'), str) and Path(data['media']).stem == stem:
+                # The subtitle files it lists.
+                found.update(name for name in data.get('subtitle_files', []) if isinstance(name, str))
+        # Not readable.
+        except (OSError, ValueError, AttributeError):
+            # Lists nothing.
+            pass
+    # The names.
+    return found
+
+
+# plan_subtitle_names(staging, output, stem, listed_before): decide the final name of each staged original-subtitle file (D-555, which refines
+# D-554). A file of that name already in the folder that this title's earlier manifest lists is this title's own and is replaced by the caller.
+# A file that is NOT listed there may be the person's own, so it is never replaced: when it holds the same bytes the staged one is not published
+# (it is already there), otherwise the whole track (its .idx and .sub pair too) takes the next free number ("Film.en.2.sup") and BOTH files stay.
+# Inputs: the staging folder, the destination folder, the media name without its ending, the set from earlier_subtitle_names. Output:
+# (final, skip, renumbered): final maps staged name to final name, skip is the set of staged names not published because the same file is
+# there, renumbered the list of new names that were numbered because another file was in the way.
+def plan_subtitle_names(staging, output, stem, listed_before):
+    # The staged subtitle names, found by the manifest the package wrote.
+    try:
+        # The list.
+        staged_names = [name for name in json.loads((staging / 'manifest.json').read_text(encoding='utf-8')).get('subtitle_files', []) if isinstance(name, str)]
+    # No usable manifest: nothing to plan.
+    except (OSError, ValueError, AttributeError):
+        # Nothing.
+        return {}, set(), []
+    # Names in the folder, in lower case, so capitals never hide a clash on a drive that ignores them.
+    try:
+        # The listing.
+        present = {name.lower() for name in os.listdir(output)}
+    # An unreadable folder: nothing is in the way as far as we can tell.
+    except OSError:
+        # Empty.
+        present = set()
+    # Pattern of the part after "<stem>.": code, optional number, optional crop-adjusted marker, ending.
+    pattern = re.compile(r'^(?P<code>[A-Za-z0-9_-]+)(?:\.(?P<num>\d+))?(?P<mid>\.crop-adjusted)?\.(?P<end>[A-Za-z0-9]+)$')
+    # Staged names grouped by track: (code lower case, number).
+    groups = {}
+    # Names that do not fit the pattern are kept as they are.
+    final = {name: name for name in staged_names}
+    # Group the rest.
+    for name in staged_names:
+        # Only names of this title.
+        if not name.startswith(stem + '.'):
+            # Kept as it is.
+            continue
+        # Split.
+        found = pattern.match(name[len(stem) + 1:])
+        # Not a name we made.
+        if not found:
+            # Kept as it is.
+            continue
+        # The track's key.
+        groups.setdefault((found.group('code').lower(), int(found.group('num') or 1)), []).append((name, found))
+    # Names every staged group will use (so two groups never meet).
+    used = {name.lower() for name in staged_names}
+    # Staged names not published, and names made by numbering.
+    skip, renumbered = set(), []
+    # One track at a time.
+    for (code, number), members in sorted(groups.items()):
+        # Names of this track that are in the way: there, not this title's own earlier file.
+        in_the_way = [name for name, _ in members if os.path.lexists(output / name) and name not in listed_before]
+        # Nothing in the way.
+        if not in_the_way:
+            # Next track.
+            continue
+        # The same bytes already there for every file of the track: it is already saved.
+        same = all(os.path.lexists(output / name) and (output / name).is_file() and not (output / name).is_symlink()
+                   and filecmp.cmp(staging / name, output / name, shallow=False) for name, _ in members if name in in_the_way)
+        # Only the files in the way need to be the same; the rest of a pair would be new, which a number handles below.
+        if same and len(in_the_way) == len(members):
+            # Not published again.
+            skip.update(name for name, _ in members)
+            # Next track.
+            continue
+        # The next free number for the whole track.
+        candidate = number + 1
+        # Count up until none of the track's names is taken.
+        while True:
+            # The names with this number.
+            trial = {name: f'{stem}.{found.group("code")}.{candidate}{found.group("mid") or ""}.{found.group("end")}' for name, found in members}
+            # Free in the folder and not used by another staged file.
+            if not any(new.lower() in present or new.lower() in used for new in trial.values()):
+                # Use it.
+                break
+            # Try the next number.
+            candidate += 1
+        # Record the new names.
+        final.update(trial)
+        # They are used now.
+        used.update(new.lower() for new in trial.values())
+        # And reported.
+        renumbered.extend(trial.values())
+    # The three results.
+    return final, skip, renumbered
+
+
+# retired_names(output, stem, published): the names an EARLIER build wrote for this title with the media name in front of one of the
+# five plain names ("<stem>-fanart.jpg", "<stem>.manifest.json", ...) that may now go to the Trash (D-555, which refines D-553). A file
+# is retired only when (1) this title's earlier "<stem>.manifest.json" lists it (or it is that manifest) and (2) its plain replacement
+# was really published in this run. Anything else that looks like it is KEPT and named in the Run Log: "<name>-poster.jpg" is a common
+# Plex and Kodi name and may be the person's own, and a title whose name starts the same way ("Scary" and "Scary.Movie") is another title.
+# The "movie" role is not retired: earlier flat publishes never wrote a "<stem>.movie.nfo".
+# Inputs: the folder, the media name without its ending, the plain names this run really publishes. Output: (retire, keep): lists of file
+# names. The name must be in the folder under exactly that spelling, so capitals never make another title's file match.
+def retired_names(output, stem, published):
+    # Which role each plain replacement belongs to, and the endings an old prefixed file could have.
+    endings = {'manifest': ('json',)}
+    # Names that are in the folder, with their exact spelling.
+    try:
+        # The listing.
+        present = set(os.listdir(output))
+    # Unreadable folder: nothing is retired.
+    except OSError:
+        # Nothing.
+        return [], []
+    # What this title's earlier manifest lists (empty when there is none or it is damaged).
+    listed = set()
+    # The earlier manifest, a plain file only.
+    earlier = output / f'{stem}.manifest.json'
+    # Read it.
+    if f'{stem}.manifest.json' in present and earlier.is_file() and not earlier.is_symlink():
+        # A damaged manifest lists nothing.
+        try:
+            # The data.
+            data = json.loads(earlier.read_text(encoding='utf-8'))
+            # It must be about this title.
+            if isinstance(data, dict) and isinstance(data.get('media'), str) and Path(data['media']).stem == stem:
+                # Its artwork, plus itself (which proves the title).
+                listed = {name for name in data.get('artwork', []) if isinstance(name, str)} | {f'{stem}.manifest.json'}
+        # Not readable.
+        except (OSError, ValueError, AttributeError):
+            # Lists nothing.
+            listed = set()
+    # Names to retire and names to keep.
+    retire, keep = [], []
+    # Each of the plain names that may have had the media name in front (the "movie" role is not one of them).
     for role in SIX_PLAIN_ROLES:
+        # Not retired at all.
+        if role == 'movie':
+            # Next role.
+            continue
         # Each separator an earlier build or another tool may have used.
         for separator in ('-', '.', '_'):
             # Each ending that role can have.
             for ending in endings.get(role, ('jpg', 'jpeg', 'png', 'webp')):
                 # The exact name.
                 name = f'{stem}{separator}{role}.{ending}'
-                # Still there as a plain file and not one this run publishes.
-                if name not in taken and (output / name).is_file() and not (output / name).is_symlink():
-                    # Retire it.
-                    found.append(name)
-    # The names found.
-    return found
+                # Not in the folder under exactly this spelling, or a link or a folder: nothing to do.
+                if name not in present or not (output / name).is_file() or (output / name).is_symlink():
+                    # Next.
+                    continue
+                # Its plain replacement ("poster.jpg", "manifest.json") really published in this run.
+                if name in listed and f'{role}.{ending}' in published:
+                    # Safe to retire.
+                    retire.append(name)
+                # Anything else is kept and named.
+                else:
+                    # Kept.
+                    keep.append(name)
+    # The two lists.
+    return retire, keep
 
 
 # publish_flat_package(staging, output, media_name, publish_media=None): publish a finished package's files straight into a
@@ -6245,11 +6420,33 @@ def publish_flat_package(staging, output, media_name, publish_media=None, note=N
     own = folder_is_own(output, stem, media_name)
     # Becomes (path, old bytes, merged bytes) when an existing .plexmatch is to be extended.
     plex_update = None
+    # The subtitle files this title's earlier packages listed (its own, so replaceable), and where each staged subtitle file will go (D-555).
+    listed_before = earlier_subtitle_names(output, stem)
+    # Final names, the ones not published because the same file is there, and the ones numbered because another file was in the way.
+    subtitle_final, subtitle_skip, subtitle_numbered = plan_subtitle_names(staging, output, stem, listed_before)
     # Decide the final name of each staged item.
     for item in staging.iterdir():
         # The media itself is published last, and a generic movie.nfo would clash with other movies' (the file-named NFO is enough).
         if item.name == media_name or (item.name == 'movie.nfo' and stem != 'movie'):
             # Not in the list of names.
+            continue
+        # An original subtitle file (D-554): published under the name planned above; the person's own file of the same name is never replaced.
+        if item.name in subtitle_final:
+            # Already there with the same bytes: nothing to publish.
+            if item.name in subtitle_skip:
+                # Next item.
+                continue
+            # The planned name.
+            name = subtitle_final[item.name]
+            # This title's own earlier file (named in its earlier manifest) is swapped in whole; the old one goes to the Trash.
+            if os.path.lexists(output / name) and name in listed_before and (output / name).is_file() and not (output / name).is_symlink():
+                # Swap.
+                swaps[item.name] = name
+                # Named in the Run Log.
+                earlier_run.append(name)
+            # Published by the loop below.
+            names[item.name] = name
+            # Next item.
             continue
         # Every name keeps its plain form: the manifest is "manifest.json" and backdrop, fanart, landscape and poster keep their bare
         # names; they never get the media name in front (D-553). A name that is already taken is handled below, never replaced blindly.
@@ -6305,8 +6502,9 @@ def publish_flat_package(staging, output, media_name, publish_media=None, note=N
             # Not mergeable (different show or season, or not a plain file): keep this package's hints under its own name.
             name = f'{stem}.plexmatch'
         # An artwork file already in the folder that this run's lookup replaces (D-376): swapped in whole, unless the old one has more pixels.
+        # A plain-named picture is swapped only when it is provably this title's own (D-555); in a shared folder it is never replaced.
         if (item.name in manifest['artwork'] and item.name.rsplit('.', 1)[0] in roles and os.path.lexists(output / name)
-                and (output / name).is_file() and not (output / name).is_symlink()):
+                and (own or not plain_picture(name)) and (output / name).is_file() and not (output / name).is_symlink()):
             # Compare the pixel counts from the headers.
             old_size, new_size = picture_size((output / name).read_bytes()), picture_size(item.read_bytes())
             # The old picture has more pixels: it stays.
@@ -6417,17 +6615,25 @@ def publish_flat_package(staging, output, media_name, publish_media=None, note=N
             twin = f'{base}.{other}'
             # Test it.
             # A name this run publishes itself is never an old twin, so a new picture can never be sent to the Trash (#581).
-            if (other != extension.lower() and twin not in different_type and twin not in names.values()
+            # A plain-named twin (poster.png) is another title's when the folder is shared, so it is only this title's own when provable (D-555).
+            if (other != extension.lower() and twin not in different_type and twin not in names.values() and (own or not plain_picture(twin))
                     and (output / twin).is_file() and not (output / twin).is_symlink()):
                 # Remember it; it is named but never touched.
                 different_type.append(twin)
     # This title's earlier files named with the media name in front of one of the six plain names are no longer made (D-553).
-    retired = retired_names(output, stem, set(names.values()))
+    retired, retired_kept = retired_names(output, stem, set(names.values()))
     # The staged picture names, before they are rewritten, so only pictures are listed as replaced pictures.
     staged_art = set(manifest['artwork'])
     # Rewrite the manifest's file lists with the final names.
     # dict.fromkeys keeps the order and lists a name once, even when two staged pictures share a final name.
     manifest['artwork'] = list(dict.fromkeys(names.get(name) or kept_names[name] for name in manifest['artwork']))
+    # The manifest lists the subtitle files under the names they really have (numbered ones, or the one that was already there).
+    if manifest.get('subtitle_files'):
+        # Final names, each once.
+        manifest['subtitle_files'] = list(dict.fromkeys(subtitle_final.get(name, name) for name in manifest['subtitle_files']))
+    # Subtitle files this title's earlier package listed that this run does not make any more (a second run with fewer tracks) go to the Trash.
+    old_subtitles = [name for name in sorted(listed_before) if name not in manifest.get('subtitle_files', []) and name not in names.values()
+                     and name.startswith(stem + '.') and '/' not in name and (output / name).is_file() and not (output / name).is_symlink()]
     # Old misnamed season pictures from an earlier run of this media file (named in its earlier manifest) are not used any more.
     unused = []
     # The earlier manifest of this media file, if any.
@@ -6740,6 +6946,28 @@ def publish_flat_package(staging, output, media_name, publish_media=None, note=N
         elif note and retired:
             # Sentence.
             say('No longer used (you can delete them): ' + ', '.join(retired) + '.')
+        # Subtitle files this title's earlier package listed and this run no longer makes: to the Trash, where they can be got back.
+        if trash and old_subtitles:
+            # Move them.
+            trashed_subs, kept_subs, left_subs = send_to_trash(old_subtitles)
+            # Said once each way.
+            if note and trashed_subs:
+                say('Moved subtitle files that an earlier run saved and this run no longer makes to the Trash (you can get them back from the Trash): ' + ', '.join(trashed_subs) + '.')
+            # Kept or changed ones.
+            if note and (kept_subs or left_subs):
+                say('Kept these older subtitle files where they were: ' + ', '.join(kept_subs + left_subs) + '.')
+        # Without a Trash they are only named.
+        elif note and old_subtitles:
+            # Sentence.
+            say('No longer made by this run (you can delete them): ' + ', '.join(old_subtitles) + '.')
+        # Subtitle files that took a number because another file of the name was in the way (it may be the person's own).
+        if note and subtitle_numbered:
+            # Sentence.
+            say('Another file already had the name, so both were kept and these subtitle files were numbered: ' + ', '.join(subtitle_numbered) + '.')
+        # Old prefixed names that may be the person's own or another title's, and so were not touched (D-555).
+        if note and retired_kept:
+            # Sentence.
+            say('Kept these files with the media name in front, because this title\'s earlier package does not list them or the new plain file was not published (they may be yours): ' + ', '.join(retired_kept) + '.')
         # Plain-named files that were already in the folder and were kept (D-553).
         if note and kept_plain:
             # Sentence.
