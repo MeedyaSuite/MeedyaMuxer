@@ -131,5 +131,120 @@ class LookUpWiring(unittest.TestCase):
         self.assertIn('NSLock()', stop)
 
 
+# Round two of the review (b102 build, S-1 and the smaller items): a film is never given the file name's episode details, the IMDb id
+# follows the entry that was picked, and a catalog unticked while the window was open is not contacted for a picked entry.
+class SecondRound(BaseCase):
+    # The first TMDB entry of a search, as the save wants it.
+    def first_pick(self):
+        data = self.search(providers=['tmdb'])
+        return {'provider': 'tmdb', 'candidate': next(row['candidate'] for row in data['candidates'] if row['provider'] == 'tmdb')}
+
+    # Scenario: "yes" to the episode in the file name, then the person switches back to Film and saves with only an ID typed. A failure
+    # means the film is saved with the title "S01E02".
+    def test_a_film_saved_after_yes_then_film_keeps_its_own_title(self):
+        self.hint = {'type': 'episode', 'show': 'Some Show', 'season': 1, 'episode': 2, 'title': 'S01E02'}
+        code, _out, err = self.invoke(worker.run_catalog_save, self.job(kind='movie', use_filename_episode=True, ids={'imdb': 'tt1'}))
+        self.assertIsNone(code, err)
+        record = self.packages[-1]['record']
+        self.assertEqual((record['type'], record['title']), ('movie', 'Example Film'))
+
+    # Scenario: the same, for the search: the film's default search words are the film's, not "S01E02".
+    def test_a_film_search_after_yes_then_film_uses_the_films_words(self):
+        self.hint = {'type': 'episode', 'show': 'Some Show', 'season': 1, 'episode': 2, 'title': 'S01E02'}
+        data = self.search(kind='movie', use_filename_episode=True, providers=['tmdb'])
+        self.assertEqual(data['kind'], 'movie')
+        self.assertNotIn('S01E02', data['providers'][0]['default_phrase'])
+
+    # Scenario: an episode file switched to Film no longer carries the episode's TVDB number.
+    def test_an_episode_file_switched_to_film_drops_its_tvdb_id(self):
+        self.record = {'type': 'episode', 'show': 'S', 'season': 1, 'episode': 2, 'title': 'Example Film', 'ids': {'tvdb': '77'}}
+        code, _out, err = self.invoke(worker.run_catalog_save, self.job(kind='movie', ids={'imdb': 'tt1'}))
+        self.assertIsNone(code, err)
+        self.assertNotIn('tvdb', self.packages[-1]['record']['ids'])
+
+    # Runs a save with a TMDB entry that names the given IMDb id (or none), for a file already tagged with the given ids.
+    def picked_save(self, file_ids, entry_imdb):
+        pick = self.first_pick()
+        real = worker.library.tmdb_movie_details
+        def details(token, identifier):
+            found = dict(real(token, identifier))
+            if entry_imdb:
+                found['external_ids'] = {'imdb_id': entry_imdb}
+            return found
+        from unittest.mock import patch
+        self.record = {'type': 'movie', 'title': 'Example Film', 'ids': dict(file_ids)}
+        with patch.object(worker.library, 'tmdb_movie_details', side_effect=details):
+            code, _out, err = self.invoke(worker.run_catalog_save, self.job(kind='movie', picks=[pick]))
+        self.assertIsNone(code, err)
+        return self.packages[-1]['record']['ids']
+
+    # Scenario: a wrongly tagged film is corrected by picking the right one: the new IMDb id replaces the old film's.
+    def test_the_imdb_id_follows_the_picked_entry(self):
+        ids = self.picked_save({'tmdb': '999', 'imdb': 'tt999'}, 'tt555')
+        self.assertEqual((ids['tmdb'], ids['imdb']), ('28', 'tt555'))
+
+    # Scenario: a different film is picked and it names no IMDb id: the old film's id is not kept.
+    def test_the_old_films_imdb_id_is_not_kept_for_another_film(self):
+        ids = self.picked_save({'tmdb': '999', 'imdb': 'tt999'}, None)
+        self.assertNotIn('imdb', ids)
+
+    # Scenario: the same film is picked again and names no IMDb id: the file's own id stays (older behaviour).
+    def test_the_same_film_keeps_its_imdb_id(self):
+        ids = self.picked_save({'tmdb': '28', 'imdb': 'tt999'}, None)
+        self.assertEqual(ids['imdb'], 'tt999')
+
+    # Scenario: a file with no TMDB number keeps its IMDb id when the entry names none (older behaviour).
+    def test_a_file_with_no_tmdb_number_keeps_its_imdb_id(self):
+        ids = self.picked_save({'imdb': 'tt999'}, None)
+        self.assertEqual(ids['imdb'], 'tt999')
+
+    # Scenario: a catalog unticked in Settings after the window opened is not contacted for a picked entry, in the detail or the save.
+    def test_an_unticked_catalog_is_not_contacted_at_detail_or_save(self):
+        pick = self.first_pick()
+        saved = worker.catalog_settings
+        worker.catalog_settings = worker.catalog_lookup.parse_settings({'movie': ['apple'], 'episode': ['apple']})
+        self.addCleanup(setattr, worker, 'catalog_settings', saved)
+        before = len(self.router.requests)
+        code, _out, err = self.invoke(worker.run_catalog_save, self.job(kind='movie', picks=[pick]))
+        self.assertEqual(code, 1)
+        self.assertIn('switched off in Settings', err)
+        code, _out, err = self.invoke(worker.run_catalog_detail, json.dumps({'source': str(self.source), 'kind': 'movie', 'candidate': pick['candidate']}))
+        self.assertEqual(code, 1)
+        self.assertIn('switched off in Settings', err)
+        self.assertEqual(len(self.router.requests), before)
+        self.assertEqual(self.packages, [])
+
+
+# The window's wiring for the second round, read as text.
+class SecondRoundWiring(unittest.TestCase):
+    # Scenario: switching to Film forgets an earlier "yes" to the episode in the file name.
+    def test_switching_to_film_forgets_the_yes(self):
+        switch = SESSION.split('func switchKind')[1].split('\n    }')[0]
+        self.assertIn('useFilenameEpisode = nil', switch)
+
+    # Scenario: a failed or stopped search puts the earlier answer back.
+    def test_a_failed_search_puts_the_answer_back(self):
+        search = SESSION.split('func search()')[1].split('take(found)')[0]
+        self.assertEqual(search.count('undoUnansweredSearch()'), 2)
+        self.assertIn('choices.useFilenameEpisode = answerOfReply', SESSION)
+
+    # Scenario: "Use MKV" after a re-run that was not made beside a queue is refused in words while a queue runs.
+    def test_use_mkv_beside_a_queue_only_for_a_beside_run(self):
+        app = (APPLE / 'MacRemuxHelperApp.swift').read_text()
+        use = app.split('func useMKVForJoin()')[1].split('\n    }')[0]
+        self.assertIn('queueRunning && joinRerunBesideQueue', use)
+        self.assertIn('joinRerunBesideQueue = besideQueue', app)
+
+    # Scenario: Quit stops a Look Up save only after the running job's own question was answered Stop and Quit.
+    def test_quit_asks_both_before_stopping_the_save(self):
+        app = (APPLE / 'MacRemuxHelperApp.swift').read_text()
+        quit_part = app.split('A Look Up & Tag save is writing a tagged copy (review M-3)')[1].split('// Not running: the person may quit at once.')[0]
+        saving = quit_part.split('// The Mac is shutting down')[0]
+        self.assertIn('if !Workflow.shared.running { LookUpWindows.stopAll() }', saving)
+        self.assertNotIn('\n            LookUpWindows.stopAll()', saving)
+        job = quit_part.split('// A job is running and the person is quitting.')[1]
+        self.assertLess(job.index('guard alert.runModal() == .alertSecondButtonReturn else { return .terminateCancel }'), job.index('LookUpWindows.stopAll()'))
+
+
 if __name__ == '__main__':
     unittest.main()

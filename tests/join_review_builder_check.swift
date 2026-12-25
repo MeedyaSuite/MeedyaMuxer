@@ -202,6 +202,31 @@ struct JoinReviewBuilderCheck {
         check(JoinReviewBuilder.speakers(answers: [:]) == nil && JoinReviewBuilder.speakers(answers: ["speakers": 1]) == "mix" && JoinReviewBuilder.speakers(answers: ["speakers": 0]) == "keep", "the speaker words")
         check(JoinReviewBuilder.trackID(2) == "sound:2" && JoinReviewBuilder.pairingID(row: 1, clip: 2) == "pairing:1:2", "stable ids")
 
+        // 9. The window's loop (as JoinReviewModel.pump runs it): a sound answer that moves when the list is re-ordered is checked once more, so the
+        // drift shown, the tick asked for and the job all belong to the answer that is chosen (the FLAC answer has drift; the Upmix answer re-orders the list).
+        func reply(_ options: String) -> String { #"{"ready":false,"differences":[],"askSpeakers":true,"options":["# + options + #"],"losses":[]}"# }
+        let keep = reply(option(0, "AAC", recommended: true) + "," + option(-2, "FLAC", recommended: false, drift: "[" + driftJSON("flac-keep") + "]") + "," + option(-1, "PCM", recommended: false))
+        let mix = reply(option(1, "AC3", recommended: true) + "," + option(0, "AAC", recommended: false) + "," + option(-2, "FLAC", recommended: false, drift: "[" + driftJSON("flac-mix") + "]") + "," + option(-1, "PCM", recommended: false))
+        script = Script([answer(keep), answer(mix)])
+        driver = JoinReviewDriver(request: request(), runner: script.runner, context: context())
+        if case .opened(let opened) = await driver.begin() { state = JoinReviewState(first: opened) }
+        /// Runs the window's loop for one asked-for check, then every extra check it asks for.
+        func pump(_ asked: Int) async {
+            var next: Int? = asked
+            while next != nil, state.isChecking {
+                let sequence = state.requested, sent = state.answers
+                if case .check(let found) = await driver.recheck(answers: sent) { _ = state.receive(found, sequence: sequence, sent: sent) }
+                next = state.isChecking ? sequence : nil
+            }
+        }
+        await pump(state.answer("sound", option: 1)!)
+        await pump(state.answer(JoinReviewBuilder.speakersID, option: 1)!)
+        let chosenWords = state.selected("sound").map { state.check.sound[0].options[$0].label } ?? ""
+        check(chosenWords.contains("FLAC"), "the FLAC answer is still the chosen one")
+        check(state.check.drift.map(\.id) == ["flac-mix"], "the drift shown is the chosen answer's own")
+        check(!state.requiredTicks.isEmpty && !state.joinEnabled, "the drift needs its tick before Join")
+        check(script.calls.count == 2, "the worker was asked only for the speaker change")
+
         print(failures == 0 ? "DONE" : "FAILURES: \(failures)")
         exit(failures == 0 ? 0 : 1)
     }

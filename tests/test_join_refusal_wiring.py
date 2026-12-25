@@ -52,7 +52,7 @@ class RefusalBoxWiring(unittest.TestCase):
         self.assertIn('joinRerun = { [weak self] in self?.checkJoin(besideQueue: besideQueue, checkOnly: checkOnly, then: proceed) }', APP)
         body = region('func useMKVForJoin()', 'func showJoinRefusalDetails')
         self.assertIn('guard let again = joinRerun else { return }', body)
-        self.assertIn('guard !joinTabLocked, !running || queueRunning else', body)
+        self.assertIn('guard !joinTabLocked, !running || (queueRunning && joinRerunBesideQueue) else', body)
         self.assertIn('joinFormat = "mkv"', body)
         self.assertLess(body.index('joinFormat = "mkv"'), body.index('again()'))
         self.assertIn('checkOnly', check)

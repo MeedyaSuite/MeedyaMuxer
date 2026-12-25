@@ -2706,6 +2706,8 @@ final class Workflow: ObservableObject, ListUndoSource {
     @Published fileprivate var joinReview: JoinReviewModel?
     // Runs the last join check again exactly as it was started (same entry point, same follow-up), so "Use MKV" re-checks without queueing twice (D-523).
     private var joinRerun: (() -> Void)?
+    /// Whether the stored re-run was made beside a running queue (Add to Queue); only such a re-run may start while a queue runs.
+    private var joinRerunBesideQueue = false
     // The refusal box waiting for `stopJoin` to show it, once the busy flags have been let go.
     private var refusalBoxToShow: JoinRefusalBox?
     // True while "Check Clips" is the check being made (it ends in one line and writes nothing, D-535).
@@ -8257,6 +8259,7 @@ final class Workflow: ObservableObject, ListUndoSource {
         guard let script = jobEngine() else { return }
         // A new check clears an old refusal box, and remembers how to run itself again (for "Use MKV", D-523).
         joinRefusalBox = nil
+        joinRerunBesideQueue = besideQueue
         joinRerun = { [weak self] in self?.checkJoin(besideQueue: besideQueue, checkOnly: checkOnly, then: proceed) }
         checkingClipsOnly = checkOnly
         // Remember the reservation key so it can be released on every exit path.
@@ -8518,7 +8521,8 @@ final class Workflow: ObservableObject, ListUndoSource {
         guard let again = joinRerun else { return }
         // A check made beside a running queue may be repeated beside it too (as canChangeWaitingJobs allows); anything else under way
         // says so in words, never silence (review S-4).
-        guard !joinTabLocked, !running || queueRunning else {
+        // A re-run that was not made beside a queue stops at the first guard of the check while a queue runs, so it is refused here in words.
+        guard !joinTabLocked, !running || (queueRunning && joinRerunBesideQueue) else {
             status = "The clips cannot be checked again just now. Try again when the current job has finished."
             return
         }
@@ -10449,7 +10453,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 alert.addButton(withTitle: "Stop and Quit")
                 guard alert.runModal() == .alertSecondButtonReturn else { return .terminateCancel }
             }
-            LookUpWindows.stopAll()
+            // With a job running too, the save is stopped only after that job's own question is answered "Stop and Quit" (below), so
+            // "Keep Running" cancels the quit and loses nothing (the save carries on).
+            if !Workflow.shared.running { LookUpWindows.stopAll() }
             // With no other job to stop, give the save a few seconds to take its unfinished copy away, then quit.
             if !Workflow.shared.running {
                 Workflow.shared.stopMeasuring()
@@ -10497,6 +10503,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             Workflow.shared.stopMeasuring()
             // Stop chapter helpers.
             ChapterEditorModel.stopWorkers()
+            // A Look Up save is ended with the job, now that both questions have been answered.
+            LookUpWindows.stopAll()
             // Stop the job and then quit.
             Workflow.shared.stopThenQuit()
             // Wait for the stop to finish before quitting.

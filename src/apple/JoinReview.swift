@@ -298,6 +298,19 @@ struct JoinReviewState: Equatable {
         return true
     }
 
+    /// Takes a check result like `receive`, and also asks for one more check when the answers moved while the list was re-ordered, because the
+    /// drift and the Join button were worked out for the answers that were sent, not for these (a chosen sound answer keeps its meaning, but not its place).
+    /// - Parameters:
+    ///   - result: the check.
+    ///   - sequence: the number `answer` or `recheck` gave when the check was asked for.
+    ///   - sent: the answers the check was run for.
+    /// - Returns: true when the result was taken.
+    mutating func receive(_ result: JoinReviewCheck, sequence: Int, sent: [String: Int]) -> Bool {
+        guard receive(result, sequence: sequence) else { return false }
+        if answers != sent { _ = recheck() }
+        return true
+    }
+
     /// Answers for a new set of questions: where the person chose an answer, the same answer (found by its worker number or words, wherever
     /// it now is in the list) if it is still offered; otherwise the new question's preselected answer.
     /// - Parameters:

@@ -60,6 +60,10 @@ final class LookUpSession: ObservableObject {
     // Which search is the current one.
     private var searchNumber = 0
 
+    // The answer to "use the episode named in the file name?" that the latest search answer was made with. A failed or stopped search
+    // puts it back, so a "yes" never stays on a kind the earlier answer did not have.
+    private var answerOfReply: Bool?
+
     /// Makes the session for one file.
     /// - Parameters:
     ///   - source: the video file.
@@ -94,9 +98,10 @@ final class LookUpSession: ObservableObject {
             guard !closed, mine == searchNumber else { return }
             // A failed or stopped search leaves the earlier answer and the kind it was for in place.
             if let reply { choices.kind = reply.kind }
-            guard !result.reply.stopped else { phase = reply == nil ? .idle : .ready; message = "Stopped."; return }
+            guard !result.reply.stopped else { undoUnansweredSearch(); phase = reply == nil ? .idle : .ready; message = "Stopped."; return }
             guard result.reply.status == 0, let data = result.answer("MEEDYA_CATALOG_SEARCH"),
                   let found = try? JSONDecoder().decode(LookUpSearchReply.self, from: data) else {
+                undoUnansweredSearch()
                 fail(LookUpRules.searchFailure(reason: EngineCall.failureReason(in: result.reply.lines)), lines: result.reply.lines)
                 phase = reply == nil ? .idle : .ready
                 return
@@ -105,11 +110,19 @@ final class LookUpSession: ObservableObject {
         }
     }
 
+    // After a failed or stopped search: the answer to the file-name question goes back to what the earlier answer was made with, and with
+    // no earlier answer the kind goes back to "not yet known", so a "yes" never stays on a kind that was not looked up.
+    private func undoUnansweredSearch() {
+        choices.useFilenameEpisode = answerOfReply
+        if reply == nil { choices.kind = nil }
+    }
+
     // Takes a new search answer: keeps what the person already chose where it is still offered, and starts with the sure entries.
     private func take(_ found: LookUpSearchReply) {
         let first = reply == nil
         reply = found
         choices.kind = found.kind
+        answerOfReply = choices.useFilenameEpisode
         if first {
             choices.destination = found.defaultDestination
             choices.previews = false
@@ -148,6 +161,8 @@ final class LookUpSession: ObservableObject {
     func switchKind(to kind: String) {
         guard kind != choices.kind else { return }
         choices.kind = kind
+        // A film is never given the file name's episode details, so an earlier "yes" no longer stands.
+        if kind == "movie" { choices.useFilenameEpisode = nil }
         choices.picks = [:]
         choices.declined = []
         choices.ticked = nil
