@@ -337,10 +337,11 @@ class Wording(unittest.TestCase):
     def test_the_join_dialog_no_longer_claims_mkv_keeps_everything(self):
         # The false claim is absent.
         self.assertNotIn('MKV keeps all of them', APP)
-        # The new line builder is used.
-        self.assertIn('LossNotice.joinSwitchLine(keepsAll: keepsAll)', APP)
-        # The value from the worker is passed.
-        self.assertIn('keepsAll: check.keepsAll', APP)
+        # The new line builder is used, in the one review window (D-522), with the value the worker sent.
+        builder = (ROOT / 'src' / 'apple' / 'JoinReviewBuilder.swift').read_text(encoding='utf-8')
+        window = (ROOT / 'src' / 'apple' / 'JoinReviewWindow.swift').read_text(encoding='utf-8')
+        self.assertIn('LossNotice.joinSwitchLine(keepsAll: found.keepsAll)', builder)
+        self.assertIn('state.check.switchLine', window)
 
     # Scenario: take the app's lossless(for:) function body. Expectation: it suggests only formats whose loss list is empty.
     # A failure means the remux dialog could suggest a lossy format. Pins source text.
@@ -359,9 +360,11 @@ class Wording(unittest.TestCase):
         # Agreeable filter on the list.
         self.assertIn('LossNotice.agreeable(lossItems(for: source))', APP)
         # Only agreeable ids are sent.
-        self.assertIn('LossNotice.ids(LossNotice.agreeable(losses))', APP)
-        # The guarded button appears twice.
-        self.assertEqual(APP.count('proceedTitle: mayContinue ? "Continue Without Them" : nil'), 2)
+        # (The join's own list is agreed in the review window: only agreeable ids go, and a detail that can never be agreed leaves Join off.)
+        self.assertIn('LossNotice.ids(agreeable)', (ROOT / 'src' / 'apple' / 'JoinReviewBuilder.swift').read_text(encoding='utf-8'))
+        self.assertIn('LossNotice.notAgreeable', (ROOT / 'src' / 'apple' / 'JoinReviewWindow.swift').read_text(encoding='utf-8'))
+        # The guarded button appears once, in the remux dialog; the join has no Continue button to guard.
+        self.assertEqual(APP.count('proceedTitle: mayContinue ? "Continue Without Them" : nil'), 1)
 
     # Scenario: check the app source for the queue summary call and the single-remux wording. Expectation: both present.
     # A failure means a stopped job could be counted as finished or the user not told where the file went. Pins source text.

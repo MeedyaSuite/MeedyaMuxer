@@ -279,9 +279,14 @@ class SwiftWiringTests(unittest.TestCase):
         app = (ROOT / 'src' / 'apple' / 'MacRemuxHelperApp.swift').read_text()
         self.assertIn('"mp4OverLimit": JoinSoundDrift.overLimit', app)
         self.assertIn('@AppStorage(JoinSoundDrift.overKey)', app)
-        self.assertIn('options["agreedDrift"] = JoinSoundDrift.agreedIds(toAgree)', app)
-        self.assertIn('let drift: Lenient<[JoinSoundDrift.Item]>?', app)
-        self.assertIn('let drift: Lenient<JoinSoundDrift.Offer>?', app)
+        # The watched join agrees to exactly the ticked figures in the one review window (D-522); a join held for review in the Queue tab still asks.
+        builder = (ROOT / 'src' / 'apple' / 'JoinReviewBuilder.swift').read_text()
+        self.assertIn('options["agreedDrift"] = JoinSoundDrift.agreedIds(approval.drift)', builder)
+        self.assertIn('options["agreedDrift"] = JoinSoundDrift.agreedIds(items)', app)
+        # The check's own types moved to JoinChecking.swift (build 102, J2).
+        checking = (ROOT / 'src' / 'apple' / 'JoinChecking.swift').read_text()
+        self.assertIn('let drift: Lenient<[JoinSoundDrift.Item]>?', checking)
+        self.assertIn('let drift: Lenient<JoinSoundDrift.Offer>?', checking)
         # Join anyway is the first button and has no key equivalent; Return gives Choose MKV.
         self.assertIn('alert.addButton(withTitle: "Join anyway").keyEquivalent = ""', app)
         self.assertIn('alert.addButton(withTitle: "Choose MKV").keyEquivalent = "\\r"', app)

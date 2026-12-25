@@ -13168,7 +13168,7 @@ struct MacRemuxHelperApp: App {
             // The review window of a join (D-522). Escape and Cancel end it without writing or queueing anything; a way of closing it that
             // does not go through the window's own buttons counts as Cancel.
             .sheet(item: Binding<JoinReviewModel?>(get: { workflow.joinReview }, set: { if $0 == nil { workflow.joinReview?.cancel() } })) { model in
-                JoinReviewWindow(model: model)
+                JoinReviewSheet(model: model)
                     // Guide button.
                     .overlay(alignment: .topTrailing) { GuideButton(topic: "Joining").padding(6) }
             }

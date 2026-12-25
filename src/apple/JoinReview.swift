@@ -122,6 +122,8 @@ struct JoinReviewCheck: Equatable {
     /// Notices that a track is left out (or, from an older worker that lists no details, every notice). They are shown and agreed to
     /// with the lost details, but they are not details the worker can verify, so they are never sent as agreed items.
     var leftOut: [String] = []
+    /// The sentence naming the other join formats that keep every detail, shown with the lost details (empty when none is known).
+    var switchLine = ""
 
     /// Every question of the three question sections, in the order shown.
     var questions: [ReviewQuestion] { pairing + speakers + sound }

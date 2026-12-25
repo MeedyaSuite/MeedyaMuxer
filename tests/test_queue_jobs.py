@@ -34,7 +34,10 @@ class SharedJoinCheck(unittest.TestCase):
             uses = [m for m in re.finditer(r'(?<![A-Za-z])' + re.escape(call), APP)
                     if not APP[:m.start()].endswith('func ')]
             self.assertGreater(len(uses), 0, call)
-            self.assertEqual(len(uses), len(re.findall(r'(?<![A-Za-z])' + re.escape(call), shared)), call)
+            # The review driver (JoinReviewBuilder.swift) also runs the check: it is the only other place that does.
+            elsewhere = len(re.findall(r'(?<![A-Za-z])' + re.escape(call), (ROOT / 'src' / 'apple' / 'JoinReviewBuilder.swift').read_text(encoding='utf-8'))) \
+                if call == 'runJoinCheck(' else 0
+            self.assertEqual(len(uses) - elsewhere, len(re.findall(r'(?<![A-Za-z])' + re.escape(call), shared)), call)
         # The dry run is started in one place only.
         self.assertEqual(APP.count('["--join-check", json]'), 1)
         pure = (ROOT / 'src' / 'apple' / 'JoinChecking.swift').read_text(encoding='utf-8')

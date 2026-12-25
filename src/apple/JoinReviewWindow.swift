@@ -142,8 +142,8 @@ final class JoinReviewModel: ObservableObject, Identifiable {
     }
 }
 
-/// The review window.
-struct JoinReviewWindow: View {
+/// The review window (a sheet of the main window).
+struct JoinReviewSheet: View {
     /// The model that holds the state and takes the answers.
     @ObservedObject var model: JoinReviewModel
 
@@ -246,6 +246,9 @@ struct JoinReviewWindow: View {
                          copyText: LossNotice.copyText(title: "Some details cannot be kept", message: LossNotice.summary(items), items: items))
         }
         ForEach(state.check.leftOut, id: \.self) { Text($0).font(.callout).fixedSize(horizontal: false, vertical: true) }
+        if !state.check.switchLine.isEmpty, !items.isEmpty || !state.check.leftOut.isEmpty {
+            Text(state.check.switchLine).font(.callout).fixedSize(horizontal: false, vertical: true)
+        }
         if !state.neverAgreeable.isEmpty {
             Text(LossNotice.notAgreeable).font(.callout).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
         } else {

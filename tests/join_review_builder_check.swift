@@ -167,6 +167,16 @@ struct JoinReviewBuilderCheck {
         state = JoinReviewState(first: first); state.setTick(.lostDetails, on: true)
         check((driver.finish(state: state)?.options["acceptedLosses"] as? [String]) == [], "no item is agreed for a notice")
 
+        // The formats that keep every detail are named with the lost details, only when the worker said so.
+        script = Script([answer(#"{"ready":true,"differences":[],"options":[],"losses":["# + lossJSON("chapters") + #"],"keepsAll":["mkv"]}"#)])
+        driver = JoinReviewDriver(request: request(), runner: script.runner, context: context())
+        if case .opened(let opened) = await driver.begin() { first = opened } else { check(false, "keepsAll opens") }
+        check(first.switchLine == LossNotice.joinSwitchLine(keepsAll: ["mkv"]) && !first.switchLine.isEmpty, "the other formats are named")
+        script = Script([answer(#"{"ready":true,"differences":[],"options":[],"losses":["# + lossJSON("chapters") + #"]}"#)])
+        driver = JoinReviewDriver(request: request(), runner: script.runner, context: context())
+        if case .opened(let opened) = await driver.begin() { first = opened } else { check(false, "no keepsAll opens") }
+        check(first.switchLine.isEmpty, "nothing is said when the worker named no format")
+
         // 7. Nothing to ask: no window; a ready join with a keep warning only warns.
         script = Script([answer(checkedJSON)])
         driver = JoinReviewDriver(request: request(), runner: script.runner, context: context())

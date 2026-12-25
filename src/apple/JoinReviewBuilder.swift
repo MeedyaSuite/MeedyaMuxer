@@ -137,6 +137,8 @@ enum JoinReviewBuilder {
         made.keyframeStarts = review.movedStarts.map { "\(context.clipNames.indices.contains($0.clip) ? context.clipNames[$0.clip] : "Clip \($0.clip + 1)"): \($0.message)" }
         made.canUseMKV = context.format.lowercased() != "mkv"
         // An older worker lists no details, only notices; a newer one's "is left out" notices are not details of a clip.
+        // Only formats the worker checked and found to keep every detail are named; otherwise nothing is said.
+        made.switchLine = LossNotice.joinSwitchLine(keepsAll: found.keepsAll) ?? ""
         made.leftOut = found.losses?.value == nil ? (found.notices ?? []) : review.leftOut
         return made
     }

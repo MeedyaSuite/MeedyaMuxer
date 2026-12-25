@@ -53,6 +53,7 @@ SHEETS = {
     'QueueFileEditor': 'queueFileOptions',
     'UseForOtherFilesSheet': 'useForOtherFiles',
     'CatalogQuestionSheet': 'catalogQuestion',
+    'JoinReviewSheet': 'joinReview',
     'DiscSheet': 'discSheet',
 }
 
@@ -66,7 +67,7 @@ EXCEPTIONS = {
     ('ChapterEditor.swift', '.popover('): ('the language tag picker is a popover; macOS popovers cannot be resized', 1),
     ('PropertiesView.swift', '.popover('): ('the small Properties popover (every source of a fact) sizes itself to its text; macOS popovers cannot be resized', 1),
     ('LossNotice.swift', 'NSAlert()'): ('the detail list is the accessory of a system alert, which cannot be resized', 2),
-    ('MacRemuxHelperApp.swift', 'Settings {'): ('the Settings scene is resizable and remembers its size through SettingsShell (.resizableSheet, D-180, tests/test_settings_layout.py)', 1),
+    ('MacRemuxHelperApp.swift', 'Settings {'): ('the Settings scene is resizable and remembers its size through SettingsShell (.resizableSheet, D-180, tests/test_settings_layout.py); the second match is the word inside getNotificationSettings (join alerts, D-538)', 2),
 }
 # Scenes that are already resizable windows of their own (their frames have flexible minimum sizes); the value is the file that declares each.
 RESIZABLE_WINDOWS = {'Window(InstanceSlots.windowTitle(appTitle, number: ThisCopy.number), id: "main")': 'MacRemuxHelperApp.swift',
