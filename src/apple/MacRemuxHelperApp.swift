@@ -1652,272 +1652,6 @@ private struct AuroState: Decodable {
 }
 
 
-/// One radio button per audio choice, with an action button that names the selected one.
-@MainActor
-private final class ConversionPrompt: NSObject {
-    // The AppKit alert window that holds the radios.
-    let alert = NSAlert()
-    // The options the user chooses between.
-    private let choices: [JoinCheck.Option]
-    // One radio button per option, in the same order.
-    private var radios: [NSButton] = []
-    // The alert's action button, retitled to name the selected option.
-    private var action = NSButton()
-
-    /// The option whose radio is on; falls back to the first when none is on.
-    var selected: JoinCheck.Option { choices[radios.firstIndex { $0.state == .on } ?? 0] }
-
-    /// Builds the box. Inputs: the worker's choices, the reasons other choices are not offered (plain sentences, may be empty) and the
-    /// Setting's text that chooses which radio is on first (D-487).
-    init(_ choices: [JoinCheck.Option], notOffered: [String] = [], preselect: String? = nil) {
-        // Keep the options.
-        self.choices = choices
-        // NSObject must be initialised before `self` can be used.
-        super.init()
-        // Width of the alert's accessory view in points.
-        let width: CGFloat = 460
-        // Vertical stack that holds the radios and their details.
-        let stack = NSStackView()
-        // Stack from top to bottom.
-        stack.orientation = .vertical
-        // Left-align the rows.
-        stack.alignment = .leading
-        // Small gap between rows.
-        stack.spacing = 4
-        // One radio button per option.
-        for choice in choices {
-            // A radio with the option's title, plus "(Recommended)" when the worker recommends it.
-            let radio = NSButton(radioButtonWithTitle: choice.title + (choice.recommended ? "  (Recommended)" : ""),
-                                 target: self, action: #selector(choose))
-            // Bold title so the option name stands out from its grey detail text below.
-            radio.font = .boldSystemFont(ofSize: NSFont.systemFontSize)
-            // Allow long titles to wrap onto more lines.
-            radio.lineBreakMode = .byWordWrapping
-            // The button's cell must also be told to wrap, otherwise the title is clipped.
-            radio.cell?.wraps = true
-            // Fix the width so Auto Layout wraps the text instead of widening the alert.
-            radio.widthAnchor.constraint(equalToConstant: width).isActive = true
-            // VoiceOver reads the title, then the summary and detail as the hint; sighted people get the detail as a tooltip.
-            radio.setAccessibilityLabel(choice.title + (choice.recommended ? ", recommended" : ""))
-            radio.setAccessibilityHelp(choice.summary + " " + choice.detail)
-            radio.toolTip = choice.detail
-            // Remember the radio so `selected` can find which one is on.
-            radios.append(radio)
-            // A wrapping, non-editable label with the option's summary and detail.
-            let text = NSTextField(wrappingLabelWithString: choice.summary + "\n" + choice.detail)
-            // Smaller type for the explanation.
-            text.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
-            // Grey, so the explanation reads as secondary.
-            text.textColor = .secondaryLabelColor
-            // Wrap width: a little narrower than the radio, to leave room for the indent.
-            text.preferredMaxLayoutWidth = width - 22
-            // Pin the label to that width.
-            text.widthAnchor.constraint(equalToConstant: width - 22).isActive = true
-            // Wrap the label in its own stack so it can carry an indent.
-            let indented = NSStackView(views: [text])
-            // Indent 22 points (under the radio's label, not its circle) and leave 12 points below before the next option.
-            indented.edgeInsets = NSEdgeInsets(top: 0, left: 22, bottom: 12, right: 0)
-            // Radio buttons act as one group only when they share a superview.
-            // Add the radio to the stack.
-            stack.addArrangedSubview(radio)
-            // Add its explanation under it.
-            stack.addArrangedSubview(indented)
-        }
-        // The choices that are not offered, and why, so a missing answer is never a mystery (D-486).
-        if !notOffered.isEmpty {
-            // Heading, small and bold.
-            let heading = NSTextField(labelWithString: "Not offered:")
-            heading.font = .boldSystemFont(ofSize: NSFont.smallSystemFontSize)
-            // One wrapping, grey line per reason.
-            let reasons = NSTextField(wrappingLabelWithString: notOffered.map { "• " + $0 }.joined(separator: "\n"))
-            reasons.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
-            reasons.textColor = .secondaryLabelColor
-            reasons.preferredMaxLayoutWidth = width
-            reasons.widthAnchor.constraint(equalToConstant: width).isActive = true
-            // VoiceOver says what the block is.
-            reasons.setAccessibilityLabel("Choices that are not offered, and why")
-            stack.addArrangedSubview(heading)
-            stack.addArrangedSubview(reasons)
-        }
-        // NSAlert needs an explicit size for an accessory view: use the size the content wants.
-        stack.setFrameSize(stack.fittingSize)
-        // Switch on the answer the Setting asks for when it is offered, otherwise the recommended one, otherwise the first.
-        let first = JoinAudioChoice.preselectedIndex(references: choices.map(\.reference),
-                                                     recommended: choices.firstIndex { $0.recommended }, setting: preselect)
-        radios[first].state = .on
-        // Alert headline.
-        alert.messageText = "Choose how to join the audio"
-        // Reassurance: pictures are unchanged and originals are never modified; where the pre-selected answer comes from.
-        alert.informativeText = "The audio formats differ. Converting them changes no picture, and your original files "
-            + "are not changed. Which answer is selected first is chosen in Settings, Trimming and Joining."
-        // Show the radios inside the alert.
-        alert.accessoryView = stack
-        // Add the first (default) button, with a blank title that choose() fills in.
-        action = alert.addButton(withTitle: "")
-        // Cancel button; "\u{1b}" is the Escape key, so Escape cancels.
-        alert.addButton(withTitle: "Cancel").keyEquivalent = "\u{1b}"
-        // Set the action button's title and Return-key behaviour for the initial selection.
-        choose()
-    }
-
-    /// Target of every radio button (and called once from init): retitles the action button to name the selected option and gives Return only to the recommended one.
-    @objc private func choose() {
-        // Name the chosen option on the button, so the user sees what will happen.
-        action.title = selected.button
-        // Return approves only the choice the worker recommends, even when a Setting selected another one first.
-        // "\r" is Return: only the least-loss option may be approved by Return.
-        action.keyEquivalent = selected.recommended ? "\r" : ""
-        // Re-lay out the alert, because the button title length may have changed.
-        alert.layout()
-    }
-}
-
-/// The box for two or more differing sound tracks: one menu for each track, "Convert this track to:", with that track's own answers,
-/// the detail of the selected answer and the reasons other answers are not offered (D-487, D-494). Tall boxes scroll.
-@MainActor
-private final class TrackConversionPrompt: NSObject {
-    // The AppKit alert window that holds the menus.
-    let alert = NSAlert()
-    // The differing tracks, in the worker's order.
-    private let tracks: [JoinCheck.TrackChoice]
-    // One menu for each track, in the same order.
-    private var menus: [NSPopUpButton] = []
-    // One wrapping label for each track that shows the detail of the selected answer.
-    private var details: [NSTextField] = []
-    // The alert's action button.
-    private var action = NSButton()
-
-    /// The answer selected in each menu, in the track order.
-    var selections: [(track: JoinCheck.TrackChoice, option: JoinCheck.Option)] {
-        // Each track with the option its menu is on (the first when none is).
-        tracks.indices.map { (tracks[$0], tracks[$0].options[max(0, menus[$0].indexOfSelectedItem)]) }
-    }
-
-    /// Builds the box. Inputs: the differing tracks (each with at least one answer) and the Setting's text that chooses the answer selected
-    /// first in each menu (D-492). Nothing is converted until the person presses the action button.
-    init(_ tracks: [JoinCheck.TrackChoice], preselect: String?) {
-        // Keep the tracks.
-        self.tracks = tracks
-        // NSObject must be initialised before `self` can be used.
-        super.init()
-        // Width of the content in points.
-        let width: CGFloat = 480
-        // The rows, top to bottom.
-        let stack = NSStackView()
-        stack.orientation = .vertical
-        stack.alignment = .leading
-        stack.spacing = 6
-        // A line that says what the box is.
-        let heading = NSTextField(wrappingLabelWithString: "The sound differs on \(tracks.count) tracks. Choose what each one becomes.")
-        heading.font = .boldSystemFont(ofSize: NSFont.systemFontSize)
-        heading.preferredMaxLayoutWidth = width
-        heading.widthAnchor.constraint(equalToConstant: width).isActive = true
-        stack.addArrangedSubview(heading)
-        // One block for each track.
-        for track in tracks {
-            // The track's name.
-            let name = NSTextField(wrappingLabelWithString: track.label)
-            name.font = .boldSystemFont(ofSize: NSFont.systemFontSize)
-            name.preferredMaxLayoutWidth = width
-            name.widthAnchor.constraint(equalToConstant: width).isActive = true
-            // The menu: the worker's titles, "(Recommended)" on its choice.
-            let menu = NSPopUpButton(frame: .zero, pullsDown: false)
-            menu.addItems(withTitles: track.options.map { $0.title + ($0.recommended ? "  (Recommended)" : "") })
-            // The Setting chooses which one is on first; otherwise the worker's recommendation.
-            menu.selectItem(at: JoinAudioChoice.preselectedIndex(references: track.options.map(\.reference),
-                                                                recommended: track.options.firstIndex { $0.recommended }, setting: preselect))
-            menu.target = self
-            menu.action = #selector(changed)
-            menu.widthAnchor.constraint(equalToConstant: width - 22).isActive = true
-            // VoiceOver says which track the menu is for; the help is the detail of the selected answer (kept up to date in `changed`).
-            menu.setAccessibilityLabel(JoinAudioChoice.menuLabel(for: track.label))
-            menus.append(menu)
-            // The row: a caption and the menu.
-            let caption = NSTextField(labelWithString: "Convert this track to:")
-            caption.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
-            let row = NSStackView(views: [caption, menu])
-            row.orientation = .horizontal
-            row.spacing = 6
-            // The detail of the selected answer, grey and wrapping.
-            let detail = NSTextField(wrappingLabelWithString: "")
-            detail.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
-            detail.textColor = .secondaryLabelColor
-            detail.preferredMaxLayoutWidth = width - 22
-            detail.widthAnchor.constraint(equalToConstant: width - 22).isActive = true
-            details.append(detail)
-            // Indented under the track's name.
-            let indented = NSStackView(views: [row, detail])
-            indented.orientation = .vertical
-            indented.alignment = .leading
-            indented.spacing = 4
-            indented.edgeInsets = NSEdgeInsets(top: 0, left: 22, bottom: 0, right: 0)
-            stack.addArrangedSubview(name)
-            stack.addArrangedSubview(indented)
-            // Why other answers are missing for this track.
-            let reasons = JoinAudioChoice.notOffered(from: track.notOffered ?? [])
-            if !reasons.isEmpty {
-                let missing = NSTextField(wrappingLabelWithString: "Not offered: " + reasons.joined(separator: " "))
-                missing.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
-                missing.textColor = .secondaryLabelColor
-                missing.preferredMaxLayoutWidth = width - 22
-                missing.widthAnchor.constraint(equalToConstant: width - 22).isActive = true
-                missing.setAccessibilityLabel("Answers not offered for \(track.label), and why")
-                indented.addArrangedSubview(missing)
-            }
-        }
-        // Fill in each detail (and the menus' help) before the size is measured.
-        refreshDetails()
-        // The content size the rows want.
-        stack.setFrameSize(stack.fittingSize)
-        // A tall box scrolls: no more than 60% of the screen's usable height (a screen is not always known, so fall back to 500 points).
-        let limit = (NSScreen.main?.visibleFrame.height ?? 833) * 0.6
-        let content = stack.fittingSize
-        if content.height > limit {
-            // The scroll view holds the rows.
-            let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: width + 20, height: limit))
-            scroll.hasVerticalScroller = true
-            scroll.drawsBackground = false
-            scroll.documentView = stack
-            scroll.setAccessibilityLabel("Audio tracks to convert")
-            alert.accessoryView = scroll
-        } else {
-            // It fits: no scrolling.
-            alert.accessoryView = stack
-        }
-        alert.messageText = "Choose how to join the audio"
-        alert.informativeText = "The audio formats differ. Converting them changes no picture, and your original files "
-            + "are not changed. Which answer is selected first is chosen in Settings, Trimming and Joining."
-        action = alert.addButton(withTitle: "Convert")
-        alert.addButton(withTitle: "Cancel").keyEquivalent = "\u{1b}"
-        // Return's rule for the first selection.
-        changed()
-    }
-
-    /// Writes each menu's selected answer into its detail label, tooltip and VoiceOver help.
-    private func refreshDetails() {
-        for (index, track) in tracks.enumerated() {
-            // The selected answer.
-            let option = track.options[max(0, menus[index].indexOfSelectedItem)]
-            // Its summary and detail.
-            let text = option.summary + "\n" + option.detail
-            details[index].stringValue = text
-            menus[index].toolTip = option.detail
-            menus[index].setAccessibilityHelp(text)
-        }
-    }
-
-    /// Target of every menu (and called once from init): updates the details and gives Return only to a box whose every menu is on the recommended answer.
-    @objc private func changed() {
-        // The details follow the selection.
-        refreshDetails()
-        // "\r" is Return: only when every track is on the worker's recommended answer, never on one a Setting selected.
-        let recommended = tracks.map { $0.options.firstIndex { $0.recommended } }
-        action.keyEquivalent = JoinAudioChoice.returnApproves(selected: menus.map(\.indexOfSelectedItem), recommended: recommended) ? "\r" : ""
-        // Re-lay out the alert, because a detail's length may have changed.
-        alert.layout()
-    }
-}
-
 /// One picture shape of a recording that changes shape, counted from 1 in order of first appearance.
 struct ShapeChoice: Decodable, Identifiable {
     // 1-based number of the shape in order of first appearance.
@@ -2964,6 +2698,8 @@ final class Workflow: ObservableObject, ListUndoSource {
     @Published fileprivate var joinInformation: [String] = []
     // The box shown in the Joining tab when a join check was refused (D-539); nil when nothing is refused.
     @Published fileprivate var joinRefusalBox: JoinRefusalBox?
+    // The review window of a join (D-522): every question of the check in one place. Nil when none is open.
+    @Published fileprivate var joinReview: JoinReviewModel?
     // Runs the last join check again exactly as it was started (same entry point, same follow-up), so "Use MKV" re-checks without queueing twice (D-523).
     private var joinRerun: (() -> Void)?
     // The refusal box waiting for `stopJoin` to show it, once the busy flags have been let go.
@@ -6580,7 +6316,7 @@ final class Workflow: ObservableObject, ListUndoSource {
         // A question is open, the other sheets of the main window are closed and no countdown or leftover question holds the gate.
         // (No check of the countdown/leftover gate: those only begin when no run is active, and a question is open only during a
         // run, so they can never be up together; reading the gate here would also not refresh the window when it frees.)
-        catalogAsk.question != nil && chapterTarget == nil && editor == nil && trimmingRemux == nil && trimming == nil
+        catalogAsk.question != nil && chapterTarget == nil && editor == nil && trimmingRemux == nil && trimming == nil && joinReview == nil
     }
 
     /// Writes one answer line to the running worker. A worker that has already ended is ignored: the write fails quietly
@@ -8554,13 +8290,16 @@ final class Workflow: ObservableObject, ListUndoSource {
             }
             // Dry run phase: the worker only compares the clips and writes nothing.
             if !beside { status = "Comparing clips…" }
-            // Message shown when the user declines a dialog; nothing has been written at that point.
+            // Message shown when the person leaves the review; nothing has been written at that point.
             let cancelled = Self.joinCancelledWords
-            var answers = JoinAnswers(for: request)
-            let runner = joinWorkerRunner(script, beside: beside)
-            var outcome = await runJoinCheck(request, answers: &answers, runner: runner)
+            // What ends the worker that is running for this check: the Stop button's hold, or (beside a queue) one of its own that the
+            // review's Cancel uses.
+            let stopper = beside ? SeparateStop() : joinCheckStop
+            let runner = joinWorkerRunner(script, beside: beside, stop: stopper)
             // "Check Clips" (D-535): one comparison, no questions, nothing written. A refusal opens the box; otherwise one line says how it went.
             if checkOnly {
+                var answers = JoinAnswers(for: request)
+                let outcome = await runJoinCheck(request, answers: &answers, runner: runner)
                 let found: JoinReview
                 switch outcome {
                 case .refused(let refusal): return stopJoin(refusal, clips: request.clips)
@@ -8572,136 +8311,55 @@ final class Workflow: ObservableObject, ListUndoSource {
                 let waiting = found.pending != nil
                 return stopJoin(JoinCheckSummary.line(questions: found.questions.count + (waiting ? 1 : 0), moreMayFollow: waiting))
             }
-            // Pairing and speaker questions change what the worker finds, so each is answered and the check is run again.
-            while case .review(let asking) = outcome, let pending = asking.pending {
-                switch pending {
-                case .pairing(let pairing):
-                    // Show the pairing dialog; nil means Cancel. The chosen pairing is sent back so the worker re-checks with it.
-                    guard let layout = choosePairing(pairing) else { return stopJoin(cancelled) }
-                    answers.options["layout"] = layout
-                case .speakers(let matrix):
-                    // Ask how to share one track between different speaker layouts; "keep" or "mix" goes back to the worker.
-                    guard let speakers = chooseSpeakers(matrix: matrix) else { return stopJoin(cancelled) }
-                    answers.options["speakers"] = speakers
-                }
-                outcome = await runJoinCheck(request, answers: &answers, runner: runner)
-            }
-            let review: JoinReview
-            switch outcome {
+            // The review (D-522, #685): every question the check has (track pairing, speaker layouts, sound formats, details that will not be
+            // kept, sound drift, starts that move to a keyframe) is asked in ONE window, with the recommended answers already chosen. The
+            // driver runs the worker for the window; nothing is converted, agreed or queued without the person's answer there.
+            let driver = JoinReviewDriver(request: request, runner: runner, context: JoinReviewBuilder.Context(
+                setting: UserDefaults.standard.string(forKey: JoinAudioChoice.key), clipNames: request.clips.map { $0.url.lastPathComponent },
+                format: request.format, overMode: request.options["mp4OverLimit"] as? String ?? "refuse"))
+            let first: JoinReviewCheck
+            switch await driver.begin() {
             case .refused(let refusal):
                 // The drive is too full, the clips cannot be joined, or the comparison failed: say so and stop.
                 return stopJoin(refusal, clips: request.clips)
-            case .review(let found), .ready(let found):
-                review = found
+            case .opened(let opened):
+                first = opened
             }
-            let check = review.check
+            guard let review = driver.review else { return stopJoin(JoinRefusal.notCompared) }
             // Information lines from the worker plus the space message, copied into the Run Log.
             joinInformation = review.shown
             for line in joinInformation { joinLog(line) }
             // For each clip whose start cannot be exact, keep the message against the clip's id so the list row can show it,
             // and write it to the Run Log with the file name so the user knows which clip it is about.
             noteStarts(review.startNotes, clips: request.clips)
-            // Two or more differing sound tracks: one menu for each (D-487). Older workers, and one differing track, use the whole-join box.
-            let menus = review.menus
-            // When the audio differs, the person chooses how to make it match BEFORE the details are listed, so the one list below
-            // holds the join's own losses plus only those of the chosen answer (D-486, D-487). Nothing is converted without this.
-            var chosenAnswer: Int?
-            // The answers chosen for the tracks, as positions in the flattened list of every offered answer (see the losses below).
-            var chosenAnswers: Set<Int> = []
-            // The answer chosen for each output track (output track number, the worker's number for the answer), for the drift figures below.
-            var chosenReferences: [(track: Int, answer: Int)] = []
-            if !check.ready && !menus.isEmpty {
-                // Cancel stops the join.
-                guard let picked = chooseTrackConversions(menus) else { return stopJoin(cancelled) }
-                chosenReferences = picked.map { ($0.track.output, $0.option.reference) }
-                // The job field: the older whole-join answer when every track chose the same thing the whole box offers, else one answer per track.
-                switch JoinAudioChoice.jobAnswer(tracks: picked.map { ($0.track.output, $0.option.reference) },
-                                                 wholeReferences: check.options.map(\.reference)) {
-                case .whole(let reference): answers.options["convertAudioTo"] = reference
-                case .perTrack(let chosen): answers.options["convertAudioTracks"] = chosen
-                }
-                // Each chosen answer's place after the whole-join answers (which come first in the flattened list).
-                var base = check.options.count
-                for (index, track) in menus.enumerated() {
-                    if let place = track.options.firstIndex(where: { $0.reference == picked[index].option.reference }) { chosenAnswers.insert(base + place) }
-                    base += track.options.count
-                }
-            } else if !check.ready {
-                // Cancel stops the join.
-                guard let answer = chooseAudioConversion(check.options, differences: check.differences) else { return stopJoin(cancelled) }
-                // The worker converts every other clip's audio to match this reference (a clip number, or a lossless choice).
-                answers.options["convertAudioTo"] = answer.reference
-                // Which of the offered answers it was.
-                chosenAnswer = check.options.firstIndex { $0.reference == answer.reference }
-            }
-            // `losses` is the worker's list of details the joined file would not keep (nil from an older worker).
-            if let losses = review.lossesToAgree(chosenAnswer: chosenAnswer, chosenAnswers: chosenAnswers) {
-                // The list is shown before the join starts, and what is shown is exactly what is agreed (D-113).
-                // Notices that say a track is left out (not details of clips) are included in the same dialog.
-                let others = review.leftOut
-                // Only ask when there is something to say.
-                if !losses.isEmpty || !others.isEmpty {
-                    // Show what would be lost and ask; cancelling stops the join before anything is written.
-                    guard approveJoinLosses(losses, others: others, format: request.format, keepsAll: check.keepsAll) else {
-                        // The user declined.
-                        return stopJoin(cancelled)
-                    }
-                    // Allow plain (unnamed) chapters when the format cannot keep the clip chapter names.
-                    answers.options["allowPlainChapters"] = true
-                    // Tell the worker the user accepted the details loss.
-                    answers.options["acceptDetailLoss"] = true
-                    // Send the ids of the accepted losses so the worker can verify exactly what was agreed.
-                    answers.options["acceptedLosses"] = LossNotice.ids(LossNotice.agreeable(losses))
-                    // Send the full loss objects so the worker's record matches what the dialog showed.
-                    answers.options["acceptedLossItems"] = LossNotice.jsonObjects(LossNotice.agreeable(losses))
-                }
-            // An older worker sends only plain-text notices, so approve with a simpler dialog.
-            } else if let notices = check.notices, !notices.isEmpty {
-                // Ask once; cancelling stops the join.
-                guard approveLeftOut(notices) else { return stopJoin(cancelled) }
-                // Same two flags the newer path sets, because the older worker uses them.
-                answers.options["allowPlainChapters"] = true
-                answers.options["acceptDetailLoss"] = true
-            }
-            // Drift above the person's limit (D-497): from the join as it stands when nothing is converted, else from the answer chosen.
-            let driftOffered = review.driftOffered(chosenAnswer: chosenAnswer, chosenReferences: chosenReferences)
-            if !driftOffered.isEmpty {
-                // The choice in force when the check was made.
-                let overMode = answers.options["mp4OverLimit"] as? String ?? "refuse"
-                // Keep with a warning: said plainly in the join box and the Run Log, no question.
-                for line in JoinSoundDrift.warningLines(mode: overMode, offered: driftOffered) {
-                    // A check made beside a queue could not use the Run Log, so it is said again when the join runs.
-                    if beside { joinCheckLines.append(line) } else { joinInformation.append(line); joinLog(line) }
-                }
-                // Ask each time: the figures are shown and the join goes ahead only on a deliberate click.
-                let toAgree = JoinSoundDrift.itemsToAgree(mode: overMode, offered: driftOffered)
-                if !toAgree.isEmpty {
-                    switch approveSoundDrift(toAgree) {
-                    case .joinAnyway:
-                        // Exactly these figures are agreed; the worker refuses a drift above them.
-                        answers.options["agreedDrift"] = JoinSoundDrift.agreedIds(toAgree)
-                    case .chooseMKV:
-                        // Nothing is made; Output switches to MKV, which keeps the sound exact, and the clips are checked again at once (D-523).
-                        return stopJoin(Self.joinSwitchingWords, thenUseMKV: true)
-                    case .cancel:
-                        // The user declined.
-                        return stopJoin(cancelled)
-                    }
+            var state = JoinReviewState(first: first)
+            // A join with nothing to answer, tick or read as a block starts without a window.
+            if state.needsWindow {
+                // A question is about to wait for the person: say so if another app is in front (D-538).
+                JoinNotifier.shared.tell(.needsAnswer, name: joiningName)
+                let model = JoinReviewModel(
+                    first: first, fileName: request.outputName, confirmTitle: besideQueue ? "Add to Queue" : "Join",
+                    recheck: { [weak self] chosen in await self?.recheckJoin(driver, answers: chosen, clips: request.clips) ?? .check(first) },
+                    endWorker: { stopper?.request() }, stopWasPressed: { [weak self] in self?.stopRequested ?? true })
+                joinReview = model
+                // The person answers; Join, Use MKV, Cancel and a refusal are the only ways out, and each gives one answer once.
+                let decision = await model.decision()
+                joinReview = nil
+                switch decision {
+                case .cancel: return stopJoin(cancelled)
+                // Nothing is made; Output switches to MKV, which keeps the sound exact, and the clips are checked again at once (D-523).
+                case .useMKV: return stopJoin(Self.joinSwitchingWords, thenUseMKV: true)
+                case .refused(let refusal): return stopJoin(refusal, clips: request.clips)
+                case .join: state = model.state
                 }
             }
-            // Starts that were moved to a keyframe and that need the user's approval (ask == true), with an index check.
-            let moved = review.movedStarts
-            // Only prompt when at least one start has moved.
-            if !moved.isEmpty {
-                // Show each moved start with its clip name and message.
-                guard approveKeyframeStarts(moved.map { "\(request.clips[$0.clip].url.lastPathComponent): \($0.message)" }) else {
-                    // Declined: stop without writing.
-                    return stopJoin(cancelled)
-                }
-                // What was approved is what the join does: those sections start at the keyframe, with no other way tried
-                // first, and the space it needs is worked out for that plan (`finishJoin` writes it into the trims).
-                answers.keyframeClips = moved.map(\.clip)
+            // Drift kept with a warning (no question): said plainly in the join box and the Run Log.
+            for line in state.driftWarnings {
+                // A check made beside a queue could not use the Run Log, so it is said again when the join runs.
+                if beside { joinCheckLines.append(line) } else { joinInformation.append(line); joinLog(line) }
             }
+            // The frozen answers: the request's options plus exactly what the window agreed to.
+            guard let answers = driver.finish(state: state) else { return stopJoin("The join could not be started.") }
             // Stop if the user pressed Stop meanwhile, and make sure the options can be turned into JSON text.
             // (The Stop button belongs to the running job, so a check made beside a queue ignores it.)
             guard beside || !stopRequested,
@@ -8714,6 +8372,17 @@ final class Workflow: ObservableObject, ListUndoSource {
             joinCheckStop = nil
             proceed(script, queuedJoin(ready))
         }
+    }
+
+    /// One check for the review window: the driver runs it, and the information lines and start notes follow the latest findings (the
+    /// Run Log is written once, when the window opens).
+    private func recheckJoin(_ driver: JoinReviewDriver, answers: [String: Int], clips: [JoinClip]) async -> JoinReviewDriver.Rechecked {
+        let result = await driver.recheck(answers: answers)
+        if case .check = result, let latest = driver.review {
+            joinInformation = latest.shown
+            noteStarts(latest.startNotes, clips: clips, log: false)
+        }
+        return result
     }
 
     /// The frozen request for a join: the list, the sections, the unit, the Auro-3D ticks, the format, the folder, the typed name
@@ -8773,10 +8442,10 @@ final class Workflow: ObservableObject, ListUndoSource {
     }
 
     /// Keeps each clip's start note against the clip (for its row in the list) and writes it to the Run Log with the file name.
-    private func noteStarts(_ notes: [(clip: Int, message: String)], clips: [JoinClip]) {
+    private func noteStarts(_ notes: [(clip: Int, message: String)], clips: [JoinClip], log: Bool = true) {
         for note in notes where clips.indices.contains(note.clip) {
             joinStartNotes[clips[note.clip].id] = note.message
-            joinLog("\(clips[note.clip].url.lastPathComponent): \(note.message)")
+            if log { joinLog("\(clips[note.clip].url.lastPathComponent): \(note.message)") }
         }
     }
 
@@ -8861,9 +8530,8 @@ final class Workflow: ObservableObject, ListUndoSource {
 
     /// The way a join check reaches the worker. A check beside a queue keeps the worker's lines for the queued join; any other
     /// copies them to the Run Log, and a Stop ends the worker through `joinCheckStop`.
-    private func joinWorkerRunner(_ script: URL, beside: Bool) -> JoinWorkerRunner {
+    private func joinWorkerRunner(_ script: URL, beside: Bool, stop: SeparateStop?) -> JoinWorkerRunner {
         return { [self] arguments, name in
-            let stop = beside ? nil : joinCheckStop
             let result = await runSeparately(script, arguments: arguments, name: name, stop: stop)
             if beside {
                 for line in result.lines where !line.hasPrefix("MEEDYA_") { joinCheckLines.append(line) }
@@ -9012,223 +8680,6 @@ final class Workflow: ObservableObject, ListUndoSource {
         return (worker.terminationStatus == 0, lines, WorkerDiagnostics.termination(worker), worker.terminationReason == .uncaughtSignal)
     }
 
-    /// Builds a modal pairing table and returns the choice, or nil when cancelled. Input: the worker's pairing
-    /// description (clip names, rows of output tracks, and for each clip the possible source tracks).
-    /// Output: one dictionary per row with type, template and the chosen source track tag per clip.
-    /// Show which track of each clip makes up each output track, and let the user change it.
-    private func choosePairing(_ pairing: JoinCheck.Pairing) -> [[String: Any]]? {
-        // A question is about to wait for the person: say so if another app is in front (D-538).
-        JoinNotifier.shared.tell(.needsAnswer, name: joiningName)
-        // The most the sheet may measure on this screen (visible area less a margin), so it can never run off the screen.
-        let room = SheetSizing.largest(on: SheetSizing.screenSize())
-        // Points the alert itself uses around the table (its padding and icon column), so the table is sized to what is left.
-        let alertChromeWidth: CGFloat = 170
-        // Points the alert uses above and below the table (title, text, buttons).
-        let alertChromeHeight: CGFloat = 300
-        // The widest the row-name column may be.
-        let labelWidth: CGFloat = 200
-        // Gap between columns, in points (also given to the grid below).
-        let columnGap: CGFloat = 12
-        // Width left for the clip columns after the row-name column and the gaps.
-        let spare = room.width - alertChromeWidth - labelWidth - columnGap * CGFloat(pairing.clips.count + 1)
-        // Each clip column: an equal share of the spare width, never narrower than 120 or wider than 260 points. When even 120
-        // does not fit (many clips) the table scrolls sideways instead.
-        let columnWidth = min(max(spare / CGFloat(max(pairing.clips.count, 1)), 120), 260)
-        // Header row: "Output track" then one numbered column per clip; long names are cut with the full name in the tooltip.
-        let headerCells: [NSView] = [NSTextField(labelWithString: "Output track")] + pairing.clips.enumerated().map { entry in
-            // The full numbered clip name.
-            let full = "\(entry.offset + 1). \(entry.element)"
-            // A plain label.
-            let field = NSTextField(labelWithString: full)
-            // Cut the end with an ellipsis when too long.
-            field.lineBreakMode = .byTruncatingTail
-            // Hover shows the full clip name.
-            field.toolTip = full
-            // Same width as the choices below so the column lines up.
-            field.widthAnchor.constraint(equalToConstant: columnWidth).isActive = true
-            // Hand the label back to `map`.
-            return field
-        }
-        // Header row of the table.
-        var rows: [[NSView]] = [headerCells]
-        // One popup per clip per row, kept so the answers can be read after the dialog closes.
-        var menus: [[NSPopUpButton]] = []
-        // Keeps each popup's tooltip in step with its choice for as long as the dialog lives.
-        var tooltipKeepers: [PairingTooltipKeeper] = []
-        // Keep the keepers alive until this function returns, which is after the dialog closes (even on Cancel).
-        defer { withExtendedLifetime(tooltipKeepers) {} }
-        // One row per track of the joined file.
-        for row in pairing.rows {
-            // Row label, e.g. "Audio: English".
-            let label = NSTextField(labelWithString: "\(row.type == "audio" ? "Audio" : "Subtitles"): \(row.label)")
-            // Cut a long row name instead of widening the table; the full name is in the tooltip.
-            label.lineBreakMode = .byTruncatingTail
-            // Hover shows the full row name.
-            label.toolTip = label.stringValue
-            // The row-name column has one fixed width.
-            label.widthAnchor.constraint(equalToConstant: labelWidth).isActive = true
-            // One popup per clip (column), each listing that clip's candidate tracks.
-            let buttons = row.cells.enumerated().map { column, cell in
-                // An NSPopUpButton is the standard macOS drop-down menu.
-                let button = NSPopUpButton()
-                // Each choice becomes a menu item carrying its track index in `tag`, so the answer is read from the tag.
-                for choice in cell.choices {
-                    // No action: the value is read only when the dialog closes.
-                    let item = NSMenuItem(title: choice.label, action: nil, keyEquivalent: "")
-                    // The tag is what we read back later, not the title.
-                    item.tag = choice.index
-                    // Add to the popup's menu.
-                    button.menu?.addItem(item)
-                }
-                // Select the worker's suggested choice.
-                button.selectItem(withTag: cell.selected)
-                // VoiceOver label so the control is announced with its row and clip.
-                button.setAccessibilityLabel("\(row.label) from \(pairing.clips[column])")
-                // A shortened title keeps its full text available on hover, and follows the choice when it changes.
-                tooltipKeepers.append(PairingTooltipKeeper(button))
-                // Narrower on small screens so the table fits; long titles are cut by the popup itself.
-                button.widthAnchor.constraint(equalToConstant: columnWidth).isActive = true
-                // Hand the finished button back to `map`.
-                return button
-            }
-            // Remember this row's buttons.
-            menus.append(buttons)
-            // Add the grid row: label then the buttons.
-            rows.append([label] + buttons)
-        }
-        // NSGridView lays out rows and columns for us.
-        let grid = NSGridView(views: rows)
-        // Row spacing in points.
-        grid.rowSpacing = 6
-        // Column spacing in points.
-        grid.columnSpacing = columnGap
-        // Give the grid its natural size, as a scroll view's document view needs a frame.
-        grid.setFrameSize(grid.fittingSize)
-        // Scroll view limited by the screen (less the alert's own space), and at most 420 points tall, so a big table scrolls
-        // sideways or up and down while the heading and the buttons stay in view.
-        let scroll = NSScrollView(frame: NSRect(x: 0, y: 0,
-                                                width: min(grid.fittingSize.width + 16, room.width - alertChromeWidth),
-                                                height: min(grid.fittingSize.height + 16, 420, max(room.height - alertChromeHeight, 120))))
-        // Show the grid inside the scroll view.
-        scroll.documentView = grid
-        // Allow vertical scrolling.
-        scroll.hasVerticalScroller = true
-        // Hide the scroll bars until needed, so an always-shown bar does not take width and force a needless sideways scroll.
-        scroll.autohidesScrollers = true
-        // Allow horizontal scrolling.
-        scroll.hasHorizontalScroller = true
-        // Transparent background so the dialog colour shows through.
-        scroll.drawsBackground = false
-        // The dialog is an NSAlert with the table as its accessory view.
-        let alert = NSAlert()
-        // Dialog title.
-        alert.messageText = "Check how the tracks are paired"
-        // Explanation of what the rows mean and what the default does for a clip lacking audio.
-        alert.informativeText = "Each row is one track in the joined file. Choose what each clip contributes. "
-            + "A clip without its own audio track repeats one of its other audio tracks unless you choose Silence."
-        // Place the table in the dialog.
-        alert.accessoryView = scroll
-        // First button is the default (return key).
-        alert.addButton(withTitle: "Use This Pairing")
-        // Cancel, bound to the Escape key ("\u{1b}").
-        alert.addButton(withTitle: "Cancel").keyEquivalent = "\u{1b}"
-        // Cancel (anything other than the first button) returns nil so the join stops.
-        guard alert.runModal() == .alertFirstButtonReturn else { return nil }
-        // Pair each row with its buttons and read the chosen tags.
-        return zip(pairing.rows, menus).map { row, buttons in
-            // Result dictionary, in the form the worker's layout option expects.
-            ["type": row.type, "template": row.template, "cells": buttons.map { $0.selectedTag() }]
-        }
-    }
-
-    /// Asks how clips with different speaker layouts (for example 5.1 and stereo) share one track. Returns "keep",
-    /// "mix", or nil when cancelled.
-    /// Ask how clips with different speaker layouts share one track.
-    private func chooseSpeakers(matrix: [String] = []) -> String? {
-        // A question is about to wait for the person: say so if another app is in front (D-538).
-        JoinNotifier.shared.tell(.needsAnswer, name: joiningName)
-        // Standard macOS alert dialog.
-        let alert = NSAlert()
-        // Title.
-        alert.messageText = "The clips have different speaker layouts"
-        // Plain-language description of both choices.
-        alert.informativeText = "Keep Speakers: a clip with fewer speakers plays from the matching ones and the rest "
-            + "stay silent. Nothing is squeezed into fewer speakers.\n\nUpmix or Downmix: sound is spread across "
-            + "more speakers, or folded into fewer, to match the chosen format."
-        // Stereo tracks that hold folded-in surround: say what upmixing does to them and what it cannot do (D-488).
-        if let note = JoinAudioChoice.matrixNote(matrix) { alert.informativeText += "\n\n" + note }
-        // First button: keep the speakers as they are.
-        alert.addButton(withTitle: "Keep Speakers")
-        // Second button: let the worker upmix or downmix.
-        alert.addButton(withTitle: "Upmix or Downmix")
-        // Cancel with the Escape key.
-        alert.addButton(withTitle: "Cancel").keyEquivalent = "\u{1b}"
-        // runModal blocks until a button is pressed and returns which one.
-        switch alert.runModal() {
-        // First button maps to the worker value "keep".
-        case .alertFirstButtonReturn: return "keep"
-        // Second button maps to "mix".
-        case .alertSecondButtonReturn: return "mix"
-        // Cancel (third button) gives nil.
-        default: return nil
-        }
-    }
-
-    /// Shows what the joined file would not keep, before anything runs. Inputs: the lost-detail list, extra
-    /// notices, the output format and which formats would keep everything. Returns true only if the user agrees to
-    /// continue. It always asks, because joining never replaces a clip, so the "remember my choice" shortcut
-    /// used elsewhere does not apply.
-    /// Show what the joined file would not keep, before the join starts. Joining never moves or replaces a clip, so
-    /// the remembered choice for cosmetic details does not apply here: it always asks.
-    private func approveJoinLosses(_ losses: [LossItem], others: [String], format: String, keepsAll: [String]?) -> Bool {
-        // A question is about to wait for the person: say so if another app is in front (D-538).
-        JoinNotifier.shared.tell(.needsAnswer, name: joiningName)
-        // Upper-case format name for the message ("MKV").
-        let name = format.uppercased()
-        // Different first sentence depending on whether details or whole tracks are lost.
-        var message = losses.isEmpty
-            ? "The joined \(name) would leave some tracks out. Your clips are not changed."
-            : "The joined \(name) would not keep \(LossNotice.detailsWord(losses.count)). Your clips are not changed."
-        // Append the list of lost details.
-        if !losses.isEmpty { message += "\n\n" + LossNotice.summary(losses) }
-        // Append the track notices.
-        if !others.isEmpty { message += "\n\n" + others.joined(separator: "\n") }
-        // Some losses can never be agreed to (they would break the file's integrity); then no Continue button is offered.
-        let mayContinue = losses.allSatisfy(\.canBeAgreed)
-        // Explain why there is no Continue.
-        if !mayContinue { message += "\n" + LossNotice.notAgreeable }
-        // Only the formats the worker checked and found to keep every detail are named; otherwise nothing is said.
-        // Suggest switching format only for formats the worker verified keep everything.
-        if let line = LossNotice.joinSwitchLine(keepsAll: keepsAll) { message += "\n" + line }
-        // A shared dialog class shows the list; the user's answer comes back as an enum.
-        return LossDialog.ask(title: "Some details cannot be kept", message: message, items: losses, headings: [:],
-                              // Continue button only when every loss may be agreed.
-                              proceedTitle: mayContinue ? "Continue Without Them" : nil,
-                              // No switch button, and the remember option is off for joins.
-                              switchTitle: nil, rememberOffered: false).answer == .proceed
-    }
-
-    /// Older-worker fallback dialog: shows plain notices and asks Continue or Cancel. Returns true to continue.
-    /// Anything the output would not carry needs approval first (for a worker that does not list the details).
-    private func approveLeftOut(_ notices: [String]) -> Bool {
-        // A question is about to wait for the person: say so if another app is in front (D-538).
-        JoinNotifier.shared.tell(.needsAnswer, name: joiningName)
-        // Standard alert.
-        let alert = NSAlert()
-        // Title.
-        alert.messageText = "Some source information will be left out"
-        // Notices, one per line.
-        alert.informativeText = notices.joined(separator: "\n")
-        // Tell the user how to avoid the loss.
-        alert.informativeText += "\n\nTo change the output format instead, cancel, choose another format and join again."
-        // Continue is not the default and has no shortcut, so a stray return key does not accept losses.
-        alert.addButton(withTitle: "Continue").keyEquivalent = ""
-        // Cancel is bound to Escape.
-        alert.addButton(withTitle: "Cancel and Change Format").keyEquivalent = "\u{1b}"
-        // Continue only when the first button was pressed.
-        return alert.runModal() == .alertFirstButtonReturn
-    }
-
     /// The three ways out of the sound drift box (D-497).
     private enum DriftAnswer { case joinAnyway, chooseMKV, cancel }
 
@@ -9257,26 +8708,6 @@ final class Workflow: ObservableObject, ListUndoSource {
         }
     }
 
-    /// Asks before a long join when some starts will be placed on the nearest keyframe instead of exactly.
-    /// Input: one message per clip. Returns true to continue.
-    /// A start the person expected to be exact cannot be: ask before a long join, not after it.
-    private func approveKeyframeStarts(_ lines: [String]) -> Bool {
-        // A question is about to wait for the person: say so if another app is in front (D-538).
-        JoinNotifier.shared.tell(.needsAnswer, name: joiningName)
-        // Standard alert.
-        let alert = NSAlert()
-        // Singular or plural title.
-        alert.messageText = lines.count == 1 ? "One start cannot be exact" : "Some starts cannot be exact"
-        // All the messages, separated by blank lines.
-        alert.informativeText = lines.joined(separator: "\n\n")
-        // Not the default button on purpose.
-        alert.addButton(withTitle: "Start at the Keyframe").keyEquivalent = ""
-        // Cancel with Escape.
-        alert.addButton(withTitle: "Cancel").keyEquivalent = "\u{1b}"
-        // True only for "Start at the Keyframe".
-        return alert.runModal() == .alertFirstButtonReturn
-    }
-
     /// The join's arguments with the sound drifts the person agreed to added (D-497). Inputs: the worker arguments (`--join`, then the job as
     /// JSON) and the drifts agreed to. Output: the same arguments with `agreedDrift` set, or nil when the job cannot be read.
     private func argumentsAgreeing(_ arguments: [String], to items: [JoinSoundDrift.Item]) -> [String]? {
@@ -9299,36 +8730,6 @@ final class Workflow: ObservableObject, ListUndoSource {
         guard let data = try? JSONSerialization.data(withJSONObject: object) else { return nil }
         // Bytes to UTF-8 text.
         return String(data: data, encoding: .utf8)
-    }
-
-    /// Asks how to make clip audio match when it differs. Returns the index of the chosen reference, or nil on cancel.
-    /// Nothing is converted without this approval.
-    /// Ask how to make the audio match. Nothing is converted without this approval.
-    private func chooseAudioConversion(_ choices: [JoinCheck.Option], differences: [String]) -> JoinCheck.Option? {
-        // A question is about to wait for the person: say so if another app is in front (D-538).
-        JoinNotifier.shared.tell(.needsAnswer, name: joiningName)
-        // ConversionPrompt builds the dialog and records the selected option; the Setting chooses which radio is on first and the
-        // worker's "Not offered" lines say why other answers are missing.
-        let prompt = ConversionPrompt(choices, notOffered: JoinAudioChoice.notOffered(from: differences),
-                                      preselect: UserDefaults.standard.string(forKey: JoinAudioChoice.key))
-        // Cancel gives nil.
-        guard prompt.alert.runModal() == .alertFirstButtonReturn else { return nil }
-        // The selected option: its reference tells the worker which clip's audio format to match (or which lossless choice), and its
-        // own losses are agreed in the one list that follows.
-        return prompt.selected
-    }
-
-    /// Asks what each differing sound track becomes (two or more tracks). Returns each track with its chosen answer, or nil on cancel.
-    /// Nothing is converted without this approval.
-    private func chooseTrackConversions(_ tracks: [JoinCheck.TrackChoice]) -> [(track: JoinCheck.TrackChoice, option: JoinCheck.Option)]? {
-        // A question is about to wait for the person: say so if another app is in front (D-538).
-        JoinNotifier.shared.tell(.needsAnswer, name: joiningName)
-        // TrackConversionPrompt builds the box; the Setting chooses what each menu shows first.
-        let prompt = TrackConversionPrompt(tracks, preselect: UserDefaults.standard.string(forKey: JoinAudioChoice.key))
-        // Cancel gives nil.
-        guard prompt.alert.runModal() == .alertFirstButtonReturn else { return nil }
-        // One answer for each track.
-        return prompt.selections
     }
 
     /// The start button (D-529). One listed file with nothing waiting runs straight away, as it always did. Otherwise each ready file is
@@ -13764,6 +13165,13 @@ struct MacRemuxHelperApp: App {
                         .id(question.id)
                 }
             }
+            // The review window of a join (D-522). Escape and Cancel end it without writing or queueing anything; a way of closing it that
+            // does not go through the window's own buttons counts as Cancel.
+            .sheet(item: Binding<JoinReviewModel?>(get: { workflow.joinReview }, set: { if $0 == nil { workflow.joinReview?.cancel() } })) { model in
+                JoinReviewWindow(model: model)
+                    // Guide button.
+                    .overlay(alignment: .topTrailing) { GuideButton(topic: "Joining").padding(6) }
+            }
             // Chapter editor sheet shown when chapterTarget is set.
             .sheet(item: $workflow.chapterTarget) { target in
                 // Editor; its closure receives the finished edit.
@@ -13876,29 +13284,3 @@ struct MacRemuxHelperApp: App {
     }
 }
 
-
-/// Keeps a pairing popup's hover text equal to its chosen track title, so a title the popup had to cut is still readable.
-private final class PairingTooltipKeeper: NSObject {
-    /// The popup being watched (weak: the dialog owns it).
-    private weak var button: NSPopUpButton?
-
-    /// Starts watching a popup and sets its tooltip from the current choice.
-    init(_ button: NSPopUpButton) {
-        // Remember the popup.
-        self.button = button
-        // NSObject's own setup.
-        super.init()
-        // Tell this object whenever the choice changes.
-        button.target = self
-        // The method called on a change.
-        button.action = #selector(choiceChanged)
-        // Set the first tooltip.
-        choiceChanged()
-    }
-
-    /// Copies the chosen title into the tooltip.
-    @objc private func choiceChanged() {
-        // The chosen title, or nothing when the popup is empty.
-        button?.toolTip = button?.titleOfSelectedItem
-    }
-}

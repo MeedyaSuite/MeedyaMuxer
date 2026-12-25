@@ -77,6 +77,8 @@ struct ReviewOption: Equatable {
     var label: String
     /// What this answer would lose, as the worker listed it for this answer (empty when nothing).
     var losses: [LossItem] = []
+    /// A longer explanation shown under the question while this answer is chosen (empty when there is none).
+    var detail = ""
 }
 
 /// One question of the window (a pairing, a speaker layout or a sound format).
@@ -91,6 +93,10 @@ struct ReviewQuestion: Equatable, Identifiable {
     var recommended: Int?
     /// The position selected when the window opens: the recommendation, or what a Setting chose among the offered answers.
     var preselected: Int
+    /// A heading shared by several questions (a pairing row names its output track once for every clip); empty when there is none.
+    var group = ""
+    /// A plain sentence shown under the question (why some answers are not offered, what upmixing cannot do); empty when there is none.
+    var note = ""
 }
 
 /// What one run of the join check says, in plain values (the wiring step builds it from the worker's report).
@@ -113,6 +119,9 @@ struct JoinReviewCheck: Equatable {
     var refusal: String?
     /// True when the output is not MKV and MKV would help (so "Use MKV" is offered beside the drift and a refusal).
     var canUseMKV = false
+    /// Notices that a track is left out (or, from an older worker that lists no details, every notice). They are shown and agreed to
+    /// with the lost details, but they are not details the worker can verify, so they are never sent as agreed items.
+    var leftOut: [String] = []
 
     /// Every question of the three question sections, in the order shown.
     var questions: [ReviewQuestion] { pairing + speakers + sound }
@@ -151,7 +160,7 @@ struct JoinReviewState: Equatable {
             case .pairing: return !check.pairing.isEmpty
             case .speakers: return !check.speakers.isEmpty
             case .sound: return !check.sound.isEmpty
-            case .lostDetails: return !lossesToAgree.isEmpty
+            case .lostDetails: return !lossesToAgree.isEmpty || !check.leftOut.isEmpty
             case .drift: return !check.drift.isEmpty
             case .starts: return !check.keyframeStarts.isEmpty
             }
@@ -160,6 +169,11 @@ struct JoinReviewState: Equatable {
 
     /// Whether any question needs the window.
     var isNeeded: Bool { !sections.isEmpty }
+
+    /// Whether the person has something to answer, tick or read as a block: a question, a tick, or a detail that can never be agreed.
+    /// A join that has only a "keep with a warning" drift note has none of these, so it starts without a window (the warning goes to the
+    /// join box and the Run Log, as before).
+    var needsWindow: Bool { !check.questions.isEmpty || !requiredTicks.isEmpty || !neverAgreeable.isEmpty }
 
     /// The questions of one question section (empty for the other sections).
     func questions(in section: JoinReviewSection) -> [ReviewQuestion] {
@@ -206,7 +220,7 @@ struct JoinReviewState: Equatable {
     var requiredTicks: [JoinReviewTick] {
         var needed: [JoinReviewTick] = []
         // Details that will be lost: a tick, unless one may never be agreed (then Join is off anyway).
-        if !lossesToAgree.isEmpty && neverAgreeable.isEmpty { needed.append(.lostDetails) }
+        if (!lossesToAgree.isEmpty || !check.leftOut.isEmpty) && neverAgreeable.isEmpty { needed.append(.lostDetails) }
         // Drift the person is asked about.
         if !driftToAgree.isEmpty { needed.append(.drift) }
         // A start that moves to a keyframe.
@@ -221,7 +235,7 @@ struct JoinReviewState: Equatable {
 
     /// What each tick covers, as sorted ids: when it changes the tick must be cleared (D-113).
     private var covered: [JoinReviewTick: [String]] {
-        [.lostDetails: lossesToAgree.map(\.id).sorted(), .drift: driftToAgree.map(\.id).sorted(), .starts: check.keyframeStarts.sorted()]
+        [.lostDetails: (lossesToAgree.map(\.id) + check.leftOut).sorted(), .drift: driftToAgree.map(\.id).sorted(), .starts: check.keyframeStarts.sorted()]
     }
 
     /// Clears every tick whose list differs from `before`.

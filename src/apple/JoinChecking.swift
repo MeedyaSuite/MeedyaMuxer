@@ -485,8 +485,17 @@ func runJoinCheck(_ request: JoinRequest, answers: inout JoinAnswers, runner: Jo
     }
     // The last comparison. Remember the Auro-3D findings, then check the space again now that every choice is known.
     answers.rememberAuro(check)
-    if let space = check.space, !space.enough { return .refused(spaceRefusal(space)) }
-    let review = JoinReview(check: check, pending: nil, clipCount: count)
+    return settled(JoinReview(check: check, pending: nil, clipCount: count))
+}
+
+/// The end of a comparison: a drive that is too full or a join that cannot be made is a refusal; otherwise the review, or `ready` when
+/// nothing needs asking. Used for the last comparison, and by the review window for a comparison that still carries the (unasked)
+/// speaker question, whose findings are complete (the worker assumed "keep").
+/// - Parameter review: what the worker found.
+/// - Returns: the outcome, with `pending` cleared.
+func settled(_ found: JoinReview) -> JoinCheckOutcome {
+    if let space = found.check.space, !space.enough { return .refused(spaceRefusal(space)) }
+    let review = JoinReview(check: found.check, pending: nil, clipCount: found.clipCount)
     if let refusal = review.cannotBeJoined { return .refused(refusal) }
     return review.questions.isEmpty ? .ready(review) : .review(review)
 }
