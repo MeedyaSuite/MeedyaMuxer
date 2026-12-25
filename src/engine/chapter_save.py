@@ -628,7 +628,8 @@ def add_automatic_pictures(source, document, kind, tools, say):
 # path. Writes the chapters with chapter_mp4.write_chapters, then checks: the web-optimised layout is kept, other
 # tracks are unchanged, chapters and pictures read back as intended, and every media packet matches the original. Raises
 # ValueError with "Nothing was changed." on any difference. Changes only the staged copy.
-def stage_quicktime(source, staged, document, kind, tools, say=None, free_bytes=None, report=None, link_every_track=False):
+def stage_quicktime(source, staged, document, kind, tools, say=None, free_bytes=None, report=None, link_every_track=False,
+                    keep_index_at_end=False):
     # Do-nothing callback if none.
     say = say or (lambda text: None)
     # Add first-frame pictures when the setting asks.
@@ -658,7 +659,8 @@ def stage_quicktime(source, staged, document, kind, tools, say=None, free_bytes=
     # Write the chapters; the function may return a different path (a rewritten file).
     staged = chapter_mp4.write_chapters(staged, rows, languages, say, free_bytes, report, pictures, link_every_track)
     # With the web-optimised setting on and the index not in front, move it to the front (D-122).
-    if web_optimised.enabled() and not library.movie_layout(staged)['fast_start']:
+    # keep_index_at_end is set when a later step (the library package) puts the index in front once, last (#718).
+    if web_optimised.enabled() and not keep_index_at_end and not library.movie_layout(staged)['fast_start']:
         # D-122: with the setting on, a saved edit leaves the file web-optimised. The staged copy is rewritten after
         # the room check; with no room, or if it cannot be done, the layout stays and the Run Log says why.
         # Progress message.
@@ -1052,7 +1054,7 @@ def sound_description(path, tools):
 
 # Input: a finished, not yet published remux output, the edited document, tools, callbacks. Output: the number of chapters
 # written. Side effects: replaces the output file with a verified edited copy made in a private staging folder.
-def apply_to_output(partial, document, tools, say=None, free_bytes=None, link_every_track=False):
+def apply_to_output(partial, document, tools, say=None, free_bytes=None, link_every_track=False, keep_index_at_end=False):
     """Give a finished, not yet published remux output the edited chapters (Remuxing, Chapters…). The output is the
     app's own staged file, so it is changed through a second staged copy and checked like a saved file: the chapters
     equal the edited ones and nothing else changed. Returns the number of chapters written."""
@@ -1081,7 +1083,8 @@ def apply_to_output(partial, document, tools, say=None, free_bytes=None, link_ev
     # A private staging folder next to the file, removed when the block ends.
     with job_control.staging('.chap-', partial.parent) as folder:
         # Make the verified copy.
-        staged = stage(partial, Path(folder), document, kind, tools, say, free_bytes, link_every_track=link_every_track)
+        staged = stage(partial, Path(folder), document, kind, tools, say, free_bytes, link_every_track=link_every_track,
+                       keep_index_at_end=keep_index_at_end)
         # Keep the original's attributes.
         library.copy_file_attributes(partial, staged)
         # Atomically replace the output with the finished copy.
@@ -1092,7 +1095,8 @@ def apply_to_output(partial, document, tools, say=None, free_bytes=None, link_ev
 
 # Input: the original, a staging folder, document, file family, tools, callbacks and report. Output: the verified staged
 # copy for any supported format. Raises ValueError (or another error); nothing is published.
-def stage(source, folder, document, kind, tools, say=None, free_bytes=None, report=None, link_every_track=False):
+def stage(source, folder, document, kind, tools, say=None, free_bytes=None, report=None, link_every_track=False,
+          keep_index_at_end=False):
     """The verified staged copy for any format. Raises ValueError (or another error) and leaves nothing published."""
     # Sound files make their own copy.
     if kind in ('mp3', 'flac', 'ogg'):
@@ -1107,6 +1111,7 @@ def stage(source, folder, document, kind, tools, say=None, free_bytes=None, repo
     # MP4 family.
     if kind in ('mp4', 'm4a', 'mov'):
         # Delegate.
-        return stage_quicktime(source, staged, document, kind, tools, say, free_bytes, report, link_every_track)
+        return stage_quicktime(source, staged, document, kind, tools, say, free_bytes, report, link_every_track,
+                               keep_index_at_end)
     # Any other family is not supported.
     raise ValueError('Saving chapters in this kind of file is not available yet.')

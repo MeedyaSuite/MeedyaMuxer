@@ -10430,10 +10430,11 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
         # The checks are over; the bar stands at 95 percent.
         checks.done()
         # When a library package follows (B81-b), the package's own last step moves the index to the front and checks every
-        # sample (D-116), so the file is written once and not twice. Only when nothing later edits this file in place: edited
-        # chapters and carried chapter pictures use the reserve that this step leaves behind the index.
-        if (package_follows and extension in QUICKTIME_EXTENSIONS and edited_chapters is None and deferred_chapters is None
-                and source.suffix.lower() not in CHAPTER_PICTURE_SOURCES and web_optimised.enabled()):
+        # sample (D-116), so the file is written once and not twice. This holds for every such job (#718): the chapter and
+        # picture step below also leaves the index at the end for the package, because a file whose index is at the end
+        # takes new chapters and pictures by adding them behind the data, which costs no rewrite.
+        defer_layout = bool(package_follows and extension in QUICKTIME_EXTENSIONS and web_optimised.enabled())
+        if defer_layout:
             # Say why the index stays where it is for now.
             report('The index is not moved to the front here: the library package that follows moves it once, '
                    'last, and checks every sample, so the whole file is written once and not twice.')
@@ -10552,7 +10553,8 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
             # With IAMF sound inside, a failure here must give the normal MP4 back, never lose the movie (D-397).
             try:
                 chapter_picture_step(source, partial, extension, report, edited_chapters, picture_source, make_chapter_pictures,
-                                     update_progress, report_statistics, chapter_list=deferred_chapters)
+                                     update_progress, report_statistics, chapter_list=deferred_chapters,
+                                     keep_index_at_end=defer_layout)
                 # The chapters written now must be the ones a normal run would have given (count, times, titles).
                 if deferred_chapters is not None:
                     # Read the finished file.
@@ -21619,7 +21621,7 @@ def refuse_mixed_chapter_pictures(edited_chapters, extension, make_pictures):
 # chapter_list (FFprobe chapters, or None) is the source's chapters for a file that holds none yet (IAMF sound inside the movie, D-397): they are written even when no picture is added.
 # Output: none. Frames come from the source files, never from the new output; the document written never carries `automaticPictures`.
 def chapter_picture_step(source, partial, extension, report, edited_chapters, picture_source, make_pictures,
-                         update_progress=None, report_statistics=None, chapter_list=None):
+                         update_progress=None, report_statistics=None, chapter_list=None, keep_index_at_end=False):
     # The working folder for pictures read from the source or taken from it.
     folder = tempfile.mkdtemp(prefix='meedya-chapter-pictures-')
     # try/finally: the folder is removed even if the step fails.
@@ -21740,7 +21742,8 @@ def chapter_picture_step(source, partial, extension, report, edited_chapters, pi
             return
         # 3. Write once.
         # Chapters built from the source's list (the IAMF case) are linked from every track, as FFmpeg links its own (D-398).
-        written = chapter_save.apply_to_output(partial, document, tools, report, link_every_track=chapter_list is not None)
+        written = chapter_save.apply_to_output(partial, document, tools, report, link_every_track=chapter_list is not None,
+                                               keep_index_at_end=keep_index_at_end)
         # Tell the user how many chapters were written and checked.
         if edited_chapters is not None:
             # Edited chapters.
