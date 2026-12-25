@@ -24,7 +24,7 @@ SWIFTC = shutil.which('swiftc')
 ARCH = subprocess.run(['/usr/bin/uname', '-m'], capture_output=True, text=True).stdout.strip()
 # The app files the sheet depends on; compiled with the check program, no window is opened.
 FILES = ('ChapterModel.swift', 'LossNotice.swift', 'ChapterPlayer.swift', 'ChapterEditor.swift', 'EditionFilterSheet.swift', 'SuggestChaptersSheet.swift',
-         'LanguageSuggestionField.swift', 'ChapterPictures.swift', 'TrimPlayer.swift', 'FFmpegSide.swift', 'ResizableSheet.swift', 'SettingsStore.swift', 'PaneSplit.swift',
+         'LanguageSuggestionField.swift', 'ChapterPictures.swift', 'TrimPlayer.swift', 'TrimText.swift', 'KeptPart.swift', 'ClipLengths.swift', 'JoinClipRows.swift', 'FFmpegSide.swift', 'ResizableSheet.swift', 'SettingsStore.swift', 'PaneSplit.swift',
          'OutputPump.swift', 'ChapterWorkerStream.swift', 'ProgressEstimate.swift')
 # The sheet's source text.
 SHEET = (ROOT / 'src' / 'apple' / 'SuggestChaptersSheet.swift').read_text(encoding='utf-8')

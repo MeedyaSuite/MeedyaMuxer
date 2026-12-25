@@ -1502,6 +1502,14 @@ final class TrimModel: ObservableObject {
     @Published private(set) var problem = ""
     // The Mute checkbox; it takes effect the next time Play is pressed.
     @Published var muted = false
+    // Raised each time a clip's timeline has been read and published, so the view can start a preview that was waiting for a clip to load (D-541).
+    @Published private(set) var loadedCount = 0
+    // Raised each time a range played by `playRange` ends by itself (it reached its last frame or the end of the video), so the view can play the next one.
+    @Published private(set) var rangeEnds = 0
+    // True when the last stop was a range ending by itself (not the person pausing, or a new clip loading); read when `playing` turns false.
+    private(set) var stoppedAtRangeEnd = false
+    // The last frame of the range being played, or nil when playing without a limit.
+    private var playUntil: Int?
 
     // The loaded clip.
     private(set) var source: URL?
@@ -1570,6 +1578,8 @@ final class TrimModel: ObservableObject {
                 guard current == generation else { return }
                 // Publish the timeline and show the first frame.
                 timeline = read
+                // Tell the view a clip is ready (a waiting preview can start).
+                loadedCount += 1
                 // Show the first frame.
                 show(0)
             // Reading failed.
@@ -1727,6 +1737,28 @@ final class TrimModel: ObservableObject {
         }
     }
 
+    /// Plays from one frame to another and stops there (Play Kept Part, and each half of Play the Join, D-541).
+    /// - Parameters:
+    ///   - first: the frame to start from, counted from 0.
+    ///   - last: the last frame to show, counted from 0; playing stops when the counter reaches it, or at the end of the video.
+    func playRange(from first: Int, to last: Int) {
+        // Needs a loaded clip.
+        guard let timeline else { return }
+        stop()
+        let start = min(max(first, 0), timeline.count - 1)
+        // A range of a single picture, or one at the very last picture, has nothing to play: show it and say it ended.
+        if last <= start || start >= timeline.count - 1 {
+            show(start)
+            stoppedAtRangeEnd = true
+            rangeEnds += 1
+            return
+        }
+        frame = start
+        playUntil = min(last, timeline.count - 1)
+        stoppedAtRangeEnd = false
+        play()
+    }
+
     /// Plays when paused; when playing, pauses on the frame the counter shows.
     func togglePlay() {
         // `guard ... else { return play() }` starts playing when not playing (play() returns Void, so this is allowed).
@@ -1743,6 +1775,8 @@ final class TrimModel: ObservableObject {
         guard let timeline, let source else { return }
         // At the end, start again from the beginning.
         if frame >= timeline.count - 1 { frame = 0 }
+        // Not (yet) the end of a range: a pause by the person after this is just a pause.
+        stoppedAtRangeEnd = false
         // A new playback (its own FFmpeg group and sound engine).
         let player = Playback()
         // Keep the playback so tick() and stop() can reach it.
@@ -1796,6 +1830,14 @@ final class TrimModel: ObservableObject {
             // Show the picture.
             picture = NSImage(data: data)
         }
+        // A range being played ends at its last frame, or at the end of the video: stop, settle on that frame and tell the view.
+        if let until = playUntil, frame >= until || finished || frame >= timeline.count - 1 {
+            stoppedAtRangeEnd = true
+            stop()
+            show(frame)
+            rangeEnds += 1
+            return
+        }
         // At the end of the video or the last frame: stop and settle on the final frame.
         if finished || frame >= timeline.count - 1 {
             // Stop the playback machinery.
@@ -1815,6 +1857,8 @@ final class TrimModel: ObservableObject {
         playback?.stop()
         // Forget the playback.
         playback = nil
+        // A limited range is over (or was abandoned).
+        playUntil = nil
         // Mark as not playing.
         playing = false
     }
@@ -2020,11 +2064,18 @@ struct TrimPlayerView: View {
     var method: (UUID) -> String = { _ in "" }
     // Stores a new start method for an entry; empty clears it.
     var chooseMethod: (UUID, String) -> Void = { _, _ in }
+    /// What the engine said about each clip's length and frame rate (nil when not read), used to work out the stretches "Play the Join" plays.
+    /// Remuxing has one clip and passes nothing.
+    var clipFacts: (UUID) -> ClipFactsState? = { _ in nil }
     // Called when the user presses Done, to close the sheet.
     let done: () -> Void
 
     // What every clip's start, end and start method were when the player opened, so Cancel (Escape) can put them back (D-542).
     @State private var earlier: [UUID: (start: String, end: String, method: String)] = [:]
+    // The stretches of a "Play the Join" still to play: the end of the earlier clip, then the start of the later one (D-541).
+    @State private var joinSteps: [PlayRange] = []
+    // True once a join preview has been played, so the note saying it is only a preview stays up.
+    @State private var joinPreviewShown = false
     // The player's state, created once for this view and kept for its life.
     @StateObject private var model = TrimModel()
     // The handle of the key-event monitor, so it can be removed when the view goes away.
@@ -2063,6 +2114,88 @@ struct TrimPlayerView: View {
         guard !parts.contains(nil) else { return nil }
         // Fold the parts left to right, multiplying by 60 each step: 1:02:03 -> (1*60+2)*60+3 seconds.
         return parts.reduce(0) { $0 * 60 + ($1 ?? 0) }
+    }
+
+    /// The last frame to show for a kept part that ends at a time: the whole way to the end of the clip, or the frame just before the end time.
+    private func lastFrame(before end: Double, _ timeline: ClipTimeline) -> Int {
+        end >= timeline.length ? timeline.count - 1 : max(timeline.frame(atOrBefore: end - 0.001), 0)
+    }
+
+    /// Plays the kept part of the selected clip and stops at its end (the Play Kept Part button, D-541).
+    private func playKeptPart() {
+        guard let timeline = model.timeline else { return }
+        // A join preview in progress is abandoned.
+        joinSteps = []
+        let chosen = values(selected)
+        let range = KeptPart.clamped(length: timeline.length, start: seconds(chosen.start, end: false, timeline), end: seconds(chosen.end, end: true, timeline))
+        // A section that keeps nothing has nothing to play.
+        guard range.end > range.start else { return }
+        model.playRange(from: timeline.frame(atOrBefore: range.start), to: lastFrame(before: range.end, timeline))
+    }
+
+    /// Every clip as the join preview needs it: its length and kept part. The selected clip uses its own exact picture table once read;
+    /// the others use the length the engine reported (a clip with no length known keeps nothing to preview).
+    private var previewClips: [PreviewClip] {
+        clips.map { entry in
+            let chosen = values(entry.id)
+            if entry.id == selected, let timeline = model.timeline {
+                return PreviewClip(length: timeline.length, keptStart: seconds(chosen.start, end: false, timeline), keptEnd: seconds(chosen.end, end: true, timeline))
+            }
+            return clipFacts(entry.id).flatMap { JoinClipRows.previewClip(state: $0, start: chosen.start, end: chosen.end, unit: TrimUnit(jobText: unit)) }
+                ?? PreviewClip(length: 0, keptStart: nil, keptEnd: nil)
+        }
+    }
+
+    /// Starts a join preview: the end of the earlier clip, then the start of the later one (the Play the Join button, D-541).
+    private func startJoinPreview(_ preview: JoinPreview) {
+        guard let before = preview.before, let after = preview.after else { return }
+        model.stop()
+        joinSteps = [before, after]
+        joinPreviewShown = true
+        nextJoinStep()
+    }
+
+    /// Plays the first waiting stretch, loading its clip first when it is a different file (the next step starts when the clip has loaded).
+    private func nextJoinStep() {
+        guard let step = joinSteps.first, clips.indices.contains(step.clip) else { joinSteps = []; return }
+        // Another clip: select it, and load its file unless it is the same file (another section of it).
+        if clips[step.clip].id != selected {
+            let previous = clip
+            selected = clips[step.clip].id
+            if clips[step.clip].url != previous { model.load(clips[step.clip].url); return }
+        }
+        beginJoinStep(step)
+    }
+
+    /// Plays one stretch of the loaded clip.
+    private func beginJoinStep(_ step: PlayRange) {
+        guard let timeline = model.timeline else { return }
+        model.playRange(from: timeline.frame(atOrBefore: step.from), to: lastFrame(before: step.to, timeline))
+    }
+
+    /// The Play the Join control: one button for two clips, a menu of join points for more. Hidden for a single clip.
+    @ViewBuilder
+    private var joinPreviewControls: some View {
+        let previews = KeptPart.joinPreviews(clips: previewClips)
+        if !previews.isEmpty {
+            HStack(spacing: 8) {
+                if previews.count == 1, let only = previews.first {
+                    Button(KeptPart.previewTitle(point: 1, of: 1)) { startJoinPreview(only) }
+                        .disabled(!only.isPlayable)
+                        .help("Play the last 5 seconds of the first clip, then the first 5 seconds of the next (approximate)")
+                } else {
+                    Menu("Play the Join") {
+                        ForEach(previews, id: \.point) { preview in
+                            Button(KeptPart.previewTitle(point: preview.point, of: previews.count)) { startJoinPreview(preview) }
+                                .disabled(!preview.isPlayable)
+                        }
+                    }
+                    .fixedSize()
+                }
+                // A preview is not the finished file (D-541).
+                if joinPreviewShown { Text(KeptPart.previewNote).font(.caption).foregroundStyle(.secondary) }
+            }
+        }
     }
 
     /// Puts every clip's start, end and start method back as they were when the player opened (Cancel, D-542). Nothing is changed for
@@ -2108,6 +2241,8 @@ struct TrimPlayerView: View {
         let next = position + offset
         // Do nothing at either end of the list.
         guard clips.indices.contains(next) else { return }
+        // Walking to another clip by hand ends any join preview.
+        joinSteps = []
         // Remember the current file before the selection changes.
         let previous = clip
         // Select the other entry.
@@ -2253,6 +2388,20 @@ struct TrimPlayerView: View {
             monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
                 handle(event) ? nil : event  // nil swallows the event; otherwise it goes on
             }
+        }
+        // A clip finished loading: a join preview waiting for it goes on.
+        .onChange(of: model.loadedCount) { _ in
+            if let step = joinSteps.first, clips.indices.contains(step.clip), clips[step.clip].id == selected { beginJoinStep(step) }
+        }
+        // A stretch ended by itself: the next one plays. A pause or another action by the person ends the preview.
+        .onChange(of: model.rangeEnds) { _ in
+            guard !joinSteps.isEmpty else { return }
+            joinSteps.removeFirst()
+            nextJoinStep()
+        }
+        // Playing stopped for any reason other than a stretch ending: the preview is over.
+        .onChange(of: model.playing) { nowPlaying in
+            if !nowPlaying && !model.stoppedAtRangeEnd { joinSteps = [] }
         }
         // When the sheet goes away:
         .onDisappear {
@@ -2449,6 +2598,9 @@ struct TrimPlayerView: View {
             Button("Set Start (I)", action: setStart).fixedSize()
             // Same as the O key.
             Button("Set End (O)", action: setEnd).fixedSize()
+            // Plays only the part that will be kept (D-541).
+            Button("Play Kept Part", action: playKeptPart).fixedSize()
+                .help("Play from the start to the end you set, and stop there")
         }
     }
 
@@ -2467,6 +2619,8 @@ struct TrimPlayerView: View {
         Slider(value: Binding(get: { Double(model.frame) }, set: { model.show(Int($0.rounded())) }),
                in: 0...Double(max(timeline.count - 1, 1)))
             .accessibilityLabel("Position in clip")  // read by VoiceOver
+        // The kept part shaded under the position bar, with its words (D-541); nothing when the whole clip is kept.
+        if let band = KeptPart.band(length: timeline.length, start: start, end: end), !band.isWhole { KeptBandView(band: band) }
         // One line when the window is wide enough, so that the picture gets the height; else two (D-139).
         ViewThatFits(in: .horizontal) {
             // First choice: everything on one row.
@@ -2490,6 +2644,8 @@ struct TrimPlayerView: View {
                 HStack(spacing: 8) { transport; Spacer(); markButtons }
             }
         }
+        // Play the Join, when there is more than one clip.
+        joinPreviewControls
         // The start and end readouts, the summary and the key help, close together.
         VStack(alignment: .leading, spacing: 4) {
             // Readout row.

@@ -45,7 +45,7 @@ FFPROBE = shutil.which('ffprobe')
 # Processor type, so swiftc builds for this Mac.
 ARCH = subprocess.run(['/usr/bin/uname', '-m'], capture_output=True, text=True).stdout.strip()
 # The app's Swift files that the picture-times check is compiled with.
-FILES = ('TrimPlayer.swift', 'FFmpegSide.swift', 'ChapterPlayer.swift', 'ChapterModel.swift', 'LossNotice.swift', 'ResizableSheet.swift',
+FILES = ('TrimPlayer.swift', 'TrimText.swift', 'KeptPart.swift', 'ClipLengths.swift', 'JoinClipRows.swift', 'FFmpegSide.swift', 'ChapterPlayer.swift', 'ChapterModel.swift', 'LossNotice.swift', 'ResizableSheet.swift',
          'SettingsStore.swift')
 # Source text of the chapter player, pinned by TheEditorUsesThem below.
 PLAYER = (ROOT / 'src' / 'apple' / 'ChapterPlayer.swift').read_text(encoding='utf-8')

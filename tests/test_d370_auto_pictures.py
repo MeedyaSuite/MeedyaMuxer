@@ -572,7 +572,7 @@ class FillMissingAndCheck(unittest.TestCase):
 
 # The app files the editor depends on; compiled with the check program, no window is opened (same list as test_b84_suggest_pictures.py).
 SWIFT_FILES = ('ChapterModel.swift', 'LossNotice.swift', 'ChapterPlayer.swift', 'ChapterEditor.swift', 'EditionFilterSheet.swift', 'SuggestChaptersSheet.swift',
-               'LanguageSuggestionField.swift', 'ChapterPictures.swift', 'TrimPlayer.swift', 'FFmpegSide.swift', 'ResizableSheet.swift', 'SettingsStore.swift', 'PaneSplit.swift',
+               'LanguageSuggestionField.swift', 'ChapterPictures.swift', 'TrimPlayer.swift', 'TrimText.swift', 'KeptPart.swift', 'ClipLengths.swift', 'JoinClipRows.swift', 'FFmpegSide.swift', 'ResizableSheet.swift', 'SettingsStore.swift', 'PaneSplit.swift',
                'OutputPump.swift', 'ChapterWorkerStream.swift', 'ProgressEstimate.swift')
 # The repository root.
 ROOT = Path(__file__).resolve().parent.parent

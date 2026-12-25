@@ -30,7 +30,7 @@ import remux_helper as worker
 CASES_PATH = ROOT / 'tests' / 'trim_text_cases.json'
 CASES = json.loads(CASES_PATH.read_text(encoding='utf-8'))
 # The Swift files the check is built from (TrimPlayer.swift needs the others).
-FILES = ('TrimText.swift', 'TrimPlayer.swift', 'FFmpegSide.swift', 'ChapterPlayer.swift', 'ChapterModel.swift', 'LossNotice.swift',
+FILES = ('TrimText.swift', 'TrimPlayer.swift', 'KeptPart.swift', 'ClipLengths.swift', 'JoinClipRows.swift', 'FFmpegSide.swift', 'ChapterPlayer.swift', 'ChapterModel.swift', 'LossNotice.swift',
          'ResizableSheet.swift', 'SettingsStore.swift')
 # The Mac's CPU name, for the compile target.
 ARCH = subprocess.run(['/usr/bin/uname', '-m'], capture_output=True, text=True).stdout.strip()

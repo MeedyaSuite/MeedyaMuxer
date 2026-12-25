@@ -12527,6 +12527,8 @@ struct MacRemuxHelperApp: App {
                     method: { workflow.joinRanges[$0]?.method ?? "" },
                     // chooseMethod: stores the method choice.
                     chooseMethod: { clip, method in workflow.joinRanges[clip, default: ClipRange()].method = method },
+                    // clipFacts: what the engine reported about each clip's length, for Play the Join.
+                    clipFacts: { id in workflow.joinList.first { $0.id == id }.flatMap { workflow.joinClipFacts[$0.url] } },
                     // done: close the sheet.
                     done: { workflow.trimming = nil })
                 // Guide button for the Trim player page, top right.

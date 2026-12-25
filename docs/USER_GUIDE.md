@@ -601,6 +601,8 @@ Open it with the scissors beside a clip, or select a clip and press **Command-T*
 - **Escape**: cancel. Closes the player and puts back the starts and ends that were there before you opened it (D-542)
 - **Return**: Done. Closes the player and keeps what you set
 
+Under the position bar the part you will keep is shaded, with the same thing in words (for example "Keeping 0:10 to 1:40 of 2:00"); nothing is shaded when you keep the whole clip, and VoiceOver reads the kept part in full. **Play Kept Part** plays from your start to your end and stops there. With two or more clips in a join, **Play the Join** (a menu of join points when there are more than two) plays the last 5 seconds of one clip and then the first 5 seconds of the next, so you can see how they meet. It is only a preview, built from the times you typed (frame numbers are turned into time with the clip's average frame rate), and the player says so: it is not the finished file. In the Joining list, a clip with a start or end typed also shows the same shaded bar and words under its name.
+
 Under the picture the player says which frames will be kept, for the output chosen on the Joining tab, and how the section will start: see **Starting a section on any frame** under Joining. Where your start cannot be exact, it offers to start at the next keyframe instead. The arrows at the top move between clips.
 
 The player opens at about 70% of your screen (never smaller than 900 by 720 points) and remembers the size you leave it at; the picture takes all the room the controls leave. The preview pictures are made 960, 1920 or 2560 pixels wide to suit the size of the picture, never wider than the file itself, and are made again a moment after you stop resizing.
