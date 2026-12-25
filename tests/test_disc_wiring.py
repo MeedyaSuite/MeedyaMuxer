@@ -102,7 +102,7 @@ class DiscWiring(unittest.TestCase):
     # Scenario: the guide's Discs topic says what it must and nothing about getting round protection.
     def test_guide_topic(self):
         for needed in ('Shift-Command-O', 'right to use the disc or image', 'only discs without copy protection',
-                       'MP4 and MOV cannot hold the picture subtitles of a DVD', 'only be saved as MKV', 'never ejects one',
+                       'The picture subtitles of a DVD go into an MP4 as pictures, as text, or both', 'the disc is saved as MKV instead', 'never ejects one',
                        'A disc job has no Edit'):
             self.assertIn(needed, DISCS, needed)
         text = DISCS.replace('It does not remove copy protection', '')

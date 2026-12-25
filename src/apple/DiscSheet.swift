@@ -280,7 +280,22 @@ struct DiscVersionList: View {
                 .accessibilityLabel("Format of the saved files")
             }
             if model.format != "mkv" && model.tickedHasPictureSubtitles {
-                Text("DVD picture subtitles are kept as pictures in MP4. MOV gets text subtitles plus the .idx and .sub files. If the text cannot be made, the disc is saved as MKV instead, with a note saying so.")
+                // MP4 can keep the original pictures, so the person chooses (D-547); this choice is the disc job's own (D-518).
+                if model.format == "mp4" {
+                    HStack {
+                        Picker(DVDSubtitleChoice.label, selection: Binding(
+                            // nil follows Settings, shown as "setting".
+                            get: { model.dvdSubtitles ?? "setting" },
+                            set: { model.dvdSubtitles = $0 == "setting" ? nil : $0 })) {
+                            Text("Use setting (\(DVDSubtitleChoice.title(DVDSubtitleChoice.setting())))").tag("setting")
+                            ForEach(DVDSubtitleChoice.all, id: \.self) { Text(DVDSubtitleChoice.title($0)).tag($0) }
+                        }
+                        .accessibilityLabel(DVDSubtitleChoice.label)
+                        .frame(maxWidth: 420)
+                        OptionInfoButton(entry: OptionText.dvdSubtitles)
+                    }
+                }
+                Text(DVDSubtitleChoice.summary)
                     .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
             HStack(alignment: .firstTextBaseline) {

@@ -90,6 +90,8 @@ struct QueueOptions {
     var stereoscopic: String? = nil
     /// What to do when ALAC cannot hold a track's speakers, for this file. Nil follows the setting. Per file only.
     var speakerFallback: String? = nil
+    /// What a DVD's picture subtitles become in an MP4: "both", "text" or "keep" (D-547). Nil follows the Settings choice (D-518).
+    var dvdSubtitlesMP4: String? = nil
 
     /// Every option a file can change for itself, one line each (OptionResolver, D-518). A new option added to this struct must be
     /// added here too, or a change made for one file is not remembered; tests/test_option_resolver.py checks the two lists agree.
@@ -107,7 +109,7 @@ struct QueueOptions {
         OptionField("hdr", \.hdr), OptionField("measureEveryScene", \.measureEveryScene), OptionField("hdrByStream", \.hdrByStream), OptionField("hdrAddScope", \.hdrAddScope),
         OptionField("reencodeByStream", \.reencodeByStream), OptionField("programmes", \.programmes),
         OptionField("pictureShape", \.pictureShape), OptionField("stereoscopic", \.stereoscopic),
-        OptionField("speakerFallback", \.speakerFallback)
+        OptionField("speakerFallback", \.speakerFallback), OptionField("dvdSubtitlesMP4", \.dvdSubtitlesMP4)
     ]
 
     /// Plain words for each option, by its field name: the "Custom" tooltip and the "Use for Other Files" sheet name changes with these.
@@ -121,7 +123,8 @@ struct QueueOptions {
         "renameVideo": "Rename the video track", "renameAudio": "Rename audio tracks", "renameSubtitles": "Rename subtitle tracks",
         "hdr": "HDR choices", "measureEveryScene": "Measure every scene", "hdrByStream": "HDR choices for single video tracks",
         "hdrAddScope": "Add Dolby Vision to", "reencodeByStream": "Sound re-encodes", "programmes": "Channels",
-        "pictureShape": "Picture shape", "stereoscopic": "Stereoscopic", "speakerFallback": "Speaker fallback"
+        "pictureShape": "Picture shape", "stereoscopic": "Stereoscopic", "speakerFallback": "Speaker fallback",
+        "dvdSubtitlesMP4": "DVD subtitles in MP4"
     ]
 
     /// The options tied to one file's own tracks or channels, which "Use for Other Files" never copies (D-532): another file has other tracks.
@@ -139,6 +142,8 @@ struct QueueOptions {
 
     /// The choice that applies: this file's own, or the setting.
     var effectiveSpeakerFallback: String { speakerFallback ?? SpeakerFallback.setting() }
+    /// The DVD subtitle choice that applies: this file's own, else the Settings choice, else both (D-547, D-518).
+    var effectiveDVDSubtitles: String { DVDSubtitleChoice.resolved(own: dvdSubtitlesMP4) }
 
     /// The choices the pure option rules look at (OptionRules, #388), copied from the stored options. The stored options
     /// are never changed by the rules.

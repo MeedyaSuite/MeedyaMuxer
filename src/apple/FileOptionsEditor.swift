@@ -103,6 +103,27 @@ struct QueueFileEditor: View {
         fileJudge(options, inspection.optionFacts(trimmed: trimmed && !options.isAudio && !inspection.copiesWhole(options.format)))
     }
 
+    /// DVD picture subtitles in an MP4 (D-547): this file's own choice, or "use setting". The choice is this file's override (D-518).
+    private var dvdSubtitleChoice: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                Picker(DVDSubtitleChoice.label, selection: Binding(
+                    // "setting" means "use the Settings choice"; nil in the options is shown as "setting".
+                    get: { options.dvdSubtitlesMP4 ?? "setting" },
+                    // Writing "setting" clears this file's override so Settings applies.
+                    set: { options.dvdSubtitlesMP4 = $0 == "setting" ? nil : $0 })) {
+                    // First entry shows what Settings currently says.
+                    Text("Use setting (\(DVDSubtitleChoice.title(DVDSubtitleChoice.setting())))").tag("setting")
+                    ForEach(DVDSubtitleChoice.all, id: \.self) { Text(DVDSubtitleChoice.title($0)).tag($0) }
+                }
+                // The 'i' note with the technical name.
+                OptionInfoButton(entry: OptionText.dvdSubtitles)
+            }
+            // MOV and the MKV fallback, in a line.
+            Text(DVDSubtitleChoice.summary).font(.caption).foregroundStyle(.secondary)
+        }
+    }
+
     /// Lossless companions: the speaker choice for this file and what each track gets, as the worker planned it.
     /// Swift only words the plan; it does not work out what can be made.
     private var losslessCopies: some View {
@@ -349,6 +370,11 @@ struct QueueFileEditor: View {
                                         copiesWhole: inspection.copiesWhole(options.format),
                                         // A note to show about copying, if any.
                                         copyNote: inspection.copyNote ?? "", showsHDR: false)
+                    // DVD picture subtitles in an MP4: only for a file that has them, saved as MP4 (D-547). MOV and MKV have nothing to choose.
+                    if !options.isAudio, DVDSubtitleChoice.appliesToFormat(options.format),
+                       DVDSubtitleChoice.fileHasDVDPictures(trackLines: inspection.tracks) {
+                        dvdSubtitleChoice
+                    }
                     // Lossless companion choices apply only to non-audio outputs that do not copy the whole file, and only when the worker lists a companion capability.
                     if !options.isAudio, !inspection.copiesWhole(options.format),
                        inspection.capabilities.contains("companion-alac") || inspection.capabilities.contains("companion-flac") {

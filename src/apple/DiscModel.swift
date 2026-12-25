@@ -873,6 +873,8 @@ enum DiscRules {
         var angle: Int
         var destination: String
         var expect: Expect
+        /// What a DVD's picture subtitles become in an MP4 (D-547); absent from the job when nil.
+        var dvdSubtitlesMP4: String?
     }
     // The person's own path, as the engine's `--save-disc` reads it (no `angle` key: each scene has its own).
     private struct PathJob: Encodable {
@@ -882,6 +884,8 @@ enum DiscRules {
         var chapters: String
         var destination: String
         var expect: Expect
+        /// What a DVD's picture subtitles become in an MP4 (D-547); absent from the job when nil.
+        var dvdSubtitlesMP4: String?
     }
 
     // JSON text with sorted keys and slashes left as they are, so the saved queue is readable and comparable.
@@ -897,10 +901,12 @@ enum DiscRules {
     ///   - version: the version.
     ///   - angle: the angle, from 1.
     ///   - destination: the whole output path (the extension picks the format).
+    ///   - dvdSubtitles: the DVD picture subtitle choice frozen into the job ("both", "text" or "keep"; D-547), or nil to leave it out.
     /// - Returns: `["--save-disc", <json>]`.
-    static func versionJob(listing: DiscListing, version: DiscVersion, angle: Int, destination: URL) -> [String] {
+    static func versionJob(listing: DiscListing, version: DiscVersion, angle: Int, destination: URL, dvdSubtitles: String? = nil) -> [String] {
         ["--save-disc", json(VersionJob(source: listing.source, version: version.id, angle: angle, destination: destination.path,
-                                        expect: Expect(duration_seconds: version.durationSeconds, items: version.items.count)))]
+                                        expect: Expect(duration_seconds: version.durationSeconds, items: version.items.count),
+                                        dvdSubtitlesMP4: dvdSubtitles))]
     }
 
     /// The arguments for saving the person's own path of scenes. Never call it with an empty list.
@@ -910,10 +916,12 @@ enum DiscRules {
     ///   - picks: the ticked scenes, in order.
     ///   - everyScene: true for "a chapter at every scene".
     ///   - destination: the whole output path.
-    static func pathJob(listing: DiscListing, version: DiscVersion, picks: [DiscScenePick], everyScene: Bool, destination: URL) -> [String] {
+    ///   - dvdSubtitles: the DVD picture subtitle choice frozen into the job ("both", "text" or "keep"; D-547), or nil to leave it out.
+    static func pathJob(listing: DiscListing, version: DiscVersion, picks: [DiscScenePick], everyScene: Bool, destination: URL, dvdSubtitles: String? = nil) -> [String] {
         let seconds = pathSeconds(pool: listing.scenePool, picks: picks)
         return ["--save-disc", json(PathJob(source: listing.source, version: version.id, scenes: picks, chapters: everyScene ? "every-scene" : "disc",
-                                            destination: destination.path, expect: Expect(duration_seconds: seconds, items: picks.count)))]
+                                            destination: destination.path, expect: Expect(duration_seconds: seconds, items: picks.count),
+                                            dvdSubtitlesMP4: dvdSubtitles))]
     }
 
     // MARK: Scenes

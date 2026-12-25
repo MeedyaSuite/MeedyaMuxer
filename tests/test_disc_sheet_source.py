@@ -70,7 +70,7 @@ class SheetContract(unittest.TestCase):
                  'Your path joins scenes the disc does not play one after the other',
                  'While a file is made, the drive needs room for up to three times its size.',
                  'A job is running from a tab. Wait for it to finish.',
-                 'DVD picture subtitles are kept as pictures in MP4. MOV gets text subtitles plus the .idx and .sub files. If the text cannot be made, the disc is saved as MKV instead, with a note saying so.',
+                 'DVDSubtitleChoice.summary',
                  'Change the format or folder in the list.']
         everything = MODEL + SHEET + PICKER
         for word in words:

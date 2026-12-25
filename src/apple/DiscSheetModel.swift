@@ -81,6 +81,11 @@ final class DiscSheetModel: ObservableObject {
     @Published var ticks: [String: Set<Int>] = [:]
     /// "mkv", "mp4" or "mov"; remembered.
     @Published var format: String { didSet { UserDefaults.standard.set(format, forKey: Keys.format) } }
+    /// The person's own choice of what DVD picture subtitles become in an MP4 ("both", "text" or "keep"; D-547). Nil follows Settings (D-518).
+    /// It belongs to this sheet's jobs only and is not remembered.
+    @Published var dvdSubtitles: String? = nil
+    /// The choice the next jobs carry: this sheet's own, else Settings, else both (D-518).
+    var effectiveDVDSubtitles: String { DVDSubtitleChoice.resolved(own: dvdSubtitles) }
     /// True for "beside the disc image or folder"; remembered.
     @Published var saveBeside: Bool { didSet { UserDefaults.standard.set(saveBeside, forKey: Keys.beside) } }
     /// The folder the person chose; remembered while it still exists.
@@ -312,7 +317,8 @@ final class DiscSheetModel: ObservableObject {
             let angleText = pair.row.angles > 1 ? "angle \(pair.angle) of \(pair.row.angles) · " : ""
             requests.append(DiscQueueRequest(
                 source: listing.source, folder: folder, outputName: name,
-                arguments: DiscRules.versionJob(listing: listing, version: version, angle: pair.angle, destination: folder.appendingPathComponent(name)),
+                arguments: DiscRules.versionJob(listing: listing, version: version, angle: pair.angle, destination: folder.appendingPathComponent(name),
+                                              dvdSubtitles: effectiveDVDSubtitles),
                 settingsSummary: "Version \(pair.row.number) · \(angleText)\(format.uppercased())"))
         }
         message = ""
@@ -575,7 +581,8 @@ final class DiscSheetModel: ObservableObject {
         let picks = tickedPicks
         let request = DiscQueueRequest(
             source: listing.source, folder: folder, outputName: plan.name,
-            arguments: DiscRules.pathJob(listing: listing, version: version, picks: picks, everyScene: everyScene, destination: folder.appendingPathComponent(plan.name)),
+            arguments: DiscRules.pathJob(listing: listing, version: version, picks: picks, everyScene: everyScene, destination: folder.appendingPathComponent(plan.name),
+                                           dvdSubtitles: effectiveDVDSubtitles),
             settingsSummary: "Version \(sceneVersion?.number ?? 1) · your own path of \(picks.count) scene\(picks.count == 1 ? "" : "s") · \(format.uppercased())")
         if let refusal = host.add([request]) { message = refusal; return }
         stop()

@@ -143,6 +143,12 @@ enum OptionText {
         note: "Takes the HDR10+ scene-by-scene data out. The ordinary HDR10 picture stays.",
         technical: "Strip HDR10+ SEI metadata")
 
+    /// DVD subtitles in MP4 (D-547).
+    static let dvdSubtitles = OptionTextEntry(
+        title: "DVD subtitles in MP4",
+        note: "A DVD's subtitles are pictures. For MP4: Text only makes text subtitles by text recognition; Keep the pictures copies the original pictures in as they are; Both does both. A MOV cannot hold the pictures, so it always gets text subtitles, and the pictures are saved beside the film as .idx and .sub files. Colours and formatting are kept where possible. If the text cannot be made (for example the reader tools are missing), the disc is saved as MKV instead and the app says so.",
+        technical: "DVD VobSub (dvd_subtitle) in MP4 as mp4s pictures, text by OCR, and in MOV as text plus .idx/.sub files")
+
     /// Every option's words with a short key, in the order the panels list them; tests walk this list.
     static let all: [(key: String, entry: OptionTextEntry)] = [
         ("renameVideo", renameVideo), ("renameAudio", renameAudio), ("renameSubtitles", renameSubtitles),
@@ -152,5 +158,6 @@ enum OptionText {
         ("catalogArtwork", catalogArtwork), ("trickplay", trickplay), ("musicLookup", musicLookup),
         ("addDolbyVision", addDolbyVision), ("removeDolbyVision", removeDolbyVision),
         ("changeDolbyVision7", changeDolbyVision7), ("addHDR10Plus", addHDR10Plus), ("removeHDR10Plus", removeHDR10Plus),
+        ("dvdSubtitles", dvdSubtitles),
     ]
 }

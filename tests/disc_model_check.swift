@@ -76,6 +76,17 @@ func contract(_ args: [String]) {
         check(((object?["source"] as? [String: Any])?["type"] as? String) == "folder", "folder spec")
         check(((object?["expect"] as? [String: Any])?["items"] as? Int) == version.items.count, "expect items")
     } else { check(false, "title01 exists") }
+    // The DVD picture subtitle choice is frozen into the job when given, and left out when not (D-547).
+    if let version = dvd.version("title01") {
+        for choice in ["both", "text", "keep"] {
+            let frozen = DiscRules.versionJob(listing: dvd, version: version, angle: 1, destination: URL(fileURLWithPath: "/tmp/o.mp4"), dvdSubtitles: choice)
+            let object = (try? JSONSerialization.jsonObject(with: Data(frozen[1].utf8))) as? [String: Any]
+            check((object?["dvdSubtitlesMP4"] as? String) == choice, "version job carries \(choice)")
+        }
+        let own = DiscRules.pathJob(listing: dvd, version: version, picks: DiscRules.startFrom(pool: dvd.scenePool, versionId: "title02"), everyScene: false,
+                                    destination: URL(fileURLWithPath: "/tmp/p.mp4"), dvdSubtitles: "keep")
+        check(((try? JSONSerialization.jsonObject(with: Data(own[1].utf8))) as? [String: Any])?["dvdSubtitlesMP4"] as? String == "keep", "path job carries keep")
+    }
     // The ISO listing keeps the image path and never a mount path.
     if case .iso(let path) = iso.source { check(!path.hasPrefix("/Volumes"), "ISO source is the image path") } else { check(false, "ISO spec is iso") }
     check(iso.defaultFolder != nil && !(iso.defaultFolder ?? "").hasPrefix("/Volumes"), "ISO default folder is beside the image")

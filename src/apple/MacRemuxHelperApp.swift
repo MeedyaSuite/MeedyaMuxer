@@ -485,6 +485,8 @@ struct RemuxSettings: View {
     @AppStorage(HDRAddScope.key) private var hdrAddScope = HDRAddScope.main
     // Measure every scene when adding Dolby Vision to HDR10 (D-552); off unless turned on.
     @AppStorage(OptionDefaults.measureEveryKey) private var measureEveryScene = false
+    // What a DVD's picture subtitles become in an MP4 (D-547): both unless changed. A file or a disc job can choose otherwise (D-518).
+    @AppStorage(DVDSubtitleChoice.key) private var dvdSubtitles = DVDSubtitleChoice.standard
 
     var body: some View {
         // Shared settings-page wrapper with the Remuxing title.
@@ -540,6 +542,21 @@ struct RemuxSettings: View {
                         + "When on, the app measures the brightness of each scene instead, which takes about 20 minutes for a 2-hour 4K film and "
                         + "gives scene-by-scene data. A video with no brightness figures is always measured, and so is one that also gets HDR10+. "
                         + "The data is measured by MeedyaMuxer, not the film-maker's own. A file's own Edit Options choice wins.")
+            // DVD picture subtitles in an MP4 (D-547); a Binding guards against an unknown stored value.
+            HStack {
+                Picker(DVDSubtitleChoice.label, selection: Binding(
+                    // Read: only a known value is shown; anything else is the built-in default.
+                    get: { DVDSubtitleChoice.all.contains(dvdSubtitles) ? dvdSubtitles : DVDSubtitleChoice.standard },
+                    // Write: store the user's pick.
+                    set: { dvdSubtitles = $0 })) {
+                    ForEach(DVDSubtitleChoice.all, id: \.self) { Text(DVDSubtitleChoice.title($0)).tag($0) }
+                }
+                // The 'i' note with the technical name.
+                OptionInfoButton(entry: OptionText.dvdSubtitles)
+            }
+            // What MOV and a failed text read do; a file's or a disc job's own choice wins.
+            SettingNote(summary: DVDSubtitleChoice.summary + " A file's own Edit Options choice, or the choice on the disc sheet, wins.",
+                        detail: OptionText.dvdSubtitles.note + " A file's own Edit Options choice, or the choice on the disc sheet, wins.")
             // Web-optimised switch (moov atom before the media data, the "fast start" layout).
             Toggle("Make MP4 and MOV files web-optimised", isOn: $webOptimised)
             // Explains the extra pass, the free space needed and that edits follow the setting.
@@ -1233,6 +1250,9 @@ private struct RemuxJob: Encodable {
     /// Whether to make a picture for each chapter that has none when the output is an MP4, M4V or MOV (D-370): the per-file choice
     /// in the chapter editor, else the setting, resolved when the job is queued. A worker without the key treats a missing value as on.
     let chapterPictures: Bool
+    /// What a DVD's picture subtitles become in an MP4: "both", "text" or "keep" (D-547), fixed when the job is queued (override, then Settings,
+    /// then the built-in default; D-518). A worker without the key treats a missing value as "both".
+    let dvdSubtitlesMP4: String
 }
 
 /// The job for an Eclipsa Audio (IAMF) copy (D-309). It is its own worker job: the worker sees the `iamf` key and makes the
@@ -7567,7 +7587,9 @@ final class Workflow: ObservableObject, ListUndoSource {
                                // The IAMF sound inside the movie, only when ticked, possible and (for a loss) agreed to above.
                                iamfInMovie: iamfMovieOptions(selected: selected, plan: iamfCopies[source]),
                                // This file's choice in the chapter editor, else the setting, fixed now so a stopped job keeps it.
-                               chapterPictures: chapterPictureChoice[source] ?? ChapterPictureSettings.automatic)
+                               chapterPictures: chapterPictureChoice[source] ?? ChapterPictureSettings.automatic,
+                               // The DVD subtitle choice for an MP4, fixed now: this file's own, else Settings, else both (D-547, D-518).
+                               dvdSubtitlesMP4: selected.effectiveDVDSubtitles)
             // Encode the job as JSON text; failure drops the file.
             guard let data = try? JSONEncoder().encode(job), let json = String(data: data, encoding: .utf8) else {
                 // Not queued.

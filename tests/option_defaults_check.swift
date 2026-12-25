@@ -47,6 +47,22 @@ struct OptionDefaultsCheck {
         store.removeObject(forKey: "keepSubtitlesByDefault")
         check(defaults.keepSubtitles, "forgetting the setting restores the built-in value")
 
+        // 5. DVD picture subtitles in an MP4 (D-547, D-518): the job's own choice, then Settings, then both.
+        check(DVDSubtitleChoice.standard == "both" && DVDSubtitleChoice.all == ["both", "text", "keep"], "the built-in choice is both")
+        check(DVDSubtitleChoice.setting(store) == "both" && defaults.dvdSubtitles == "both", "nothing saved: both")
+        store.set("text", forKey: "dvdSubtitlesMP4")
+        check(defaults.dvdSubtitles == "text" && DVDSubtitleChoice.resolved(own: nil, store: store) == "text", "Settings beats the built-in value")
+        check(DVDSubtitleChoice.resolved(own: "keep", store: store) == "keep", "the job's own choice beats Settings")
+        check(DVDSubtitleChoice.resolved(own: "pictures", store: store) == "text", "an unknown own choice falls back to Settings")
+        store.set("nonsense", forKey: "dvdSubtitlesMP4")
+        check(DVDSubtitleChoice.setting(store) == "both", "an unknown stored value is the built-in value")
+        store.set(7, forKey: "dvdSubtitlesMP4")
+        check(DVDSubtitleChoice.setting(store) == "both", "a wrongly typed stored value is the built-in value")
+        check(DVDSubtitleChoice.appliesToFormat("mp4") && DVDSubtitleChoice.appliesToFormat("M4V") && !DVDSubtitleChoice.appliesToFormat("mov") && !DVDSubtitleChoice.appliesToFormat("mkv"), "only MP4 has the choice")
+        check(DVDSubtitleChoice.fileHasDVDPictures(trackLines: ["1. video · h264", "3. subtitle · dvd_subtitle · fra"]), "a DVD picture track is found")
+        check(!DVDSubtitleChoice.fileHasDVDPictures(trackLines: ["3. subtitle · subrip · eng", "4. subtitle · hdmv_pgs_subtitle · eng"]), "other subtitles are not DVD pictures")
+        check(DVDSubtitleChoice.title("both") == "Both (default)" && DVDSubtitleChoice.title("text") == "Text only" && DVDSubtitleChoice.title("keep") == "Keep the pictures (MP4)", "titles")
+
         if failures == 0 { print("OK") } else { print("\(failures) failed"); exit(1) }
     }
 }
