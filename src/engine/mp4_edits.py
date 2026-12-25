@@ -2963,6 +2963,89 @@ def reserve_for(path):
     return RESERVE_VIDEO if has_video(read_movie(path) or []) else RESERVE_SOUND
 
 
+# The size of one read when sample bytes are checked: large reads keep a big file moving at the speed of the disk.
+DIGEST_BLOCK = 16 << 20
+
+
+# Work out, for one track, where its samples lie in the file, as a list of (offset, length) stretches in track order.
+# Chunks that follow each other directly in the file are joined into one stretch, so the file is read in long runs and
+# not one small piece per chunk. Inputs: the sample sizes, the sample-to-chunk rows (first chunk, samples per chunk,
+# description) and the chunk offsets. Output: (stretches, number of samples the chunks used). Each chunk is found by
+# walking the rows once (a pointer that only moves forward), so the work grows with the number of chunks, not chunks
+# times rows. Raises ValueError when the rows do not start at chunk 1.
+def _chunk_spans(sizes, runs, chunks):
+    """([(offset, length)], samples used) for a track; touching chunks are joined into one stretch."""
+    # Running totals of the sizes: the bytes of samples a..b are total[b] - total[a].
+    total = [0]
+    # Build them in one pass.
+    for each in sizes:
+        # Add this sample.
+        total.append(total[-1] + each)
+    # How many samples there are.
+    count = len(sizes)
+    # The stretches found so far.
+    spans = []
+    # The row in force, and the number of the next sample.
+    row, sample = 0, 0
+    # Visit each chunk, numbered from 1.
+    for number, offset in enumerate(chunks, 1):
+        # Move to the last row that starts at or before this chunk.
+        while row + 1 < len(runs) and runs[row + 1][0] <= number:
+            # The next row is in force.
+            row += 1
+        # No row covers this chunk.
+        if not runs or runs[row][0] > number:
+            # Message shown to the user.
+            raise ValueError('The sample tables disagree.')
+        # Samples in this chunk.
+        per = runs[row][1]
+        # Their bytes (a chunk that runs past the last sample is cut at it, and the caller's count check fails).
+        length = total[min(sample + per, count)] - total[min(sample, count)]
+        # Next chunk starts with the next sample.
+        sample += per
+        # Nothing in this chunk.
+        if not length:
+            # Nothing to read.
+            continue
+        # This chunk starts exactly where the last stretch ended: make that stretch longer.
+        if spans and spans[-1][0] + spans[-1][1] == offset:
+            # Longer by this chunk.
+            spans[-1] = (spans[-1][0], spans[-1][1] + length)
+        # Otherwise a new stretch.
+        else:
+            # Start it.
+            spans.append((offset, length))
+    # The stretches and the count of samples used.
+    return spans, sample
+
+
+# Feed the bytes of the given stretches, in order, to a digest. Inputs: a file opened for reading, the (offset, length)
+# stretches and the hash object. Reads large blocks into one reused buffer, so no Python work happens per sample.
+# Raises ValueError when a stretch lies outside the file.
+def _hash_spans(file, spans, digest):
+    """Feed the bytes of the stretches, in order, to the digest, reading DIGEST_BLOCK bytes at a time."""
+    # One buffer is reused for every read.
+    buffer = bytearray(DIGEST_BLOCK)
+    # A view of it, so a short block can be hashed without copying.
+    view = memoryview(buffer)
+    # Visit each stretch.
+    for offset, length in spans:
+        # Jump to the start of the stretch.
+        file.seek(offset)
+        # Until the stretch is used up.
+        while length:
+            # Read the next block straight into the buffer.
+            got = file.readinto(view[:min(length, DIGEST_BLOCK)])
+            # A short read means the stretch lies outside the file.
+            if not got:
+                # Message shown to the user.
+                raise ValueError('A sample lies outside the file.')
+            # Feed the digest.
+            digest.update(view[:got])
+            # Less left.
+            length -= got
+
+
 # Fingerprint every track of a file: its sample sizes and one SHA-256 digest of all its sample bytes, read through the
 # chunk offsets. Used to prove that moving the index changed no sample. Raises ValueError for compact sizes, samples
 # outside the file or tables that disagree.
@@ -2974,8 +3057,8 @@ def _digest_tracks(path):
     movie = read_movie(path)
     # One (sizes, digest) pair per track.
     result = []
-    # Open the file for reading.
-    with open(path, 'rb') as file:
+    # Open the file for reading without Python's own buffer: the reads below are large and go straight to the buffer.
+    with open(path, 'rb', buffering=0) as file:
         # Visit each box of the movie index.
         for kind, payload in movie:
             # Tracks only.
@@ -3008,26 +3091,12 @@ def _digest_tracks(path):
             stsc = table[b'stsc']
             # Its rows: (first chunk, samples per chunk, description number).
             runs = [struct.unpack_from('>III', stsc, 8 + 12 * n) for n in range(struct.unpack_from('>I', stsc, 4)[0])]
-            # The running digest and the number of the next sample.
-            digest, sample = hashlib.sha256(), 0
-            # Visit each chunk, numbered from 1.
-            for number, offset in enumerate(chunks, 1):
-                # Samples in this chunk: the last row that starts at or before this chunk.
-                per = [r[1] for r in runs if r[0] <= number][-1]
-                # Total size of those samples.
-                length = sum(sizes[sample:sample + per])
-                # Next chunk starts with the next sample.
-                sample += per
-                # Jump to the chunk.
-                file.seek(offset)
-                # Read its bytes.
-                data = file.read(length)
-                # A short read means the chunk lies outside the file.
-                if len(data) != length:
-                    # Message shown to the user.
-                    raise ValueError('A sample lies outside the file.')
-                # Feed the bytes to the digest.
-                digest.update(data)
+            # The running digest, which sees the sample bytes in track order.
+            digest = hashlib.sha256()
+            # The stretches of the file the samples lie in, in track order, and how many samples they cover.
+            spans, sample = _chunk_spans(sizes, runs, chunks)
+            # Read each stretch in large blocks and feed it to the digest.
+            _hash_spans(file, spans, digest)
             # Every sample must have been used.
             if sample != len(sizes):
                 # Message shown to the user.
