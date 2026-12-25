@@ -54,20 +54,27 @@ class JoinCheckingSource(unittest.TestCase):
         self.assertLess(check.rindex('answers.rememberAuro(check)'), check.rindex('check.space'))
         self.assertLess(check.rindex('check.space'), check.index('cannotBeJoined'))
 
-    # Scenario: the driver asks the questions in the old order, and every exit goes through stopJoin. A failure means a question
-    # moved, or a way out could leave the busy flags set.
-    def test_the_driver_asks_in_order_and_stops_through_stopjoin(self):
+    # Scenario: the driver asks everything in ONE review window (D-522): the checkOnly branch first, then the driver's first check, the
+    # window only when something needs an answer, and the frozen answers from the window's state. Every way out is a return of stopJoin.
+    # A failure means a question came back as a pop-up, a way out could leave the busy flags set, or the job could be made without the window.
+    def test_the_driver_asks_in_one_window_and_stops_through_stopjoin(self):
         driver = function(APP, 'private func checkJoin(')
-        order = ['runJoinCheck(', 'choosePairing(', 'chooseSpeakers(', 'chooseTrackConversions(', 'chooseAudioConversion(', 'approveJoinLosses(',
-                 'approveLeftOut(', 'approveSoundDrift(', 'approveKeyframeStarts(', 'finishJoin(']
+        order = ['runJoinCheck(', 'JoinReviewDriver(request: request', 'driver.begin()', 'JoinReviewState(first: first)', 'state.needsWindow',
+                 'joinReview = model', 'model.decision()', 'driver.finish(state: state)', 'finishJoin(']
         positions = [driver.index(name) for name in order]
-        # Pairing and speakers come before the audio choice (they are in the loop), the audio choice before the loss list.
-        self.assertEqual(positions[2:], sorted(positions[2:]))
-        self.assertLess(positions[0], positions[1])
+        self.assertEqual(positions, sorted(positions))
+        # None of the old pop-ups is left anywhere in the app.
+        for old in ('choosePairing(', 'chooseSpeakers(', 'chooseTrackConversions(', 'chooseAudioConversion(', 'approveJoinLosses(',
+                    'approveLeftOut(', 'approveKeyframeStarts(', 'ConversionPrompt'):
+            self.assertNotIn(old, app_source())
         # A way out is a return of stopJoin: no bare return inside the task.
         task = '\n'.join(line for line in driver[driver.index('Task {'):].splitlines() if not line.strip().startswith('//'))
         self.assertEqual(re.findall(r'\breturn(?! stopJoin)(?! proceed)', task), [])
         self.assertEqual(task.count('proceed('), 1)
+        # Each decision of the window ends the check in its own way, and Join alone goes on.
+        for decision in ('case .cancel: return stopJoin(cancelled)', 'case .useMKV: return stopJoin(Self.joinSwitchingWords, thenUseMKV: true)',
+                         'case .refused(let refusal): return stopJoin(refusal, clips: request.clips)', 'case .join: state = model.state'):
+            self.assertIn(decision, task)
 
     # Scenario: every check goes through the one separate-process runner, with a Stop handle when it is not beside a queue,
     # and copies its lines to the Run Log. A failure means Stop would not end a check or its lines would be lost.
@@ -76,7 +83,9 @@ class JoinCheckingSource(unittest.TestCase):
         self.assertIn('joinCheckStop?.request()', function(APP, 'private func stopRunningJob('))
         runner = function(APP, 'private func joinWorkerRunner(')
         self.assertIn('runSeparately(script, arguments: arguments, name: name, stop: stop)', runner)
-        self.assertIn('let stop = beside ? nil : joinCheckStop', runner)
+        # Beside a queue the review's Cancel has a Stop handle of its own; otherwise the Stop button's.
+        self.assertIn('let stopper = beside ? SeparateStop() : joinCheckStop', function(APP, 'private func checkJoin('))
+        self.assertIn('stop: SeparateStop?', runner)
         self.assertIn('copyToRunLog(result', runner)
         separate = function(APP, 'private func runSeparately(')
         self.assertIn('stop?.attach(worker)', separate)

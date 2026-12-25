@@ -167,6 +167,31 @@ struct JoinReviewCheck_ {
         _ = moved.answer("spk", option: 1)
         check(moved.receive(all, sequence: 2) && moved.selected("spk") == 1, "an answer that is still there is kept")
 
+        // Notices that a track is left out are shown and agreed with the lost details, but are never sent as agreed items (build 102, J9).
+        var notices = JoinReviewCheck(); notices.leftOut = ["Subtitle track 3 is left out."]
+        var leftState = JoinReviewState(first: notices)
+        check(leftState.sections == [.lostDetails] && leftState.requiredTicks == [.lostDetails] && !leftState.joinEnabled, "a left-out notice needs the tick")
+        check(leftState.needsWindow, "a left-out notice needs the window")
+        leftState.setTick(.lostDetails, on: true)
+        check(leftState.joinEnabled && leftState.approval?.losses.isEmpty == true && leftState.ticks.contains(.lostDetails), "ticked: Join is on and no item is sent")
+        var changedNotice = notices; changedNotice.leftOut = ["Subtitle track 4 is left out."]
+        let askedNotice = leftState.recheck()
+        check(leftState.receive(changedNotice, sequence: askedNotice) && !leftState.ticks.contains(.lostDetails), "a changed notice clears the tick")
+
+        // The window opens only for something to answer, tick or read as a block; a "keep with a warning" drift alone starts the join.
+        var warning = JoinReviewCheck(); warning.driftMode = "keep"; warning.drift = [drift("d1")]
+        let warningState = JoinReviewState(first: warning)
+        check(warningState.sections == [.drift] && !warningState.needsWindow && warningState.joinEnabled && warningState.requiredTicks.isEmpty, "a keep warning alone needs no window")
+        check(warningState.driftWarnings.count == 1, "the warning is still said")
+        var asking = warning; asking.driftMode = "ask"
+        check(JoinReviewState(first: asking).needsWindow, "an ask-each-time drift needs the window")
+        var neverItem = JoinReviewCheck(); neverItem.allLosses = [{ var made = loss("v", kind: "video-units"); made.approvable = false; return made }()]
+        let neverState = JoinReviewState(first: neverItem)
+        check(!neverState.neverAgreeable.isEmpty && neverState.needsWindow && !neverState.joinEnabled, "a detail that can never be agreed shows the window with Join off")
+        check(!JoinReviewState(first: JoinReviewCheck()).needsWindow, "nothing to ask: no window")
+        var oneQuestion = JoinReviewCheck(); oneQuestion.sound = [question("snd", [ReviewOption(label: "a")])]
+        check(JoinReviewState(first: oneQuestion).needsWindow, "a question needs the window")
+
         // Titles and labels exist.
         check(JoinReviewSection.allCases.allSatisfy { !$0.title.isEmpty } && JoinReviewTick.allCases.allSatisfy { !$0.label.isEmpty }, "words")
         check(JoinReviewTick.lostDetails.section == .lostDetails && JoinReviewTick.drift.section == .drift && JoinReviewTick.starts.section == .starts, "tick sections")

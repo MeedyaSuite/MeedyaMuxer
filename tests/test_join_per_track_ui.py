@@ -16,6 +16,8 @@ ROOT = Path(__file__).resolve().parents[1]
 APP = app_source()
 CHECKING = (ROOT / 'src' / 'apple' / 'JoinChecking.swift').read_text(encoding='utf-8')
 PURE = (ROOT / 'src' / 'apple' / 'JoinAudioChoice.swift').read_text(encoding='utf-8')
+BUILDER = (ROOT / 'src' / 'apple' / 'JoinReviewBuilder.swift').read_text(encoding='utf-8')
+WINDOW = (ROOT / 'src' / 'apple' / 'JoinReviewWindow.swift').read_text(encoding='utf-8')
 GUIDE = (ROOT / 'docs' / 'USER_GUIDE.md').read_text(encoding='utf-8')
 
 
@@ -36,36 +38,29 @@ class PerTrackBox(unittest.TestCase):
         self.assertIn('let notOffered: [String]?', check)
         self.assertIn('let output: Int', check)
 
-    # Scenario: the box has one menu for each track, labelled for VoiceOver with the track's name, with a tooltip and the detail of
-    # the selected answer, and it scrolls when tall. A failure means a person using VoiceOver could not tell the menus apart.
+    # Scenario: the window has one menu for each track, labelled for VoiceOver with the track's name, showing the detail of the selected
+    # answer and the reasons other answers are not offered. A failure means a person using VoiceOver could not tell the menus apart.
     def test_one_labelled_menu_for_each_track(self):
-        box = region('private final class TrackConversionPrompt', '/// One picture shape of a recording')
-        for text in ('NSPopUpButton', '"Convert this track to:"', 'JoinAudioChoice.menuLabel(for: track.label)', 'setAccessibilityHelp(',
-                     'toolTip = option.detail', 'NSScrollView', '* 0.6', '"The sound differs on \\(tracks.count) tracks. Choose what each one becomes."',
-                     'JoinAudioChoice.preselectedIndex(', '  (Recommended)'):
-            self.assertIn(text, box)
-        # The reasons other answers are not offered, for each track.
-        self.assertIn('"Not offered: "', box)
-        self.assertIn('Answers not offered for', box)
+        for text in ('id: trackID(track.output)', 'prompt: "Convert \\(track.label) to:"', '"Not offered: " + reasons.joined(separator: " ")',
+                     'JoinAudioChoice.preselectedIndex('):
+            self.assertIn(text, BUILDER)
+        for text in ('Picker(question.prompt', '.accessibilityLabel(question.group.isEmpty ? question.prompt', 'Text(question.options[chosen].detail)'):
+            self.assertIn(text, WINDOW)
 
     # Scenario: Return approves only when every menu is on the answer the worker recommends. A failure means a stray Return key could
     # accept a Setting's choice or a changed menu.
     def test_return_only_for_the_recommended_set(self):
-        box = region('private final class TrackConversionPrompt', '/// One picture shape of a recording')
-        self.assertIn('JoinAudioChoice.returnApproves(selected: menus.map(\\.indexOfSelectedItem), recommended: recommended)', box)
-        self.assertIn('action.keyEquivalent = ', box)
-        self.assertIn('keyEquivalent = "\\u{1b}"', box)
+        self.assertIn('if model.state.returnApproves {\n            button.keyboardShortcut(.defaultAction)', WINDOW)
+        self.assertIn('keyboardShortcut(.cancelAction)', WINDOW)
 
-    # Scenario: two or more differing tracks use the menus; one differing track and an older worker keep the whole-join box. A failure
-    # means one of the two paths would be lost.
+    # Scenario: two or more differing tracks use the menus; one differing track and an older worker keep the whole-join question. A
+    # failure means one of the two paths would be lost.
     def test_the_two_paths(self):
-        join = region('private func checkJoin(', 'private func joinRequest(')
         self.assertIn('JoinAudioChoice.usesPerTrack(trackCount:', CHECKING)
-        self.assertIn('let menus = review.menus', join)
-        self.assertIn('chooseTrackConversions(menus)', join)
-        self.assertIn('chooseAudioConversion(check.options, differences: check.differences)', join)
-        self.assertIn('answers.options["convertAudioTracks"] = chosen', join)
-        self.assertIn('answers.options["convertAudioTo"] = reference', join)
+        self.assertIn('if !review.menus.isEmpty {', BUILDER)
+        self.assertIn('options["convertAudioTracks"] = chosen', BUILDER)
+        self.assertIn('options["convertAudioTo"] = reference', BUILDER)
+        self.assertIn('JoinAudioChoice.jobAnswer(tracks: picked, wholeReferences: found.options.map(\\.reference))', BUILDER)
         # A track with no answer cannot be joined: the check refuses with the reasons rather than asking (JoinReview.cannotBeJoined).
         self.assertIn('menus.contains(where: { $0.options.isEmpty })', CHECKING)
         self.assertIn('if let refusal = review.cannotBeJoined { return .refused(refusal) }', CHECKING)
@@ -73,11 +68,11 @@ class PerTrackBox(unittest.TestCase):
     # Scenario: what is shown is what is agreed, with several chosen answers (D-113). A failure means the person could agree to a
     # loss of an answer they did not choose, or a conversion would be refused as not agreed.
     def test_the_losses_agreed_are_the_chosen_answers_only(self):
-        join = region('private func checkJoin(', 'private func joinRequest(')
-        self.assertIn('chosenAnswers: chosenAnswers', join)
+        state = (ROOT / 'src' / 'apple' / 'JoinReview.swift').read_text(encoding='utf-8')
+        self.assertIn('chosen: chosen', state)
         self.assertIn('chosen: chosenAnswers', CHECKING)
         self.assertIn('menus.flatMap { $0.options.map { $0.losses?.value ?? [] } }', CHECKING)
-        self.assertIn('LossNotice.ids(LossNotice.agreeable(losses))', join)
+        self.assertIn('LossNotice.agreeable(approval.losses)', BUILDER)
         self.assertIn('static func lossesToAgree(all: [LossItem], answers: [[LossItem]], chosen: Set<Int>)', PURE)
 
     # Scenario: a queued join keeps the job text it was checked with, so the per-track field travels with it. A failure means a queued
@@ -93,15 +88,14 @@ class SpeakerQuestion(unittest.TestCase):
     # Scenario: the speaker question names the matrix stereo tracks and says what upmixing does and cannot do (D-488). A failure means
     # the wording of the decision would not reach the person.
     def test_the_matrix_wording(self):
-        ask = region('private func chooseSpeakers(', 'private func approveJoinLosses')
-        self.assertIn('matrix: [String] = []', ask)
-        self.assertIn('JoinAudioChoice.matrixNote(matrix)', ask)
-        self.assertIn('chooseSpeakers(matrix: matrix)', APP)
+        self.assertIn('JoinAudioChoice.matrixNote(matrix)', BUILDER)
+        self.assertIn('matrix: found.matrixStereo ?? []', BUILDER)
         self.assertIn('.speakers(matrix: check.matrixStereo ?? [])', CHECKING)
         self.assertIn('Approximate surround upmix (not Dolby Pro Logic)', PURE)
         self.assertIn('it is not a Dolby Pro Logic decoder', PURE)
-        # Keep Speakers stays the first, default button (D-016).
-        self.assertLess(ask.index('"Keep Speakers"'), ask.index('"Upmix or Downmix"'))
+        # Keep Speakers stays the first, selected and recommended answer (D-016).
+        self.assertLess(BUILDER.index('label: "Keep speakers"'), BUILDER.index('label: "Upmix or downmix"'))
+        self.assertIn('recommended: 0, preselected: 0', BUILDER)
 
     # Scenario: the lossless answers are named in the order ALAC, FLAC, PCM in the Setting's help. A failure means the help would
     # name only some of them.

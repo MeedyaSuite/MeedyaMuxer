@@ -45,9 +45,13 @@ class JoinAlertsWiring(unittest.TestCase):
         # The old plain "Join finished" announcement for a lone join is gone, so nobody is told twice.
         self.assertNotIn('announce(failures == 0 && reviews == 0 ? "Join finished"', self.source)
 
-    # Scenario: each question that waits for the person says so.
+    # Scenario: each question that waits for the person says so: the one review window of a join (D-522, which replaced the separate
+    # pop-ups) and the drift question of a join held for review in the Queue tab.
     def test_questions_tell(self):
-        self.assertGreaterEqual(self.source.count('JoinNotifier.shared.tell(.needsAnswer'), 8)
+        self.assertGreaterEqual(self.source.count('JoinNotifier.shared.tell(.needsAnswer'), 2)
+        # The review window tells before it is shown, in the shared check.
+        check = self.source[self.source.index('private func checkJoin('):]
+        self.assertLess(check.index('JoinNotifier.shared.tell(.needsAnswer'), check.index('joinReview = model'))
 
 
 if __name__ == '__main__':

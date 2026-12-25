@@ -1,57 +1,42 @@
-# The "Check how the tracks are paired" window must fit the screen when 3 or more clips are joined, checked from the Swift source.
+# The track pairing in the join review window must fit any screen and stay readable, checked from the Swift source (D-522, build 102 J9).
 # Copyright © 2026 MWBM Partners. All rights reserved.
-"""The app is not launched here. The source must show: a size taken from the visible screen, a scroll view that scrolls sideways and
-up and down, clip columns that shrink to a floor before scrolling, full names kept in tooltips, and the heading and both buttons
-on the alert itself (outside the scrolling table)."""
-# re finds names in the source text; Path builds file locations; unittest is the test framework.
-import re
+"""The app is not launched here. The source must show: the pairing is a list that scrolls inside the window (so any number of clips and tracks
+reach the person), the window is a resizable sheet cut to a small screen, each clip's full name is kept (wrapped, never cut), and the heading
+and the buttons are outside the scrolling list."""
+# Path builds file locations; unittest is the test framework.
 import unittest
 from pathlib import Path
 
-# The app source, read as text.
-APP = (Path(__file__).resolve().parents[1] / 'src' / 'apple' / 'MacRemuxHelperApp.swift').read_text(encoding='utf-8')
-# The body of the pairing function.
-BODY = APP.split('private func choosePairing(', 1)[1].split('    /// Asks how clips with different speaker layouts', 1)[0]
+# The window and the glue, read as text.
+APPLE = Path(__file__).resolve().parents[1] / 'src' / 'apple'
+WINDOW = (APPLE / 'JoinReviewWindow.swift').read_text(encoding='utf-8')
+BUILDER = (APPLE / 'JoinReviewBuilder.swift').read_text(encoding='utf-8')
 
 
 class PairingSheetFit(unittest.TestCase):
-    # Scenario: the size comes from the visible screen area less a margin, not from a fixed 1000 points.
-    def test_size_is_limited_by_the_screen(self):
-        self.assertIn('SheetSizing.largest(on: SheetSizing.screenSize())', BODY)
-        self.assertIn('room.width - alertChromeWidth', BODY)
-        self.assertIn('room.height - alertChromeHeight', BODY)
-        self.assertNotIn('1000)', BODY)
+    # Scenario: the list scrolls and the window takes its size from the screen, so many clips and tracks never run off it.
+    def test_the_list_scrolls_and_the_sheet_fits_the_screen(self):
+        self.assertIn('ScrollView {', WINDOW)
+        self.assertIn('.resizableSheet(minWidth: 600, minHeight: 380, idealWidth: 660, idealHeight: 560, autosaveName: "joinReview")', WINDOW)
 
-    # Scenario: the table scrolls both ways and the clip columns shrink to a floor of 120 points first.
-    def test_table_scrolls_and_columns_shrink(self):
-        self.assertIn('scroll.hasHorizontalScroller = true', BODY)
-        self.assertIn('scroll.hasVerticalScroller = true', BODY)
-        self.assertIn('scroll.autohidesScrollers = true', BODY)
-        self.assertIn('defer { withExtendedLifetime(tooltipKeepers) {} }', BODY)
-        self.assertIn('scroll.documentView = grid', BODY)
-        self.assertRegex(BODY, r'min\(max\(spare / CGFloat\(max\(pairing\.clips\.count, 1\)\), 120\), 260\)')
-
-    # Scenario: the heading text and both buttons are on the alert, which is outside the scrolling table.
+    # Scenario: the heading and the buttons are outside the scrolling list, so they stay in view.
     def test_heading_and_buttons_are_outside_the_scroll_area(self):
-        self.assertIn('alert.accessoryView = scroll', BODY)
-        self.assertIn('alert.messageText = "Check how the tracks are paired"', BODY)
-        self.assertIn('alert.addButton(withTitle: "Use This Pairing")', BODY)
-        self.assertIn('alert.addButton(withTitle: "Cancel").keyEquivalent = "\\u{1b}"', BODY)
-        # The buttons are never added to the grid or the scroll view.
-        self.assertNotIn('scroll.addSubview', BODY)
+        body = WINDOW[WINDOW.index('var body: some View'):WINDOW.index('// MARK: Sections')]
+        self.assertLess(body.index('Text("Review before joining")'), body.index('ScrollView {'))
+        self.assertLess(body.index('ScrollView {'), body.index('footer'))
+        self.assertIn('.keyboardShortcut(.cancelAction)', WINDOW)
 
-    # Scenario: cut text keeps its full text on hover, and the existing VoiceOver label stays.
+    # Scenario: every clip's full name and track name stay readable: wrapped, not cut, and spoken with the row's name.
     def test_full_names_stay_available(self):
-        self.assertIn('field.toolTip = full', BODY)
-        self.assertIn('label.toolTip = label.stringValue', BODY)
-        self.assertIn('PairingTooltipKeeper(button)', BODY)
-        self.assertIn('button?.toolTip = button?.titleOfSelectedItem', APP)
-        self.assertIn('setAccessibilityLabel("\\(row.label) from \\(pairing.clips[column])")', BODY)
+        self.assertIn('Text(question.prompt).fixedSize(horizontal: false, vertical: true)', WINDOW)
+        self.assertIn('prompt: "Clip \\(clip + 1): \\(name)"', BUILDER)
+        self.assertIn('"\\(question.group), \\(question.prompt)"', WINDOW)
 
-    # Scenario: the "Output track" column is first and one column per clip follows, in order (keyboard order unchanged).
-    def test_first_column_and_order(self):
-        self.assertTrue(re.search(r'\[NSTextField\(labelWithString: "Output track"\)\] \+ pairing\.clips\.enumerated\(\)', BODY))
-        self.assertIn('rows.append([label] + buttons)', BODY)
+    # Scenario: one question for each clip of each output track, in order, with the worker's suggestion chosen first.
+    def test_one_question_for_each_clip_of_each_track_in_order(self):
+        self.assertIn('for (row, track) in pairing.rows.enumerated()', BUILDER)
+        self.assertIn('for (clip, cell) in track.cells.enumerated()', BUILDER)
+        self.assertIn('let place = cell.choices.firstIndex { $0.index == cell.selected } ?? 0', BUILDER)
 
 
 if __name__ == '__main__':

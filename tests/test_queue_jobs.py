@@ -27,9 +27,9 @@ class SharedJoinCheck(unittest.TestCase):
     # starting a join could skip a protection.
     def test_every_join_question_and_the_dry_run_are_reached_only_through_the_shared_check(self):
         shared = function('private func checkJoin(')
-        # The worker is asked in one place, `runJoinCheck` (JoinChecking.swift), which the shared check calls and nothing else does.
-        for call in ('choosePairing(', 'chooseSpeakers(', 'approveJoinLosses(', 'approveLeftOut(',
-                     'approveKeyframeStarts(', 'chooseAudioConversion(', 'runJoinCheck('):
+        # The worker is asked in one place, `runJoinCheck` (JoinChecking.swift), which the shared check and the review driver call and nothing else does.
+        # The one review window and its driver (D-522) replace the separate pop-ups; both are made only inside the shared check.
+        for call in ('JoinReviewDriver(', 'JoinReviewModel(', 'runJoinCheck('):
             # Every use of the name apart from its own declaration is inside the shared check.
             uses = [m for m in re.finditer(r'(?<![A-Za-z])' + re.escape(call), APP)
                     if not APP[:m.start()].endswith('func ')]
@@ -303,7 +303,8 @@ class ChangesDuringARun(unittest.TestCase):
         # Every check, beside a queue or not, is run in its own process through one runner (J2); beside a queue it has no Stop handle.
         runner = function('private func joinWorkerRunner(')
         self.assertIn('runSeparately(script, arguments: arguments, name: name, stop: stop)', runner)
-        self.assertIn('let stop = beside ? nil : joinCheckStop', runner)
+        self.assertIn('let stopper = beside ? SeparateStop() : joinCheckStop', shared)
+        self.assertIn('stop: SeparateStop?', runner)
         # The separate process does not touch the running job's state.
         separate = function('private func runSeparately(')
         for shared_state in ('stoppableWorker', 'estimator', 'savedByWorker', 'transcript', 'progressValue', 'status ='):

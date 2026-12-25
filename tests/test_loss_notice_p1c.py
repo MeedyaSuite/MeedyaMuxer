@@ -482,16 +482,16 @@ class Wiring(unittest.TestCase):
     # Scenario: compare positions in the source. A failure means the join starts before the losses are shown, or an
     # older worker's join check no longer falls back to the old prompt.
     def test_the_join_shows_the_losses_before_it_starts_and_an_older_worker_keeps_the_old_prompt(self):
-        # Where the losses are read (the join review in JoinChecking.swift reads check.losses; the app asks the person here).
-        shown = APP.index('review.lossesToAgree(chosenAnswer')
-        # Where the join is started.
+        # The losses are shown and agreed in the review window (D-522); the job is made only after its decision.
+        shown = APP.index('JoinReviewModel(')
         started = APP.index('["--join", ready.json]')
-        # The losses must be shown first.
+        # The window must be shown first.
         self.assertLess(shown, started)
-        # The fallback branch for older workers.
-        self.assertIn('} else if let notices = check.notices, !notices.isEmpty {', APP)
-        # And its old prompt.
-        self.assertIn('approveLeftOut(notices)', APP)
+        # The older worker (no item list) still gets the notices shown and agreed with the same tick, and the same two flags.
+        builder = (ROOT / 'src' / 'apple' / 'JoinReviewBuilder.swift').read_text(encoding='utf-8')
+        self.assertIn('made.leftOut = found.losses?.value == nil ? (found.notices ?? []) : review.leftOut', builder)
+        self.assertIn('options["allowPlainChapters"] = true', builder)
+        self.assertIn('options["acceptDetailLoss"] = true', builder)
 
     # Scenario: read the run function's source. A failure means a stopped job halts the whole queue instead of
     # being recorded for review while the rest continue.

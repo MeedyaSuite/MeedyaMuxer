@@ -62,7 +62,8 @@ class RefusalBoxWiring(unittest.TestCase):
 
     # The watched drift box's Choose MKV switches and re-checks.
     def test_watched_drift_choose_mkv_switches(self):
-        body = region('case .chooseMKV:\n                        // Nothing is made', 'case .cancel:')
+        # The review window's "Use MKV" ends the check the same way the old drift box's Choose MKV did.
+        body = region('case .useMKV: return', 'case .refused(let refusal)')
         self.assertIn('thenUseMKV: true', body)
         self.assertIn('useMKVForJoin()', region('private func stopJoin(_ message: String, thenUseMKV', 'Ends a join before'))
 
@@ -75,10 +76,10 @@ class CheckClipsWiring(unittest.TestCase):
 
     # The check-only branch comes before every question and the job is never made.
     def test_check_only_asks_nothing_and_writes_nothing(self):
-        body = region('if checkOnly {\n                let found', 'Pairing and speaker questions change')
+        body = region('if checkOnly {\n                var answers', 'The review (D-522, #685)')
         self.assertIn('stopJoin(JoinCheckSummary.line(', body)
         self.assertNotIn('proceed(', body)
-        self.assertNotIn('choosePairing', body)
+        self.assertNotIn('JoinReviewModel', body)
         self.assertNotIn('finishJoin', body)
 
     # It is not run automatically.
