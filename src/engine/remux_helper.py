@@ -40139,6 +40139,31 @@ def catalog_settle_episode(record, hint, use):
         apply_filename_episode(record, hint)
 
 
+# Settles which kind of file the Look Up works on, in one place for the search, the detail and the save (review S-2). Inputs: record,
+# changed in place; hint, the episode details from the file name or None; use, the answer to "use the episode in the name?" (or
+# None); kind, 'movie', 'episode' or None for what the record is. Returns the kind. The record's type follows the kind: an episode
+# asked of a film file takes the name's details (refused in plain words when the name has none), and a film asked of an episode
+# file loses its show, season and episode number. Raises ValueError for an unknown kind.
+def catalog_settle_kind(record, hint, use, kind):
+    # The first question of the old flow.
+    catalog_settle_episode(record, hint, use)
+    # The kind asked for, else what the record now is.
+    kind = kind or ('episode' if record['type'] == 'episode' else 'movie')
+    if kind not in ('movie', 'episode'):
+        raise ValueError('The kind must be movie or episode.')
+    if kind == 'episode' and record['type'] != 'episode':
+        # An episode lookup needs the name's details; take them when they are there.
+        if not hint:
+            raise ValueError('Episode lookup needs a show name, season and episode number.')
+        record.update(hint)
+    elif kind == 'movie' and record['type'] == 'episode':
+        # A film has no show, season or episode number.
+        record['type'] = 'movie'
+        for key in ('show', 'season', 'episode'):
+            record.pop(key, None)
+    return kind
+
+
 # What each catalog needs before it can be searched, and whether it is ready now. Input: kind 'movie' or 'episode'. Returns a
 # dictionary key -> (ready, needs) where needs is None, 'key', 'token' or 'dataset'. Pure apart from reading credentials and
 # dataset presence. Apple TV always works.
@@ -40270,22 +40295,18 @@ def catalog_search_data(request):
     record, _tools, hint = catalog_read(source)
     # The question "use the episode identification from the file name?" is only asked of a movie whose name says episode.
     filename_question = hint if record['type'] == 'movie' and hint else None
-    catalog_settle_episode(record, hint, request.get('use_filename_episode'))
-    # The kind: asked for, else what the record now is.
-    kind = request.get('kind') or ('episode' if record['type'] == 'episode' else 'movie')
-    if kind not in ('movie', 'episode'):
-        raise ValueError('The kind must be movie or episode.')
-    if kind == 'episode' and record['type'] != 'episode':
-        # An episode search needs the name's details; take them when they are there.
-        if not hint:
-            raise ValueError('Episode lookup needs a show name, season and episode number.')
-        record.update(hint)
+    kind = catalog_settle_kind(record, hint, request.get('use_filename_episode'), request.get('kind'))
     wanted, providers, defaults = catalog_wanted(record, source, kind)
     ready = catalog_readiness(kind)
     chosen_keys = request.get('providers')
     phrases = request.get('phrases') if isinstance(request.get('phrases'), dict) else {}
     answers, candidates = [], []
+    # The catalogs ticked in Settings, Catalogs for this kind (None: the person never chose, so every one); a catalog switched
+    # off there is not offered and not searched (review M-2).
+    ticked_in_settings = catalog_settings['episode' if kind == 'episode' else 'movie']
     for provider in providers:
+        if ticked_in_settings is not None and provider.key not in ticked_in_settings:
+            continue
         ok, needs = ready[provider.key]
         row = {'key': provider.key, 'label': provider.name, 'available': ok, 'needs': needs,
                'default_phrase': defaults[provider.key], 'searched': False, 'error': None, 'count': 0}
@@ -40377,8 +40398,7 @@ def catalog_detail_data(request):
     if not isinstance(candidate, dict) or candidate.get('provider') not in catalog_lookup.PROVIDERS:
         raise ValueError('The chosen entry could not be read.')
     record, _tools, hint = catalog_read(source)
-    catalog_settle_episode(record, hint, request.get('use_filename_episode'))
-    kind = request.get('kind') or ('episode' if record['type'] == 'episode' else 'movie')
+    kind = catalog_settle_kind(record, hint, request.get('use_filename_episode'), request.get('kind'))
     _wanted, providers, _defaults = catalog_wanted(record, source, kind)
     provider = next((p for p in providers if p.key == candidate['provider']), None)
     if provider is None:
@@ -40492,15 +40512,12 @@ def run_catalog_save(text, batch=True):
                   if isinstance(role, str) and isinstance(path, str) and path}
         progress(f'Reading metadata: {source.name}')
         record, tools, hint = catalog_read(source)
-        catalog_settle_episode(record, hint, job.get('use_filename_episode'))
-        kind = job.get('kind') or ('episode' if record['type'] == 'episode' else 'movie')
-        if kind not in CATALOG_TYPED_IDS:
-            raise ValueError('The kind must be movie or episode.')
+        kind = catalog_settle_kind(record, hint, job.get('use_filename_episode'), job.get('kind'))
         # Typed ids: each is checked against its full pattern (a bad one is refused, as enter_catalog_id does).
         patterns = dict(CATALOG_TYPED_IDS[kind])
         for name, value in typed.items():
             if name not in patterns:
-                raise ValueError(f'An {name} ID is not used for this kind of file.')
+                raise ValueError(f'A {name.upper()} ID is not used for this kind of file.')
             if not isinstance(value, str) or (value.strip() and not re.fullmatch(patterns[name], value.strip())):
                 raise ValueError(f'Unexpected {name.upper()} ID.')
         # The FLAC answer is checked against the same rules as the question.

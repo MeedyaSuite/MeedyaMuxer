@@ -118,9 +118,10 @@ final class LookUpSession: ObservableObject {
         // Entries still on offer stay chosen; the rest are replaced by the sure ones.
         let offered = Set(found.candidates.map(\.id))
         var picks = choices.picks.filter { offered.contains($0.value) }
-        for (provider, id) in LookUpRules.defaultPicks(reply: found) where picks[provider] == nil { picks[provider] = id }
+        // A catalogue the person set to "Use none" stays at none.
+        for (provider, id) in LookUpRules.defaultPicks(reply: found) where picks[provider] == nil && !choices.declined.contains(provider) { picks[provider] = id }
         choices.picks = picks
-        for item in found.typedIDs where choices.typedIDs[item.provider] == nil { choices.typedIDs[item.provider] = item.current }
+        choices.typedIDs = LookUpRules.typedIDsAfterSearch(choices.typedIDs, reply: found)
         phase = .ready
         message = nil
         for candidate in LookUpRules.pickedCandidates(reply: found, choices: choices) { loadExtras(for: candidate) }
@@ -131,7 +132,7 @@ final class LookUpSession: ObservableObject {
     /// Chooses (or clears, with nil) the entry used from one catalogue. The entry's detail and poster are fetched.
     func choose(_ candidate: LookUpCandidate?, from provider: String) {
         choices.picks[provider] = candidate?.id
-        if let candidate { loadExtras(for: candidate) }
+        if let candidate { choices.declined.remove(provider); loadExtras(for: candidate) } else { choices.declined.insert(provider) }
     }
 
     /// Answers "use the episode named in the file name?" and searches again, in the same window.
@@ -139,6 +140,7 @@ final class LookUpSession: ObservableObject {
         choices.useFilenameEpisode = yes
         choices.kind = yes ? "episode" : "movie"
         choices.picks = [:]
+        choices.declined = []
         search()
     }
 
@@ -147,6 +149,7 @@ final class LookUpSession: ObservableObject {
         guard kind != choices.kind else { return }
         choices.kind = kind
         choices.picks = [:]
+        choices.declined = []
         choices.ticked = nil
         choices.phrases = [:]
         details = [:]
@@ -228,17 +231,16 @@ final class LookUpSession: ObservableObject {
             // The preview folders end with the save, whatever came of it.
             deleteAllPreviews()
             guard !closed else { return }
-            if result.stopped {
-                phase = .ready
-                message = "Stopped. The unfinished copy was removed and your file is not changed."
-                return
-            }
             // "Always use these catalogues": only the worker's own line, carrying this run's token, changes Settings.
             if rememberKeys {
                 for line in result.lines where CatalogChoices.remember(line: line, token: token, in: UserDefaults.standard) { remembered = true }
             }
             // The worker's MEEDYA_SAVED line, with this run's token, names the folder it wrote.
-            if result.status == 0, let body = EngineCall.answer("MEEDYA_SAVED", token: token, in: result.lines) {
+            // The saved line is looked for first: a Stop pressed just as the package went into place still leaves a finished package.
+            if result.stopped && EngineCall.answer("MEEDYA_SAVED", token: token, in: result.lines) == nil {
+                phase = .ready
+                message = "Stopped. The unfinished copy was removed and your file is not changed."
+            } else if (result.status == 0 || result.stopped), let body = EngineCall.answer("MEEDYA_SAVED", token: token, in: result.lines) {
                 let path = String(decoding: body, as: UTF8.self)
                 phase = .saved(path)
                 message = remembered ? "Saved. These catalogues will be used automatically from now on." : "Saved."

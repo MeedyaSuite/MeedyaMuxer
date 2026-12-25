@@ -349,6 +349,8 @@ struct LookUpChoices: Equatable {
     var picks: [String: String] = [:]
     // IDs typed by the person: provider → text.
     var typedIDs: [String: String] = [:]
+    // Catalogues where the person chose "Use none", so a new search does not pick the sure entry again.
+    var declined: Set<String> = []
     // Whether to add the TMDB age ratings next to the existing ones.
     var addRatings = false
     // Whether to download the catalogue pictures, and which roles (nil means all offered).
@@ -416,11 +418,9 @@ enum LookUpRules {
         // The chosen entries, exactly as the search returned them, in the catalogues' own order.
         let picked = pickedCandidates(reply: reply, choices: choices)
         if !picked.isEmpty { job["picks"] = picked.map { ["provider": $0.provider, "candidate": $0.raw.any] } }
-        // Typed IDs: only the ones that have text.
-        let ids = choices.typedIDs.compactMapValues { text -> String? in
-            let cut = text.trimmingCharacters(in: .whitespacesAndNewlines)
-            return cut.isEmpty ? nil : cut
-        }
+        // Typed IDs: only the ones the person changed. An ID already in the file is not sent, so it can never overwrite the ID
+        // of the entry they picked.
+        let ids = changedIDs(reply: reply, choices: choices)
         if !ids.isEmpty { job["ids"] = ids }
         if choices.addRatings, picked.contains(where: { $0.provider == "tmdb" }), (choices.kind ?? reply.kind) == "movie" { job["add_tmdb_ratings"] = true }
         if choices.downloadArtwork {
@@ -432,6 +432,32 @@ enum LookUpRules {
         if choices.previews { job["previews"] = true }
         if choices.rememberCatalogues && !picked.isEmpty { job["remember_catalogs"] = true }
         return json(job)
+    }
+
+    /// The IDs the person typed that differ from what the file already holds, for the IDs this kind offers. An ID left as it was is
+    /// not the person's choice, and a picked entry's own ID wins over it.
+    /// - Parameters:
+    ///   - reply: the search answer (it names the IDs offered and what the file holds now).
+    ///   - choices: what the person chose.
+    /// - Returns: provider → trimmed text, only for non-empty changed IDs.
+    static func changedIDs(reply: LookUpSearchReply, choices: LookUpChoices) -> [String: String] {
+        var changed: [String: String] = [:]
+        for item in reply.typedIDs {
+            let typed = (choices.typedIDs[item.provider] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            if !typed.isEmpty && typed != item.current.trimmingCharacters(in: .whitespacesAndNewlines) { changed[item.provider] = typed }
+        }
+        return changed
+    }
+
+    /// The typed IDs to keep when a new search answer arrives: only the IDs the new kind offers (a film's TMDB ID does not stay
+    /// after a switch to Episode, where there is no box to clear it), and the file's own value for any box not yet touched.
+    /// - Parameters:
+    ///   - typed: what is typed now.
+    ///   - reply: the new search answer.
+    static func typedIDsAfterSearch(_ typed: [String: String], reply: LookUpSearchReply) -> [String: String] {
+        var kept: [String: String] = [:]
+        for item in reply.typedIDs { kept[item.provider] = typed[item.provider] ?? item.current }
+        return kept
     }
 
     /// The entries the person has chosen, one per catalogue, in the order the search listed them.
@@ -519,7 +545,7 @@ enum LookUpRules {
     static func canSave(reply: LookUpSearchReply?, choices: LookUpChoices, exists: (String) -> Bool) -> SaveCheck {
         guard let reply else { return .blocked("Search first.") }
         let nothing = pickedCandidates(reply: reply, choices: choices).isEmpty
-            && choices.typedIDs.values.allSatisfy { $0.trimmingCharacters(in: .whitespaces).isEmpty }
+            && changedIDs(reply: reply, choices: choices).isEmpty
             && choices.localArtwork.isEmpty && !choices.removeFLAC
         if nothing { return .blocked("Choose an entry, type an ID or choose a picture first.") }
         for item in reply.typedIDs {

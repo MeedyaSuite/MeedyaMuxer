@@ -128,7 +128,7 @@ struct LookUpView: View {
     /// The question "does the file name say this is an episode?", asked in place.
     @ViewBuilder
     private func filenameQuestion(_ reply: LookUpSearchReply) -> some View {
-        if let named = reply.filenameEpisode, reply.kind == "movie" {
+        if let named = reply.filenameEpisode, session.choices.useFilenameEpisode == nil {
             HStack {
                 Image(systemName: "questionmark.circle").foregroundStyle(.secondary)
                 Text("The file name looks like an episode of \(named.show ?? "a show"). Look it up as an episode?")
