@@ -1370,6 +1370,14 @@ struct ALACSourceGroup: Decodable, Identifiable {
 }
 
 
+/// Which Start or End box of the Joining list has the keyboard (D-540: a box's notes wait until it is left).
+private struct JoinBoxFocus: Hashable {
+    // The clip the box belongs to.
+    let clip: UUID
+    // True for the End box, false for the Start box.
+    let end: Bool
+}
+
 /// Optional start and end times typed for one Joining clip.
 private struct TrimTarget: Identifiable {
     // Which clip the trim player is for (Identifiable so a sheet can be driven by it).
@@ -2824,9 +2832,16 @@ final class Workflow: ObservableObject, ListUndoSource {
     @Published fileprivate var trimming: TrimTarget? { didSet { questionGateMayHaveOpened() } }
     // Start and End typed for each clip.
     @Published fileprivate var joinRanges: [UUID: ClipRange] = [:] {
-        // Only a real change clears the start notes.
-        didSet { if joinRanges != oldValue { joinStartNotes = [:] } }
+        // Only a real change clears the start notes, and the notes of a refused Time/Frame switch (they described the text as it was).
+        didSet { if joinRanges != oldValue { joinStartNotes = [:]; joinSwitchNotes = [:] } }
     }
+    // What was first typed in each clip's Start and End boxes, with the unit it was typed in, so switching Time/Frame converts from it (D-540, #452).
+    // The boxes' own text (joinRanges) is what the job sends; a range here is used only while its text still matches the boxes (TypedRange.synced).
+    @Published fileprivate var joinTyped: [UUID: TypedRange] = [:]
+    // Why a Time/Frame switch was refused, for each clip that could not be converted; shown under that clip's boxes.
+    @Published fileprivate var joinSwitchNotes: [UUID: TrimNotes] = [:]
+    // True while a Time/Frame switch is reading the clips' pictures, so a second pick is ignored until it finishes.
+    fileprivate var switchingTrimUnit = false
     // An optional section for each file of the Remux list (D-154), and the file open in the trim player.
     @Published var remuxRanges: [URL: ClipRange] = [:]
     @Published var trimmingRemux: RemuxTrimTarget? { didSet { questionGateMayHaveOpened() } }
@@ -6575,37 +6590,94 @@ final class Workflow: ObservableObject, ListUndoSource {
             + joinRanges.values.filter { !(blank($0.start) && blank($0.end)) }.count
     }
 
-    /// The one place the shared Time/Frame unit changes (both tabs' pickers call it). When sections are typed it asks first ("This clears the trim sections you typed. Switch / Cancel"); Cancel leaves the unit and the sections as they were. When the unit does change, both tabs' sections are cleared together, so a number typed in one unit is never read in the other (#440).
+    /// The one place the shared Time/Frame unit changes (both tabs' pickers call it).
+    /// Joining: what was typed is CONVERTED, not cleared (D-540, #452): each clip's typed Start and End become the matching frame number or
+    /// time using that clip's exact picture table (TrimText.switchAll). If any clip cannot be converted the unit does not change, nothing
+    /// typed is touched, and the notes under the clips' boxes say why. Remuxing: its sections are still cleared after asking first
+    /// (TrimUnitSwitch), because that tab has no list-wide conversion; a Cancel leaves everything as it was.
     fileprivate func changeTrimUnit(to unit: String) {
+        // A switch is already reading pictures: ignore this pick and redraw the picker with the unit still in force.
+        guard !switchingTrimUnit else { objectWillChange.send(); return }
         // What the shared rule says about this pick.
         switch TrimUnitSwitch.decide(current: joinUnit, requested: unit, typedSections: typedTrimSections) {
         // Same unit again: nothing to do.
         case .nothing: return
         // Nothing typed: switch, and drop any blank leftovers.
-        case .switchNow: break
-        // Typed text: ask first.
-        case .askFirst:
+        case .switchNow:
+            remuxRanges = [:]
+            joinRanges = [:]
+            joinTyped = [:]
+            joinUnit = unit
+            return
+        // Typed text: Remuxing sections ask first; Joining sections are converted below.
+        case .askFirst: break
+        }
+        // Remuxing sections typed in the old unit cannot be converted, so they are cleared, but only after asking.
+        let blank = { (text: String) in text.trimmingCharacters(in: .whitespaces).isEmpty }
+        let remuxTyped = remuxRanges.values.contains { !(blank($0.start) && blank($0.end)) }
+        if remuxTyped {
             // The confirmation.
             let alert = NSAlert()
-            // Headline.
             alert.messageText = TrimUnitSwitch.title
-            // Body.
             alert.informativeText = TrimUnitSwitch.message
-            // Warning icon.
             alert.alertStyle = .warning
             // First button is the default, so Return switches only when the person means it: Switch is first, Cancel second.
             alert.addButton(withTitle: TrimUnitSwitch.switchButton)
-            // Cancel keeps everything.
             alert.addButton(withTitle: TrimUnitSwitch.cancelButton)
             // Cancel: the unit and sections stay; tell the picker to redraw with the old unit.
             guard alert.runModal() == .alertFirstButtonReturn else { objectWillChange.send(); return }
         }
-        // Both tabs' sections mean something else in the other unit, so both are cleared together.
-        remuxRanges = [:]
-        // Joining sections too.
-        joinRanges = [:]
-        // The new unit.
-        joinUnit = unit
+        let target = TrimUnit(jobText: unit), current = TrimUnit(jobText: joinUnit)
+        // Each typed Joining clip, as it was first typed (or from the boxes' text when that changed from outside).
+        var typed: [UUID: TypedRange] = [:]
+        var texts: [UUID: (start: String, end: String)] = [:]
+        for entry in joinList {
+            guard let range = joinRanges[entry.id], !(blank(range.start) && blank(range.end)) else { continue }
+            typed[entry.id] = TypedRange.synced(existing: joinTyped[entry.id], start: range.start, end: range.end, unit: current)
+            texts[entry.id] = (range.start, range.end)
+        }
+        // The clips whose picture tables are needed (only where something typed is in the other unit); one read for a file used twice.
+        let urls = Dictionary(uniqueKeysWithValues: joinList.map { ($0.id, $0.url) })
+        let needing = typed.filter { $0.value.needsPictureTable(for: target) }.keys.compactMap { id in urls[id].map { (id, $0) } }
+        switchingTrimUnit = true
+        Task {
+            // Read the picture tables off the main thread, one file at a time (the same read the trim player uses).
+            var byFile: [URL: ClipTimeline] = [:]
+            var tables: [UUID: ClipTimeline] = [:]
+            for (id, url) in needing {
+                if byFile[url] == nil {
+                    let helpers = HelperGroup()
+                    byFile[url] = try? await Task.detached(priority: .userInitiated) { try ClipTimeline.read(url, in: helpers) }.value
+                }
+                if let table = byFile[url] { tables[id] = table }
+            }
+            switchingTrimUnit = false
+            // The boxes were edited while the pictures were being read: change nothing and ask the person to pick again.
+            let unchanged = texts.allSatisfy { joinRanges[$0.key]?.start == $0.value.start && joinRanges[$0.key]?.end == $0.value.end }
+            guard unchanged, TrimUnit(jobText: joinUnit) == current else {
+                showDroppedNote("The Start and End boxes changed while the pictures were being read, so nothing was switched. Pick Time or Frame again.")
+                objectWillChange.send()
+                return
+            }
+            let result = TrimText.switchAll(typed, to: target, timelines: tables)
+            // Any clip that cannot be converted: nothing changes, and the notes say which box and why.
+            guard !result.refused else {
+                joinSwitchNotes = result.notes
+                showDroppedNote("Start and End were not switched to \(target == .frames ? "Frame" : "Time"): a typed value could not be converted. The notes under the clips say why; nothing you typed was changed.")
+                objectWillChange.send()
+                return
+            }
+            // Every clip converted: the boxes show the converted text, and what was first typed is kept for switching back.
+            for (id, range) in result.ranges {
+                joinRanges[id]?.start = range.startText
+                joinRanges[id]?.end = range.endText
+            }
+            joinTyped = result.ranges
+            joinSwitchNotes = [:]
+            // Remuxing sections were typed in the old unit; the person said Switch, so they are cleared.
+            remuxRanges = [:]
+            joinUnit = unit
+        }
     }
 
     /// Put a stopped single remux back in the list, with the options it had.
@@ -7784,8 +7856,16 @@ final class Workflow: ObservableObject, ListUndoSource {
     /// Remove the selected clip and update the list selection.
     /// Also forgets the clip's own range and Auro facts.
     func removeJoinClip() {
-        // Position of the selected clip.
-        guard let index = joinList.firstIndex(where: { $0.id == joinSelection }) else { return }
+        // The selected clip, if any.
+        if let id = joinSelection { removeJoinClip(clip: id) }
+    }
+
+    /// Remove one clip by its id (the row's own remove button, D-536). The list selection moves to a neighbour only when the removed clip was the selected one.
+    /// Also forgets the clip's own range, typed text and Auro facts. Does nothing while a join runs.
+    func removeJoinClip(clip id: UUID) {
+        // Not mid-join; the clip must exist.
+        guard !joinTabLocked, let index = joinList.firstIndex(where: { $0.id == id }) else { return }
+        let wasSelected = joinSelection == id
         // Take it out.
         let removed = joinList.remove(at: index)
         // If no other clip uses the file, withdraw it from the other tabs' hand-offs.
@@ -7794,10 +7874,11 @@ final class Workflow: ObservableObject, ListUndoSource {
         releaseAuroChecks([removed.url])
         // Forget its start and end.
         joinRanges[removed.id] = nil
+        joinTyped[removed.id] = nil
         // Forget its Auro-3D facts.
         joinAuro[removed.id] = nil
         // Select the neighbour, or nothing when the list is empty.
-        joinSelection = joinList.isEmpty ? nil : joinList[min(index, joinList.count - 1)].id
+        if wasSelected { joinSelection = joinList.isEmpty ? nil : joinList[min(index, joinList.count - 1)].id }
     }
 
     /// Empty the join list. Files already joined are not touched.
@@ -7813,6 +7894,7 @@ final class Workflow: ObservableObject, ListUndoSource {
         joinList = []
         // Forget every clip's start and end.
         joinRanges = [:]
+        joinTyped = [:]
         // Forget the Auro-3D track choices.
         joinAuro = [:]
         // Forget the playing times.
@@ -12106,12 +12188,46 @@ struct MacRemuxHelperApp: App {
         #endif
     }
 
+    // Which Start or End box of the Joining list has the keyboard, so its notes wait until the person has left it (D-540).
+    @FocusState private var joinFocus: JoinBoxFocus?
+
     // Builds a two-way Binding to one text field (start or end) of a clip's trim range in the join list. Parameters: clip is the join clip's id; field is a key path naming which String property of ClipRange (start or end) to use. Returns a Binding the text field reads and writes.
     private func joinTime(_ clip: UUID, _ field: WritableKeyPath<ClipRange, String>) -> Binding<String> {
         // Getter: reads the field from the stored range, or from a blank ClipRange when none exists yet; [keyPath: field] reads through the key path.
         Binding(get: { (workflow.joinRanges[clip] ?? ClipRange())[keyPath: field] },
                 // Setter: writes the typed text, creating an empty range first ('default:'), so a field never needs the dictionary entry to exist beforehand.
-                set: { workflow.joinRanges[clip, default: ClipRange()][keyPath: field] = $0 })
+                set: { text in
+                    // What the boxes hold now, before this keystroke (the typed range is kept only while it matches them).
+                    let before = workflow.joinRanges[clip] ?? ClipRange()
+                    var typed = TypedRange.synced(existing: workflow.joinTyped[clip], start: before.start, end: before.end,
+                                                  unit: TrimUnit(jobText: workflow.joinUnit))
+                    // This edit replaces what was originally typed for that box (D-540): a later switch converts from it.
+                    typed.edit(field == \ClipRange.start ? .start : .end, text: text)
+                    workflow.joinTyped[clip] = typed
+                    workflow.joinRanges[clip, default: ClipRange()][keyPath: field] = text
+                })
+    }
+
+    /// The notes under a clip's Start and End boxes: the worker's own sentences for a time it cannot read, a start past the end and so on.
+    /// They show once the person has left the boxes (not while one is being typed in), plus the notes of a refused Time/Frame switch, which always show.
+    /// - Parameters:
+    ///   - entry: the join clip.
+    ///   - editing: true while one of this clip's boxes has the keyboard.
+    /// - Returns: up to two plain lines ("Start: ...", "End: ..."), empty when there is nothing to say.
+    private func joinBoxNotes(_ entry: JoinClip, editing: Bool) -> [String] {
+        var lines: [String] = []
+        // A refused switch: the person's text is still there, and these say why it could not be converted.
+        if let refused = workflow.joinSwitchNotes[entry.id] {
+            lines += [JoinClipRows.noteLine(refused.start, box: "Start"), JoinClipRows.noteLine(refused.end, box: "End")].compactMap { $0 }
+        }
+        // The live check, held back while the person is still typing in this clip's boxes.
+        if !editing, lines.isEmpty {
+            let range = workflow.joinRanges[entry.id] ?? ClipRange()
+            let notes = JoinClipRows.notes(state: workflow.joinClipFacts[entry.url] ?? .reading, start: range.start, end: range.end,
+                                           unit: TrimUnit(jobText: workflow.joinUnit))
+            lines += [JoinClipRows.noteLine(notes.start, box: "Start"), JoinClipRows.noteLine(notes.end, box: "End")].compactMap { $0 }
+        }
+        return lines
     }
 
     /// The right-click list of a clip's lossless audio tracks, to choose which are treated as Auro-3D.
@@ -12268,6 +12384,18 @@ struct MacRemuxHelperApp: App {
                                     .accessibilityLabel("Length: " + JoinClipRows.rowText(state: state, start: workflow.joinRanges[entry.id]?.start ?? "",
                                                                                           end: workflow.joinRanges[entry.id]?.end ?? "", unit: TrimUnit(jobText: workflow.joinUnit)))
                             }
+                            // The kept part as a shaded band with its words (D-541): colour is never the only sign, and VoiceOver reads the value.
+                            if let state = workflow.joinClipFacts[clip],
+                               let band = JoinClipRows.band(state: state, start: workflow.joinRanges[entry.id]?.start ?? "",
+                                                            end: workflow.joinRanges[entry.id]?.end ?? "", unit: TrimUnit(jobText: workflow.joinUnit)) {
+                                KeptBandView(band: band)
+                            }
+                            // The notes about the typed Start and End, in plain words, once the boxes are left (D-540).
+                            let boxNotes = joinBoxNotes(entry, editing: joinFocus?.clip == entry.id)
+                            ForEach(boxNotes, id: \.self) { line in
+                                Text(line).font(.caption).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
+                                    .accessibilityLabel("Note for \(clip.lastPathComponent): \(line)")
+                            }
                             // The "Web optimised" badge for this clip, when it applies (read-only; nothing is changed).
                             if let badge = workflow.joinWebOptimised[clip] {
                                 // Same small badge as the Properties tab, with the tooltip and VoiceOver explanation.
@@ -12330,6 +12458,7 @@ struct MacRemuxHelperApp: App {
                             .frame(width: 150)
                             // VoiceOver label.
                             .accessibilityLabel("Start for \(clip.lastPathComponent)")
+                            .focused($joinFocus, equals: JoinBoxFocus(clip: entry.id, end: false))
                         // The word 'to' between the fields.
                         Text("to").foregroundStyle(.secondary)
                         // End field bound to the clip's end value.
@@ -12342,6 +12471,7 @@ struct MacRemuxHelperApp: App {
                             .frame(width: 150)
                             // VoiceOver label.
                             .accessibilityLabel("End for \(clip.lastPathComponent)")
+                            .focused($joinFocus, equals: JoinBoxFocus(clip: entry.id, end: true))
                     }
                     // Row locked during a join.
                     .disabled(workflow.joinTabLocked)

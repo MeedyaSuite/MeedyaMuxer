@@ -180,6 +180,25 @@ struct TrimTextCheck {
         blank.edit(.start, text: "   ")
         check(blank.start == nil, "spaces only is blank")
 
+        // The list-wide rules (J5, D-540): synced ranges, needing the picture table, and all-or-nothing switching.
+        var kept = TypedRange(unit: .time)
+        kept.edit(.start, text: "1.001"); kept.edit(.end, text: "bogus")
+        check(TypedRange.synced(existing: kept, start: "1.001", end: "bogus", unit: .time) == kept, "an unchanged range is kept as it was")
+        let outside = TypedRange.synced(existing: kept, start: "5", end: "", unit: .time)
+        check(outside.startText == "5" && outside.originalStart == TypedTime(text: "5", unit: .time), "text changed from outside replaces the stored range")
+        check(TypedRange.synced(existing: kept, start: "1.001", end: "bogus", unit: .frames).unit == .frames, "a range from another unit is rebuilt")
+        check(kept.needsPictureTable(for: .frames) && !kept.needsPictureTable(for: .time), "only text typed in the other unit needs the table")
+        check(!TypedRange(unit: .time).needsPictureTable(for: .frames), "a blank range needs no table")
+        var good = TypedRange(unit: .time); good.edit(.start, text: "5")
+        var bad = TypedRange(unit: .time); bad.edit(.start, text: "bogus")
+        let both = TrimText.switchAll(["a": good, "b": bad], to: .frames, timelines: ["a": steady24, "b": steady24])
+        check(both.refused && both.ranges["a"]?.unit == .time && both.ranges["a"]?.startText == "5" && both.notes["a"] == nil && both.notes["b"]?.start != nil,
+              "one clip that cannot convert leaves every clip as it was")
+        let fine = TrimText.switchAll(["a": good], to: .frames, timelines: ["a": steady24])
+        check(!fine.refused && fine.ranges["a"]?.unit == .frames && fine.ranges["a"]?.startText == "120", "all clips convert together (\(fine.ranges["a"]?.startText ?? "-"))")
+        let noTable = TrimText.switchAll(["a": good], to: .frames, timelines: [:])
+        check(noTable.refused && noTable.notes["a"]?.start == TrimText.noPictureTable, "a clip with no picture table is refused in plain words")
+
         // Report.
         print(failures == 0 ? "DONE" : "FAILURES: \(failures)")
         exit(failures == 0 ? 0 : 1)

@@ -155,6 +155,62 @@ struct TypedRange: Equatable {
     }
 }
 
+extension TypedRange {
+    /// The typed range kept for a clip, or a fresh one when what the boxes hold has since been changed from outside (the trim player, an Undo,
+    /// a stopped job coming back). The text in the boxes always wins: a stored range whose text no longer matches is dropped, and the new one
+    /// takes the text as typed in the unit now shown, so a later switch never converts from stale text.
+    /// - Parameters:
+    ///   - existing: the range kept earlier for this clip, if any.
+    ///   - start: the Start box text now.
+    ///   - end: the End box text now.
+    ///   - unit: the unit the boxes are shown in now.
+    static func synced(existing: TypedRange?, start: String, end: String, unit: TrimUnit) -> TypedRange {
+        // Still describing exactly what the boxes hold, in the unit now shown: keep it (it remembers what was first typed).
+        if let existing, existing.unit == unit, existing.startText == start, existing.endText == end { return existing }
+        // Otherwise start again from the boxes, as if typed now.
+        var fresh = TypedRange(unit: unit)
+        fresh.edit(.start, text: start)
+        fresh.edit(.end, text: end)
+        return fresh
+    }
+
+    /// Whether switching to the other unit needs the clip's picture table: only when something typed was typed in the other unit.
+    /// - Parameter target: the unit wanted.
+    func needsPictureTable(for target: TrimUnit) -> Bool {
+        // Blank sides and sides typed in the wanted unit come back exactly as typed; only the rest is converted.
+        [originalStart, originalEnd].contains { $0 != nil && $0?.unit != target }
+    }
+}
+
+/// The result of switching every clip of a list between Time and Frame at once.
+struct BatchSwitch<Key: Hashable> {
+    /// The ranges after the switch; the unchanged ranges when it was refused.
+    var ranges: [Key: TypedRange]
+    /// The notes of every clip that could not be converted (empty when the switch worked).
+    var notes: [Key: TrimNotes]
+    /// True when nothing was changed because at least one clip could not be converted.
+    var refused: Bool { !notes.isEmpty }
+}
+
+extension TrimText {
+    /// Switches every clip's typed range to another unit, all or nothing: if any clip cannot be converted, no clip changes and the notes say why.
+    /// - Parameters:
+    ///   - ranges: each clip's typed range.
+    ///   - target: the unit wanted.
+    ///   - timelines: each clip's picture table where one was read; a clip with typed text to convert and no table is refused with a plain note.
+    static func switchAll<Key: Hashable>(_ ranges: [Key: TypedRange], to target: TrimUnit, timelines: [Key: ClipTimeline]) -> BatchSwitch<Key> {
+        var converted = ranges
+        var notes: [Key: TrimNotes] = [:]
+        for (key, range) in ranges {
+            var copy = range
+            // A refused clip keeps its note; a converted one is stored in the copy.
+            if case .refused(let why) = copy.switchUnit(to: target, timeline: timelines[key]) { notes[key] = why } else { converted[key] = copy }
+        }
+        // One refusal leaves every clip as it was.
+        return notes.isEmpty ? BatchSwitch(ranges: converted, notes: [:]) : BatchSwitch(ranges: ranges, notes: notes)
+    }
+}
+
 /// The rules, grouped in one caseless enum so no value is made by mistake.
 enum TrimText {
     // MARK: The worker's sentences (kept word for word; tests/test_trim_text.py pins each against remux_helper.py)

@@ -26,7 +26,7 @@ class JoinClipRowsProgram(unittest.TestCase):
     # Scenario: every fixed case of the length rules passes.
     def test_the_fixed_cases_pass(self):
         # Build the check against the rules and run it.
-        harness.build_and_run(self, ['JoinClipRows.swift', 'ClipLengths.swift', 'TrimText.swift', 'TrimPlayer.swift', 'FFmpegSide.swift', 'ChapterPlayer.swift', 'ChapterModel.swift', 'LossNotice.swift', 'ResizableSheet.swift', 'SettingsStore.swift'], 'join_clip_rows_check.swift')
+        harness.build_and_run(self, ['JoinClipRows.swift', 'KeptPart.swift', 'ClipLengths.swift', 'TrimText.swift', 'TrimPlayer.swift', 'FFmpegSide.swift', 'ChapterPlayer.swift', 'ChapterModel.swift', 'LossNotice.swift', 'ResizableSheet.swift', 'SettingsStore.swift'], 'join_clip_rows_check.swift')
 
 
 # Protects the wiring of the lengths into the Joining window: a failure means the rows or the total are no longer shown, or the worker is asked on the main thread.

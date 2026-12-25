@@ -2530,3 +2530,34 @@ struct TrimPlayerView: View {
         }
     }
 }
+
+
+/// The kept part of a clip drawn as a shaded stretch of a thin bar, with its words beside it (D-541, #702).
+/// The shading is never the only sign: the words say the same thing, and VoiceOver reads the band's value in full.
+struct KeptBandView: View {
+    /// The band to draw (from KeptPart.band).
+    let band: KeptBand
+
+    /// A thin grey bar with the kept stretch filled in the accent colour, and the words under it.
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            // The bar: the whole clip is the track and the kept part is the fill.
+            GeometryReader { geometry in
+                ZStack(alignment: .leading) {
+                    Capsule().fill(Color.secondary.opacity(0.25))
+                    // The kept stretch; a part that keeps nothing has no width.
+                    Capsule().fill(Color.accentColor)
+                        .frame(width: max(geometry.size.width * (band.endFraction - band.startFraction), band.endFraction > band.startFraction ? 2 : 0))
+                        .offset(x: geometry.size.width * band.startFraction)
+                }
+            }
+            .frame(height: 5)
+            // The same thing in words.
+            Text(band.words).font(.caption2).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        }
+        // One element for VoiceOver, with the value spoken in full.
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Kept part of the clip")
+        .accessibilityValue(band.voiceOverValue)
+    }
+}

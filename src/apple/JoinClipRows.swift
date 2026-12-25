@@ -72,6 +72,57 @@ enum JoinClipRows {
         }
     }
 
+    /// The start and end of a typed range in seconds, for display only (the shaded band and the join preview; never used to cut).
+    /// A frame number is turned into time with the clip's AVERAGE frame rate, so a preview built from it is approximate, as the preview says.
+    /// - Returns: nil when a box cannot be read, or when frames are typed and the frame rate is unknown; otherwise the start and end, each nil when blank.
+    static func keptTimes(facts: ClipFacts, start: String, end: String, unit: TrimUnit) -> (start: Double?, end: Double?)? {
+        do {
+            switch unit {
+            case .time:
+                return (try TrimText.parseTime(start), try TrimText.parseTime(end))
+            case .frames:
+                let first = try TrimText.parseFrame(start), last = try TrimText.parseFrame(end)
+                // Nothing typed needs no rate; a typed frame without one cannot be placed in time.
+                if first == nil && last == nil { return (nil, nil) }
+                guard let rate = facts.frameRate, rate > 0 else { return nil }
+                // Frame 1 is the very start; the end frame is included, so it ends at n / rate.
+                return (first.map { Double($0 - 1) / rate }, last.map { Double($0) / rate })
+            }
+        } catch {
+            return nil
+        }
+    }
+
+    /// The shaded band for a clip row, or nil while the length is unknown or a box cannot be read (the box shows its own sentence).
+    /// Only a clip with a typed trim gets one: a whole clip needs no shading.
+    static func band(state: ClipFactsState, start: String, end: String, unit: TrimUnit) -> KeptBand? {
+        guard case .known(let facts) = state, let length = facts.durationSeconds,
+              !(start.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && end.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty),
+              let times = keptTimes(facts: facts, start: start, end: end, unit: unit),
+              let band = KeptPart.band(length: length, start: times.start, end: times.end), !band.isWhole else { return nil }
+        return band
+    }
+
+    /// A clip as the join preview needs it, or nil when its length is not known.
+    static func previewClip(state: ClipFactsState, start: String, end: String, unit: TrimUnit) -> PreviewClip? {
+        guard case .known(let facts) = state, let length = facts.durationSeconds, length > 0 else { return nil }
+        // An unreadable box means the whole clip is previewed (the join itself would refuse it, and says so).
+        let times = keptTimes(facts: facts, start: start, end: end, unit: unit) ?? (nil, nil)
+        return PreviewClip(length: length, keptStart: times.start, keptEnd: times.end)
+    }
+
+    /// The notes to show under a clip's Start and End boxes once the person has left them (D-540).
+    /// The length is used for "past the end of the clip" when the engine gave one; frame numbers are not checked against the end here,
+    /// because the exact number of pictures is not known until the clip's picture table is read (the join check still says).
+    static func notes(state: ClipFactsState, start: String, end: String, unit: TrimUnit) -> TrimNotes {
+        var length: Double?
+        if case .known(let facts) = state { length = facts.durationSeconds }
+        return TrimText.check(start: start, end: end, unit: unit, lengthSeconds: length, frameCount: nil)
+    }
+
+    /// One plain line for a note under a box: "Start: ...", or nil when there is nothing to say.
+    static func noteLine(_ note: String?, box: String) -> String? { note.map { "\(box): \($0)" } }
+
     /// The words under a clip's name for its playing time.
     /// - Returns: "42:10", "42:10, using 41:55", "length unknown", or "reading the length…" while the engine has not answered.
     static func rowText(state: ClipFactsState, start: String, end: String, unit: TrimUnit) -> String {
