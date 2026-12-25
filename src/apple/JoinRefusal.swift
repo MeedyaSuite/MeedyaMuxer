@@ -93,4 +93,23 @@ enum JoinRefusalRules {
         buttons.append(.close)
         return JoinRefusalBox(title: title, icon: icon, message: message, buttons: buttons)
     }
+
+    /// Whether the box offers "Use MKV": only when the worker said MKV would help AND the Output is not already MKV (a button that changes nothing is never shown).
+    /// - Parameters:
+    ///   - workerSaysMKV: the refusal line's `useMKV`.
+    ///   - format: the Output format the join was checked with ("mkv", "mp4" or "mov").
+    static func offersMKV(workerSaysMKV: Bool, format: String) -> Bool { workerSaysMKV && format.lowercased() != "mkv" }
+}
+
+/// The one line "Check Clips" ends in (D-535) when the check finds no refusal; a refusal opens the refusal box instead.
+enum JoinCheckSummary {
+    /// The line for a check that was made.
+    /// - Parameters:
+    ///   - questions: how many questions the join would ask (the review's questions, plus one for a pairing or speaker question that is still waiting).
+    ///   - moreMayFollow: true when a pairing or speaker question was still waiting, so more questions may follow it; the count is then a minimum.
+    static func line(questions: Int, moreMayFollow: Bool) -> String {
+        if questions <= 0 { return "Ready to join." }
+        let word = questions == 1 ? "question" : "questions"
+        return moreMayFollow ? "Ready, with at least \(questions) \(word)." : "Ready, with \(questions) \(word)."
+    }
 }

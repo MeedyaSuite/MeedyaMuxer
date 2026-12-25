@@ -55,6 +55,17 @@ struct JoinRefusalCheck {
         check([JoinRefusalButton.useMKV, .showDetails, .chooseFolder, .close].allSatisfy { !$0.hint.isEmpty }, "hints")
         check(space.spoken == "Not enough free space. Not enough free space on the disk.", "spoken")
 
+        // Use MKV is offered only when it would change something (D-523).
+        check(JoinRefusalRules.offersMKV(workerSaysMKV: true, format: "mp4"), "MKV offered for MP4")
+        check(JoinRefusalRules.offersMKV(workerSaysMKV: true, format: "MOV"), "MKV offered for MOV")
+        check(!JoinRefusalRules.offersMKV(workerSaysMKV: true, format: "mkv"), "MKV not offered when already MKV")
+        check(!JoinRefusalRules.offersMKV(workerSaysMKV: false, format: "mp4"), "MKV not offered when the worker does not say so")
+        // The Check Clips line (D-535).
+        check(JoinCheckSummary.line(questions: 0, moreMayFollow: false) == "Ready to join.", "ready")
+        check(JoinCheckSummary.line(questions: 1, moreMayFollow: false) == "Ready, with 1 question.", "one question")
+        check(JoinCheckSummary.line(questions: 2, moreMayFollow: false) == "Ready, with 2 questions.", "two questions")
+        check(JoinCheckSummary.line(questions: 1, moreMayFollow: true) == "Ready, with at least 1 question.", "at least one")
+
         // Report.
         print(failures == 0 ? "DONE" : "FAILURES: \(failures)")
         exit(failures == 0 ? 0 : 1)

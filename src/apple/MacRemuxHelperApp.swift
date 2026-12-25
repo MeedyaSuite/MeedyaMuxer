@@ -1370,6 +1370,54 @@ struct ALACSourceGroup: Decodable, Identifiable {
 }
 
 
+/// The box shown in the Joining tab when a join is refused (D-539): an icon, the heading, the plain reason and the buttons that fit.
+/// What each button does is the workflow's (`useMKVForJoin`, `showJoinRefusalDetails`, `chooseFolderAfterRefusal`, `dismissJoinRefusal`).
+private struct JoinRefusalBoxView: View {
+    // What the box says and offers.
+    let box: JoinRefusalBox
+    // The workflow the buttons act on.
+    let workflow: Workflow
+
+    /// Runs the action of one button.
+    private func press(_ button: JoinRefusalButton) {
+        switch button {
+        case .useMKV: workflow.useMKVForJoin()
+        case .showDetails: workflow.showJoinRefusalDetails()
+        case .chooseFolder: workflow.chooseFolderAfterRefusal()
+        case .close: workflow.dismissJoinRefusal()
+        }
+    }
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 12) {
+            // The icon is decoration: the heading and reason carry the meaning.
+            Image(systemName: box.icon).font(.title2).foregroundStyle(.orange).accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 6) {
+                Text(box.title).font(.headline)
+                Text(box.message).font(.callout).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+                HStack {
+                    ForEach(box.buttons, id: \.label) { button in
+                        // Return presses the default button; Escape presses Close.
+                        if button == box.defaultButton {
+                            Button(button.label) { press(button) }.keyboardShortcut(.defaultAction).accessibilityHint(button.hint)
+                        } else if button == .close {
+                            Button(button.label) { press(button) }.keyboardShortcut(.cancelAction).accessibilityHint(button.hint)
+                        } else {
+                            Button(button.label) { press(button) }.accessibilityHint(button.hint)
+                        }
+                    }
+                }
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(10)
+        .background(RoundedRectangle(cornerRadius: 8).fill(Color.orange.opacity(0.12)))
+        // VoiceOver reads the heading and the reason as one message, then the buttons.
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(box.spoken)
+    }
+}
+
 /// Which Start or End box of the Joining list has the keyboard (D-540: a box's notes wait until it is left).
 private struct JoinBoxFocus: Hashable {
     // The clip the box belongs to.
@@ -2809,6 +2857,8 @@ final class Workflow: ObservableObject, ListUndoSource {
         didSet {
             // Remember the format.
             SavedChoices.store.set(joinFormat, forKey: SavedChoices.joinFormat)
+            // A refusal said about the old format no longer applies.
+            joinRefusalBox = nil
             // The old start notes no longer apply to the new format.
             joinStartNotes = [:]
         }
@@ -2818,8 +2868,9 @@ final class Workflow: ObservableObject, ListUndoSource {
     // The clips to join, in order.
     @Published fileprivate var joinList: [JoinClip] = [] {
         didSet {
-            // Any change to the list invalidates the start notes.
+            // Any change to the list invalidates the start notes, and a refusal said about the old list.
             joinStartNotes = [:]
+            joinRefusalBox = nil
             // An empty list forgets the name the person typed.
             if joinList.isEmpty { joinTypedName = nil }
         }
@@ -2891,6 +2942,14 @@ final class Workflow: ObservableObject, ListUndoSource {
     private var joinWarned = false
     // Something to know about the current join that needs no approval.
     @Published fileprivate var joinInformation: [String] = []
+    // The box shown in the Joining tab when a join check was refused (D-539); nil when nothing is refused.
+    @Published fileprivate var joinRefusalBox: JoinRefusalBox?
+    // Runs the last join check again exactly as it was started (same entry point, same follow-up), so "Use MKV" re-checks without queueing twice (D-523).
+    private var joinRerun: (() -> Void)?
+    // The refusal box waiting for `stopJoin` to show it, once the busy flags have been let go.
+    private var refusalBoxToShow: JoinRefusalBox?
+    // True while "Check Clips" is the check being made (it ends in one line and writes nothing, D-535).
+    @Published fileprivate var checkingClipsOnly = false
     // Where joined files are saved. Nil means beside the first clip.
     // Folder for joined files; restored only if it still exists.
     @Published fileprivate var joinFolder = UserDefaults.standard.string(forKey: SavedChoices.joinFolder)
@@ -5305,16 +5364,19 @@ final class Workflow: ObservableObject, ListUndoSource {
         tab = .metadata
     }
 
-    /// Back to the Joining tab.
-    private func editJoinJob(_ job: QueuedRemux) {
-        guard let setup = job.joinSetup else { return }
+    /// Back to the Joining tab. With `format` the join comes back in that Output format (D-523: a queued join held for its sound drift is put
+    /// back as MKV), keeping the clips, trims and name; the job itself is never altered, the tab is set up afresh and checked again.
+    /// Returns true when the join is in the tab (false when the person kept the clips already there, or the set-up is missing).
+    @discardableResult
+    private func editJoinJob(_ job: QueuedRemux, format: String? = nil) -> Bool {
+        guard let setup = job.joinSetup else { return false }
         // The tab's own sections are replaced, so only the Remux tab's typed sections count.
         let typed = remuxRanges.values.filter { !($0.start + $0.end).trimmingCharacters(in: .whitespaces).isEmpty }.count
         let cut = setup.ranges.values.contains { !($0.start + $0.end).trimmingCharacters(in: .whitespaces).isEmpty }
         let unit = TrimUnitSwitch.restore(jobUnit: setup.unit, currentUnit: joinUnit, hasSection: cut, typedSections: typed)
         if unit == .leaveOut {
             status = "The sections of this join were typed in the other unit (Time/Frame). Change the unit back, then press Edit."
-            return
+            return false
         }
         // Clips already there are never thrown away without asking.
         if !joinList.isEmpty {
@@ -5323,12 +5385,12 @@ final class Workflow: ObservableObject, ListUndoSource {
             alert.informativeText = "The clips now listed there are cleared and the clips of this job take their place. Your files are not changed."
             alert.addButton(withTitle: "Keep the Clips")
             alert.addButton(withTitle: "Replace Them")
-            guard alert.runModal() == .alertSecondButtonReturn, !running else { return }
+            guard alert.runModal() == .alertSecondButtonReturn, !running else { return false }
         }
         removePendingJob(job.id)
         clearJoinClips()
         if unit == .putBackInJobUnit { joinUnit = setup.unit }
-        joinFormat = setup.format
+        joinFormat = format ?? setup.format
         joinFolder = setup.folder
         joinList = setup.clips
         joinRanges = setup.ranges
@@ -5342,7 +5404,12 @@ final class Workflow: ObservableObject, ListUndoSource {
         readAuroTracks(files)
         detectAuro(files)
         tab = .joining
-        status = "The join is back in the Joining tab. Add it to the queue again when it is ready."
+        status = format == nil ? "The join is back in the Joining tab. Add it to the queue again when it is ready."
+            : "The join is back in the Joining tab as \(format?.uppercased() ?? ""). Checking it again before it is queued."
+        // Put back in another format: checked and queued again at once, by the same route as a new join (nothing is queued twice,
+        // because the held job is dropped by the caller). If a check cannot start now, the join waits in the tab.
+        if format != nil { addJoinToQueue() }
+        return true
     }
 
     /// Look at a job that stopped for a detail that was not on the agreed list. The person can run it again with those
@@ -5401,8 +5468,8 @@ final class Workflow: ObservableObject, ListUndoSource {
     }
 
     /// Answers the sound drift question of a queued join that was held for review (D-498). Input: the held review. Shows the same box as a join the
-    /// person watches. Join anyway puts the job at the front of the queue with exactly those figures agreed; Choose MKV and Cancel save nothing and
-    /// leave the job in the list (the person can remove it with the cross).
+    /// person watches. Join anyway puts the job at the front of the queue with exactly those figures agreed; Choose MKV puts the join back in the Joining tab as MKV and checks it again (D-523); Cancel saves nothing and
+    /// leaves the job in the list (the person can remove it with the cross).
     private func reviewDrift(_ review: StoppedReview) {
         // Not while a job is running, and only with the box answered.
         guard !running else { status = "Wait for the running jobs to finish, then review this join."; return }
@@ -5434,7 +5501,17 @@ final class Workflow: ObservableObject, ListUndoSource {
             stoppedReviews.removeAll { $0.id == review.id }
             status = "\(job.name) is back at the front of the queue, agreeing to the sound drift."
         case .chooseMKV:
-            status = "Nothing was saved. Add the join again with MKV as the format to keep the sound exact."
+            // D-523: the join is put back as MKV, with its clips, trims and name, and checked again at once.
+            guard !joinTabLocked, editJoinJob(review.job, format: "mkv") else {
+                // A job kept from last time has no set-up to put back; the person adds the join again.
+                if review.job.joinSetup == nil { status = "Nothing was saved. Add the join again with MKV as the format to keep the sound exact." }
+                return
+            }
+            // The held job is dropped, and its output name (of the old format) is let go unless another waiting job holds it.
+            stoppedReviews.removeAll { $0.id == review.id }
+            if !pendingJobs.contains(where: { $0.destinationKey == review.job.destinationKey }) {
+                reservedDestinations.remove(review.job.destinationKey)
+            }
         case .cancel:
             status = "Nothing was saved."
         }
@@ -8370,7 +8447,7 @@ final class Workflow: ObservableObject, ListUndoSource {
     /// and `proceed` must deal with both. On a cancel or a failure `stopJoin` lets them go here and `proceed` is not called.
     /// The work is in three parts (JoinChecking.swift): the frozen `JoinRequest` made here, `runJoinCheck` (asks the worker, never
     /// shows anything) and `finishJoin` (makes the job). The windows that ask the questions are this function's.
-    private func checkJoin(besideQueue: Bool = false,
+    private func checkJoin(besideQueue: Bool = false, checkOnly: Bool = false,
                            then proceed: @escaping @MainActor (_ script: URL, _ job: QueuedRemux) -> Void) {
         // "Add to Queue" while a queue runs (D-315 point 7): the same check, in its own process, leaving the busy flags,
         // the Stop request, the progress and the running job's Run Log alone. Only a queue can run beside it; a join
@@ -8397,11 +8474,15 @@ final class Workflow: ObservableObject, ListUndoSource {
         }
         // Locate the Python worker script; jobEngine() reports its own failure to the user, so just stop on nil.
         guard let script = jobEngine() else { return }
+        // A new check clears an old refusal box, and remembers how to run itself again (for "Use MKV", D-523).
+        joinRefusalBox = nil
+        joinRerun = { [weak self] in self?.checkJoin(besideQueue: besideQueue, checkOnly: checkOnly, then: proceed) }
+        checkingClipsOnly = checkOnly
         // Remember the reservation key so it can be released on every exit path.
         // Hold the name so no queued job can claim the same output while this join runs.
         joinReservation = OutputNamer.reservationKey(folder: planned.folder, name: planned.plan.name)
         // Name shown in the progress area while the join runs (a check beside a queue shows none).
-        if !beside { joiningName = planned.plan.name }
+        if !beside && !checkOnly { joiningName = planned.plan.name }
         // Everything the check needs, copied now: later edits to the list or the tab cannot change a running check.
         let request = joinRequest(planned: planned, beside: beside)
         joinCheckLines = []
@@ -8455,6 +8536,19 @@ final class Workflow: ObservableObject, ListUndoSource {
             var answers = JoinAnswers(for: request)
             let runner = joinWorkerRunner(script, beside: beside)
             var outcome = await runJoinCheck(request, answers: &answers, runner: runner)
+            // "Check Clips" (D-535): one comparison, no questions, nothing written. A refusal opens the box; otherwise one line says how it went.
+            if checkOnly {
+                let found: JoinReview
+                switch outcome {
+                case .refused(let refusal): return stopJoin(refusal, clips: request.clips)
+                case .review(let review), .ready(let review): found = review
+                }
+                joinInformation = found.shown
+                for line in joinInformation { joinLog(line) }
+                noteStarts(found.startNotes, clips: request.clips)
+                let waiting = found.pending != nil
+                return stopJoin(JoinCheckSummary.line(questions: found.questions.count + (waiting ? 1 : 0), moreMayFollow: waiting))
+            }
             // Pairing and speaker questions change what the worker finds, so each is answered and the check is run again.
             while case .review(let asking) = outcome, let pending = asking.pending {
                 switch pending {
@@ -8564,8 +8658,8 @@ final class Workflow: ObservableObject, ListUndoSource {
                         // Exactly these figures are agreed; the worker refuses a drift above them.
                         answers.options["agreedDrift"] = JoinSoundDrift.agreedIds(toAgree)
                     case .chooseMKV:
-                        // Nothing is made; MKV keeps the sound exact.
-                        return stopJoin("Nothing was saved. Choose MKV as the format to keep the sound exact.")
+                        // Nothing is made; Output switches to MKV, which keeps the sound exact, and the clips are checked again at once (D-523).
+                        return stopJoin(Self.joinSwitchingWords, thenUseMKV: true)
                     case .cancel:
                         // The user declined.
                         return stopJoin(cancelled)
@@ -8675,7 +8769,68 @@ final class Workflow: ObservableObject, ListUndoSource {
         noteStarts(refusal.startNotes, clips: clips)
         // The reasons, for the Run Log.
         if !refusal.log.isEmpty { joinLog(refusal.log) }
+        // The box in the Joining tab replaces the older plain alert (D-539); "Use MKV" only when the Output is not MKV already.
+        let box = JoinRefusalRules.box(reason: refusal.reason, kind: refusal.kind.rawValue,
+                                       useMKV: JoinRefusalRules.offersMKV(workerSaysMKV: refusal.useMKV, format: joinFormat))
+        refusalBoxToShow = box
         stopJoin(refusal.status)
+    }
+
+    /// Ends a check that is to be repeated with Output switched to MKV (D-523): the check ends quietly, then the same check is made again.
+    private func stopJoin(_ message: String, thenUseMKV: Bool) {
+        stopJoin(message)
+        if thenUseMKV { useMKVForJoin() }
+    }
+
+    /// Shows the refusal box and has VoiceOver read it. The tab is not switched: the person pressed the button there.
+    private func showRefusalBox(_ box: JoinRefusalBox) {
+        joinRefusalBox = box
+        NSAccessibility.post(element: NSApp as Any, notification: .announcementRequested,
+                             userInfo: [.announcement: box.spoken, .priority: NSAccessibilityPriorityLevel.high.rawValue])
+    }
+
+    /// "Use MKV" in the refusal box: Output switches to MKV and the same check is made again at once, with the same clips, trims, name and
+    /// follow-up, so nothing is queued twice (D-523). Does nothing while a check or join is under way or when there is nothing to repeat.
+    func useMKVForJoin() {
+        guard let again = joinRerun, !joinTabLocked, !running else { return }
+        joinRefusalBox = nil
+        joinFormat = "mkv"
+        again()
+    }
+
+    /// "Show Details" in the refusal box: the Run Log is in the Joining tab, so it is made to follow its newest lines. A refusal found beside a
+    /// running queue wrote to no Run Log (it belongs to the running job), so those lines are shown in a window.
+    func showJoinRefusalDetails() {
+        if queueRunning || (!joinCheckLines.isEmpty && transcript.isEmpty) {
+            let alert = NSAlert()
+            alert.messageText = "Why the clips could not be joined"
+            alert.informativeText = joinCheckLines.joined(separator: "\n")
+            alert.addButton(withTitle: "OK")
+            alert.runModal()
+        } else {
+            tab = .joining
+            followLog = true
+        }
+    }
+
+    /// "Choose Folder…" in the refusal box (a full drive): the folder is chosen and the box closes. The join is not started for the person:
+    /// they press Join Clips (or Check Clips) again when ready.
+    func chooseFolderAfterRefusal() {
+        let before = joinFolder
+        chooseJoinFolder()
+        if joinFolder != before {
+            joinRefusalBox = nil
+            status = "Folder changed. Press Check Clips or Join Clips to try again."
+        }
+    }
+
+    /// "Close" in the refusal box.
+    func dismissJoinRefusal() { joinRefusalBox = nil }
+
+    /// "Check Clips" (D-535): runs the join check without joining, so problems are seen before the join is queued. A refusal opens the
+    /// refusal box; otherwise one line says "Ready to join." or "Ready, with N questions." Nothing is written and no question is asked.
+    func checkClips() {
+        checkJoin(checkOnly: true) { _, _ in }
     }
 
     /// The way a join check reaches the worker. A check beside a queue keeps the worker's lines for the queued join; any other
@@ -8725,12 +8880,20 @@ final class Workflow: ObservableObject, ListUndoSource {
     private func stopJoin(_ message: String) {
         // The check is over; nothing is left for Stop to end.
         joinCheckStop = nil
+        checkingClipsOnly = false
+        // A refusal is shown in the Joining tab's box (D-539), whichever way the check was made.
+        let box = refusalBoxToShow
+        refusalBoxToShow = nil
+        if let box { showRefusalBox(box) }
         // A check made beside a running queue: let go of the name and the tab, and tell the person in a window, because the
         // status line and Run Log belong to the running job. A cancel needs no window.
         if joinChecking {
             joinReservation = nil
             joinChecking = false
-            if message != Self.joinCancelledWords { tellAboutQueueAdd(message, beside: true, detail: joinCheckLines) }
+            // A refusal has its box and a switch to MKV needs no window; only other failures are told in a window.
+            if message != Self.joinCancelledWords && message != Self.joinSwitchingWords && box == nil {
+                tellAboutQueueAdd(message, beside: true, detail: joinCheckLines)
+            }
             return
         }
         // Nothing has been written at this point, so a requested stop is simply honoured.
@@ -8750,6 +8913,9 @@ final class Workflow: ObservableObject, ListUndoSource {
 
     /// The sentence for a join check the person cancelled.
     private static let joinCancelledWords = "Joining cancelled. Nothing was written."
+
+    /// The sentence while Output is switched to MKV and the clips are checked again (D-523).
+    private static let joinSwitchingWords = "Switching to MKV and checking the clips again…"
 
     /// A line of a join check: in the Run Log, or, for a check made beside a running queue, kept for the queued join and
     /// for the window that reports a failure.
@@ -12670,6 +12836,11 @@ struct MacRemuxHelperApp: App {
                                   || workflow.joinOrderProblem != nil || !workflow.joinNameUsable)
                         .help("Ask the same questions as Join Clips, then keep the join in the Queue tab to run later")
                 }
+                // Runs the join check without joining, so problems show before the join is queued (D-535). Not automatic: large files take time.
+                Button("Check Clips", action: workflow.checkClips)
+                    .disabled(workflow.running || workflow.inspecting || workflow.joinSources.isEmpty
+                              || workflow.joinOrderProblem != nil || !workflow.joinNameUsable)
+                    .help("Check whether the clips fit together, whether there is room and whether any questions will be asked. Nothing is saved.")
                 // Starts the join; primaryWorkflowButton gives it the prominent look.
                 primaryWorkflowButton(Button("Join Clips", action: workflow.joinClips))
                     // Disabled while anything runs or inspects, with no clips, with a clip-order problem, or when the output name is not usable.
@@ -12740,6 +12911,10 @@ struct MacRemuxHelperApp: App {
             if let problem = workflow.joinOrderProblem {
                 // The problem text.
                 Text(problem).font(.caption).foregroundStyle(.red)
+            }
+            // Why the join was refused, with the buttons that fit (D-539).
+            if let box = workflow.joinRefusalBox {
+                JoinRefusalBoxView(box: box, workflow: workflow)
             }
             // Extra information lines about the join (such as adjusted start points), one per line.
             ForEach(workflow.joinInformation, id: \.self) { line in
