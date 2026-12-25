@@ -367,9 +367,11 @@ struct QueueOptionControls: View {
 
     /// One heading that opens and closes. Closed, it still says what is on (D-524).
     private func groupBox<Content: View>(_ group: OptionGroup, @ViewBuilder content: () -> Content) -> some View {
-        DisclosureGroup(isExpanded: openBinding(group)) {
+        // Built once here: the disclosure's own closure may outlive this call, so it must not call the non-escaping `content`.
+        let body = content()
+        return DisclosureGroup(isExpanded: openBinding(group)) {
             // The choices, a little in from the heading.
-            VStack(alignment: .leading, spacing: 5) { content() }.padding(.top, 4)
+            VStack(alignment: .leading, spacing: 5) { body }.padding(.top, 4)
         } label: {
             // Heading and summary read as one item for VoiceOver.
             HStack(spacing: 8) {
