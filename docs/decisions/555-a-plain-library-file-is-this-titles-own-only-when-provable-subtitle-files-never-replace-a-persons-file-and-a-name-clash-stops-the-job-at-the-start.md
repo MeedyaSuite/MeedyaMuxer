@@ -9,5 +9,6 @@
 **Where:** `folder_is_own`, `retired_names`, `earlier_subtitle_names`, `plan_subtitle_names` and `publish_flat_package` in `src/engine/library_metadata.py`; `plan` and `same_content` in `src/engine/subtitle_files.py`; `publish_pgs_export`, `check_subtitle_names_early`, `same_subtitle_file` and `extract_pgs_sidecars` in `src/engine/remux_helper.py`; `BuildApp.command` (copy list); `tests/test_b104_publish_fixes.py`, `tests/test_b104_publish_jobs.py`, `tests/test_build_module_list.py`.
 **Refines:** [D-553](553-the-six-plain-library-file-names-backdrop-fanart-landscape-manifest-movie-and-poster-are-never-made-with-the-media-name-in-front.md), [D-554](554-original-picture-subtitles-are-saved-beside-the-video-as-name-language-ending-and-the-text-recognition-drafts-review-files-and-working-manifest-are-never-published.md), [D-376](376-artwork-is-always-the-biggest-available-never-a-small-copy-it-is-embedded-too-and-a-new-lookup-replaces-earlier-sidecar-artwork.md).
 **Supersedes:** none.
+**Refined by:** [D-556](556-a-subtitle-file-is-trashed-only-when-a-replacement-for-the-same-track-is-published-and-a-package-job-numbers-ours-instead-of-stopping.md) (a listed subtitle file is trashed only when a same-track replacement is published; a package job numbers ours instead of stopping).
 
 **Issue:** [#568](https://github.com/MeedyaSuite/MeedyaMuxer/issues/568)

@@ -42,6 +42,11 @@ def publish(root, out, media, tag, art=('poster.jpg', 'fanart.jpg'), roles=(), f
     return trashed, notes
 
 
+# The subtitle file names (not pictures, nfo or manifest) among the names sent to the Trash.
+def subtitles_only(names):
+    return [name for name in names if name.endswith(('.sup', '.mks', '.idx', '.sub'))]
+
+
 # Tests of the shared-folder rules.
 class SharedFolderTests(unittest.TestCase):
     # A fresh temporary root, removed afterwards (only what this test made).
@@ -139,15 +144,17 @@ class SharedFolderTests(unittest.TestCase):
         self.assertIn('A.en.2.sup', json.loads((out / 'manifest.json').read_text())['subtitle_files'])
         self.assertTrue(any('A.en.2.sup' in line for line in notes))
 
-    # M3: this title's own earlier file (listed in its manifest) is replaced, and a track no longer made goes to the Trash.
-    def test_own_earlier_subtitle_files_are_replaced_and_dropped_ones_trashed(self):
+    # M3 (changed by D-556): this title's own earlier file (listed in its manifest) is replaced; a track this run merely does not make is NOT
+    # sent to the Trash any more (it may be the only copy): it stays and is listed again.
+    def test_own_earlier_subtitle_files_are_replaced_and_unmade_ones_kept(self):
         out = self.folder()
         publish(self.root, out, 'A.mkv', '1', files=('A.en.sup', 'A.en.2.sup'), subtitles=('A.en.sup', 'A.en.2.sup'))
         trashed, _ = publish(self.root, out, 'A.mkv', '2', files=('A.en.sup',), subtitles=('A.en.sup',))
         self.assertIn('A.en.sup', trashed)
-        self.assertIn('A.en.2.sup', trashed)
+        self.assertNotIn('A.en.2.sup', trashed)
         self.assertEqual((out / 'A.en.sup').read_bytes(), b'2')
-        self.assertFalse((out / 'A.en.2.sup').exists())
+        self.assertTrue((out / 'A.en.2.sup').exists())
+        self.assertIn('A.en.2.sup', json.loads((out / 'manifest.json').read_text())['subtitle_files'])
 
     # M3: a file with the same bytes already there is simply left (nothing numbered, nothing trashed).
     def test_identical_subtitle_file_already_there_is_left_alone(self):
@@ -156,6 +163,81 @@ class SharedFolderTests(unittest.TestCase):
         trashed, _ = publish(self.root, out, 'A.mkv', '1', files=('A.en.sup',), subtitles=('A.en.sup',))
         self.assertEqual(trashed, [])
         self.assertFalse((out / 'A.en.2.sup').exists())
+
+
+# Tests for the second re-check of build 105 (decision D-556).
+class RecheckTests(unittest.TestCase):
+    # A fresh temporary root, removed afterwards.
+    def setUp(self):
+        self.root = Path(tempfile.mkdtemp(prefix='b104-recheck-'))
+        self.addCleanup(shutil.rmtree, self.root, True)
+        self.out = self.root / 'lib'
+        self.out.mkdir()
+
+    # A, B: a run that makes no subtitle file (the source is the finished MP4) keeps the earlier ones, lists them again, trashes nothing.
+    def test_a_run_that_makes_no_subtitle_file_keeps_the_earlier_ones(self):
+        publish(self.root, self.out, 'Out.mp4', '1', art=(), files=('Out.und.sup',), subtitles=('Out.und.sup',))
+        for media in ('Out.mp4', 'Out.mov'):
+            trashed, notes = publish(self.root, self.out, media, '2', art=())
+            self.assertEqual(subtitles_only(trashed), [])
+            self.assertTrue((self.out / 'Out.und.sup').is_file())
+            self.assertIn('Out.und.sup', json.loads((self.out / 'manifest.json').read_text())['subtitle_files'])
+            self.assertTrue(any('Out.und.sup' in line for line in notes))
+
+    # A track replaced under another ending is still sent to the Trash (the replacement is published).
+    def test_a_replacement_for_the_same_track_trashes_the_old_file(self):
+        publish(self.root, self.out, 'A.mkv', '1', art=(), files=('A.en.mks',), subtitles=('A.en.mks',))
+        trashed, _ = publish(self.root, self.out, 'A.mkv', '2', art=(), files=('A.en.sup',), subtitles=('A.en.sup',))
+        self.assertEqual(subtitles_only(trashed), ['A.en.mks'])
+        self.assertTrue((self.out / 'A.en.sup').is_file())
+
+    # f: a person's own file with the same bytes as ours is left and NOT listed, so a later run without subtitles never trashes it.
+    def test_identical_persons_file_is_not_listed_as_ours(self):
+        (self.out / 'A.en.sup').write_bytes(b'1')
+        publish(self.root, self.out, 'A.mkv', '1', art=(), files=('A.en.sup',), subtitles=('A.en.sup',))
+        self.assertNotIn('A.en.sup', json.loads((self.out / 'manifest.json').read_text()).get('subtitle_files', []))
+        trashed, _ = publish(self.root, self.out, 'A.mkv', '2', art=())
+        self.assertEqual(subtitles_only(trashed), [])
+        self.assertTrue((self.out / 'A.en.sup').is_file())
+
+    # When a person's file is in the way, each run reuses OUR listed number instead of renumbering and trashing the earlier one.
+    def test_our_listed_number_is_reused(self):
+        (self.out / 'A.en.sup').write_bytes(b'person')
+        for tag in ('1', '2', '3'):
+            trashed, _ = publish(self.root, self.out, 'A.mkv', tag, art=(), files=('A.en.sup',), subtitles=('A.en.sup',))
+            self.assertEqual((self.out / 'A.en.sup').read_bytes(), b'person')
+            self.assertEqual((self.out / 'A.en.2.sup').read_bytes(), tag.encode())
+            self.assertFalse((self.out / 'A.en.3.sup').exists())
+            self.assertNotIn('A.en.3.sup', subtitles_only(trashed))
+
+    # The extra video endings count: with no manifest, another title's .vob (or .3gp ...) means the poster is not this title's.
+    def test_more_video_endings_make_a_folder_shared(self):
+        for ending in ('vob', '3gp', 'mk3d', 'divx', 'rmvb', 'm2v', 'mxf', 'asf'):
+            folder = self.root / f'f-{ending}'
+            folder.mkdir()
+            (folder / f'B.{ending}').write_bytes(b'x')
+            (folder / 'poster.jpg').write_bytes(b'B poster')
+            self.assertFalse(library.folder_is_own(folder, 'A', 'A.mkv'), ending)
+
+    # A library root with films in subfolders: its own poster.jpg is not this title's and is never sent to the Trash.
+    def test_videos_in_subfolders_make_a_folder_shared(self):
+        (self.out / 'Film B').mkdir()
+        (self.out / 'Film B' / 'B.mkv').write_bytes(b'x')
+        (self.out / 'poster.jpg').write_bytes(b'collection')
+        trashed, _ = publish(self.root, self.out, 'A.mkv', '1', art=('poster.jpg',), roles=('poster',))
+        self.assertEqual(trashed, [])
+        self.assertEqual((self.out / 'poster.jpg').read_bytes(), b'collection')
+
+    # Matroska subtitle files that differ only in bytes but are the same subtitle (the worker's comparison) get no numbered duplicate.
+    def test_same_content_comparison_is_used_for_the_plan(self):
+        (self.out / 'A.en.mks').write_bytes(b'bytes one')
+        staging = Path(tempfile.mkdtemp(dir=self.root))
+        (staging / 'A.en.mks').write_bytes(b'bytes two')
+        (staging / 'manifest.json').write_text(json.dumps({'media': 'A.mkv', 'subtitle_files': ['A.en.mks']}))
+        with mock.patch.object(subtitle_files, 'same_content', lambda one, two: True):
+            final, skip, numbered = library.plan_subtitle_names(staging, self.out, 'A', set())
+        self.assertEqual(skip, {'A.en.mks'})
+        self.assertEqual(numbered, [])
 
 
 # Tests of the subtitle file names themselves.

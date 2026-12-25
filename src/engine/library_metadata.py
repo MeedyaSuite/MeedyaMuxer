@@ -6144,7 +6144,8 @@ def plain_picture(name):
 
 
 # VIDEO_ENDINGS: file endings counted as "a video" when deciding whether a shared folder holds only one title (D-555).
-VIDEO_ENDINGS = ('.mkv', '.mp4', '.m4v', '.mov', '.avi', '.ts', '.m2ts', '.mts', '.webm', '.wmv', '.mpg', '.mpeg', '.flv', '.ogv', '.iso')
+VIDEO_ENDINGS = ('.mkv', '.mp4', '.m4v', '.mov', '.avi', '.ts', '.m2ts', '.mts', '.webm', '.wmv', '.mpg', '.mpeg', '.flv', '.ogv', '.iso',
+                 '.vob', '.3gp', '.mk3d', '.divx', '.rmvb', '.m2v', '.mxf', '.asf')
 
 
 # folder_is_own(output, stem, media_name): whether a plain-named file of the folder (poster.jpg, fanart.jpg, manifest.json) is provably THIS
@@ -6181,7 +6182,42 @@ def folder_is_own(output, stem, media_name):
         # Not proven.
         return False
     # Any video that is not this media file means a shared folder.
-    return not any(name.lower().endswith(VIDEO_ENDINGS) and name != media_name and Path(name).stem != stem for name in names)
+    if any(name.lower().endswith(VIDEO_ENDINGS) and name != media_name and Path(name).stem != stem for name in names):
+        # Shared.
+        return False
+    # A subfolder that holds videos means the folder is a library root of several titles: its plain files are not this title's.
+    return not any(holds_videos(output / name) for name in names if (output / name).is_dir() and not (output / name).is_symlink())
+
+
+# holds_videos(folder): whether a folder holds a video file directly inside it or in any folder below it (D-556). Input: a folder. Output: True
+# or False. An unreadable folder counts as False. Never raises. Only a small number of levels is searched, so a huge tree costs little.
+def holds_videos(folder, depth=3):
+    # Too deep to look further.
+    if depth <= 0:
+        # Not found.
+        return False
+    # The entries.
+    try:
+        # List them.
+        entries = list(os.scandir(folder))
+    # Unreadable: no evidence.
+    except OSError:
+        # Not found.
+        return False
+    # Each entry in turn.
+    for entry in entries:
+        # A video by its ending.
+        if entry.name.lower().endswith(VIDEO_ENDINGS) and not entry.is_dir(follow_symlinks=False):
+            # Found.
+            return True
+    # Then the folders below (never through a link).
+    for entry in entries:
+        # A real folder.
+        if entry.is_dir(follow_symlinks=False) and holds_videos(entry.path, depth - 1):
+            # Found.
+            return True
+    # None.
+    return False
 
 
 # earlier_subtitle_names(output, stem): the subtitle file names this title's EARLIER packages saved beside the video, taken from its earlier
@@ -6214,6 +6250,28 @@ def earlier_subtitle_names(output, stem):
     return found
 
 
+# SUBTITLE_NAME_PATTERN: the part of an original-subtitle file name after "<stem>.": language code, optional number, optional crop-adjusted marker, ending.
+SUBTITLE_NAME_PATTERN = re.compile(r'^(?P<code>[A-Za-z0-9_-]+)(?:\.(?P<num>\d+))?(?P<mid>\.crop-adjusted)?\.(?P<end>[A-Za-z0-9]+)$')
+
+
+# subtitle_slot(stem, name): which track slot an original-subtitle file name stands for (D-556). Inputs: the media name without its ending and a
+# file name. Output: (language code in lower case, number) or None when the name is not one of ours. "Film.en.sup" and "Film.en.mks" share the
+# slot ("en", 1); "Film.en.2.sup" is ("en", 2).
+def subtitle_slot(stem, name):
+    # Only names of this title.
+    if not name.startswith(stem + '.'):
+        # Not ours.
+        return None
+    # Split.
+    found = SUBTITLE_NAME_PATTERN.match(name[len(stem) + 1:])
+    # Not a name we made.
+    if not found:
+        # No slot.
+        return None
+    # The slot.
+    return (found.group('code').lower(), int(found.group('num') or 1))
+
+
 # plan_subtitle_names(staging, output, stem, listed_before): decide the final name of each staged original-subtitle file (D-555, which refines
 # D-554). A file of that name already in the folder that this title's earlier manifest lists is this title's own and is replaced by the caller.
 # A file that is NOT listed there may be the person's own, so it is never replaced: when it holds the same bytes the staged one is not published
@@ -6239,7 +6297,7 @@ def plan_subtitle_names(staging, output, stem, listed_before):
         # Empty.
         present = set()
     # Pattern of the part after "<stem>.": code, optional number, optional crop-adjusted marker, ending.
-    pattern = re.compile(r'^(?P<code>[A-Za-z0-9_-]+)(?:\.(?P<num>\d+))?(?P<mid>\.crop-adjusted)?\.(?P<end>[A-Za-z0-9]+)$')
+    pattern = SUBTITLE_NAME_PATTERN
     # Staged names grouped by track: (code lower case, number).
     groups = {}
     # Names that do not fit the pattern are kept as they are.
@@ -6272,7 +6330,7 @@ def plan_subtitle_names(staging, output, stem, listed_before):
             continue
         # The same bytes already there for every file of the track: it is already saved.
         same = all(os.path.lexists(output / name) and (output / name).is_file() and not (output / name).is_symlink()
-                   and filecmp.cmp(staging / name, output / name, shallow=False) for name, _ in members if name in in_the_way)
+                   and subtitle_files.same_content(staging / name, output / name) for name, _ in members if name in in_the_way)
         # Only the files in the way need to be the same; the rest of a pair would be new, which a number handles below.
         if same and len(in_the_way) == len(members):
             # Not published again.
@@ -6285,6 +6343,10 @@ def plan_subtitle_names(staging, output, stem, listed_before):
         while True:
             # The names with this number.
             trial = {name: f'{stem}.{found.group("code")}.{candidate}{found.group("mid") or ""}.{found.group("end")}' for name, found in members}
+            # One of our own earlier numbered files (listed in the earlier manifest) is reused, so the same track keeps its number run after run.
+            if all(new in listed_before for new in trial.values()) and not any(new.lower() in used for new in trial.values()):
+                # Use it; the caller swaps it in whole.
+                break
             # Free in the folder and not used by another staged file.
             if not any(new.lower() in present or new.lower() in used for new in trial.values()):
                 # Use it.
@@ -6630,13 +6692,37 @@ def publish_flat_package(staging, output, media_name, publish_media=None, note=N
     # Rewrite the manifest's file lists with the final names.
     # dict.fromkeys keeps the order and lists a name once, even when two staged pictures share a final name.
     manifest['artwork'] = list(dict.fromkeys(names.get(name) or kept_names[name] for name in manifest['artwork']))
-    # The manifest lists the subtitle files under the names they really have (numbered ones, or the one that was already there).
-    if manifest.get('subtitle_files'):
-        # Final names, each once.
-        manifest['subtitle_files'] = list(dict.fromkeys(subtitle_final.get(name, name) for name in manifest['subtitle_files']))
-    # Subtitle files this title's earlier package listed that this run does not make any more (a second run with fewer tracks) go to the Trash.
-    old_subtitles = [name for name in sorted(listed_before) if name not in manifest.get('subtitle_files', []) and name not in names.values()
-                     and name.startswith(stem + '.') and '/' not in name and (output / name).is_file() and not (output / name).is_symlink()]
+    # The manifest lists the subtitle files under the names they really have (numbered ones). A file left as it was because the SAME file was
+    # already there is not listed: it may be the person's own, and a later run must never send it to the Trash (D-556).
+    made_subtitles = list(dict.fromkeys(subtitle_final.get(name, name) for name in manifest.get('subtitle_files', []) if name not in subtitle_skip))
+    # Tracks (language and number) this run publishes a file for, and the names it publishes.
+    made_slots = {subtitle_slot(stem, name) for name in made_subtitles} - {None}
+    # Subtitle files this title's earlier package listed that are not made again. A file is sent to the Trash only when this run publishes a
+    # REPLACEMENT for the same track under another name (another ending, say); one that is merely not made this time stays, because a job
+    # whose source is the finished file (an MP4 cannot hold picture subtitles) makes none, and the file is still the only copy (D-556).
+    old_subtitles, carried_subtitles = [], []
+    # Each earlier name, in order.
+    for name in sorted(listed_before):
+        # Made again under the same name: nothing to decide.
+        if name in made_subtitles or name in names.values():
+            # Next.
+            continue
+        # Only a plain file of this title that is still there.
+        if not (name.startswith(stem + '.') and '/' not in name and (output / name).is_file() and not (output / name).is_symlink()):
+            # Gone or not a file we can touch: not listed again.
+            continue
+        # Replaced: this run publishes another file for the same track.
+        if subtitle_slot(stem, name) in made_slots:
+            # To the Trash, where it can be got back.
+            old_subtitles.append(name)
+        # Otherwise it stays and is listed again.
+        else:
+            # Kept.
+            carried_subtitles.append(name)
+    # The new manifest lists what this run made and what it kept.
+    if made_subtitles or carried_subtitles or 'subtitle_files' in manifest:
+        # Written back.
+        manifest['subtitle_files'] = made_subtitles + carried_subtitles
     # Old misnamed season pictures from an earlier run of this media file (named in its earlier manifest) are not used any more.
     unused = []
     # The earlier manifests of this media file, if any: the plain manifest.json that names it, and an old "<stem>.manifest.json".
@@ -6973,6 +7059,10 @@ def publish_flat_package(staging, output, media_name, publish_media=None, note=N
         elif note and old_subtitles:
             # Sentence.
             say('No longer made by this run (you can delete them): ' + ', '.join(old_subtitles) + '.')
+        # Subtitle files an earlier run saved that this run did not make: kept, and said so (D-556).
+        if note and carried_subtitles:
+            # Sentence.
+            say('Kept these subtitle files that an earlier run saved (this run did not make them): ' + ', '.join(carried_subtitles) + '.')
         # Subtitle files that took a number because another file of the name was in the way (it may be the person's own).
         if note and subtitle_numbered:
             # Sentence.

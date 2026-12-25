@@ -7577,7 +7577,7 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
           edited_chapters=None, replace_stereo_hints=False, stereoscopic=None, package_follows=False,
           audio_reencode=None, iamf_in_movie=None, make_chapter_pictures=True, picture_source=None,
           hide_bars_record=None, afd_record=None, afd_wanted=False, hide_bars_skipped=False, held_pictures=None, held_pictures_sidecar=False,
-          subtitles_stay_in_folder=False, subtitle_destination=None):
+          subtitles_stay_in_folder=False, subtitle_destination=None, package_publishes=False):
     # Replacing the source in place: check it is still the same file.
     if replace_revision is not None:
         # Make the source a Path so the checks below can use its methods.
@@ -8317,7 +8317,8 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
                                           if index != source_index}
         # Subtitle files of the final name that already sit beside the video stop the job NOW, before the long copy (D-555), unless they are
         # the same subtitle. For a working-folder target the final place is subtitle_destination.
-        if pgs_tracks or text_sidecars:
+        # A library package is not stopped here: its final publish numbers our file when a different one is in the way and keeps both (D-556).
+        if (pgs_tracks or text_sidecars) and not package_publishes:
             # The check.
             check_subtitle_names_early(source, before, pgs_tracks, text_sidecars, subtitle_destination or destination, Path(stage), report)
         # A DTS headphone mix that is converted keeps its sound but not the marking (D-311); the original stays.
@@ -24682,7 +24683,7 @@ def run_native_job(job, batch=False, nested=False):
                             # With a package the working copy goes to the package and is never published itself (B81-b).
                             package_follows=bool(package and quicktime), audio_reencode=chosen_reencodes,
                             # The target is a working file when packaging, trimming or replacing: the subtitle folder stays beside it until the final publish (D-555).
-                            subtitles_stay_in_folder=target != destination, subtitle_destination=destination,
+                            subtitles_stay_in_folder=target != destination, subtitle_destination=destination, package_publishes=bool(package),
                             iamf_in_movie=iamf_in_movie,
                             # Pictures for chapters without one, unless the job says no (a missing value is on, D-370).
                             make_chapter_pictures=job.get('chapterPictures') is not False, picture_source=picture_source,

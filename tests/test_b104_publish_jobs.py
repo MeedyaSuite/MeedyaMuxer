@@ -86,13 +86,35 @@ class JobTests(unittest.TestCase):
         self.assertTrue((Path(self.folder) / 'Out.fr.mks').is_file())
         self.assertEqual(os.listdir(trash), ['Film.mkv'])
 
-    # S2: a taken subtitle name stops a package job and the original is NOT trashed.
-    def test_package_job_with_a_different_subtitle_in_the_way_keeps_the_source(self):
+    # S2 (changed by D-556): a person's different file of the subtitle name does NOT stop a package job. Ours takes the next number, both files
+    # stay, and the original is moved to the Trash as usual (the subtitle files were placed).
+    def test_package_job_with_a_different_subtitle_in_the_way_numbers_ours(self):
         (Path(self.folder) / 'Out.fr.mks').write_bytes(b'someone elses file')
         failures, _, trash = run_job(self.folder, self.film, os.path.join(self.folder, 'Out.mp4'), package=True, trash_source_after_export=True)
+        self.assertEqual(failures, [])
+        self.assertEqual((Path(self.folder) / 'Out.fr.mks').read_bytes(), b'someone elses file')
+        self.assertTrue((Path(self.folder) / 'Out.fr.2.mks').is_file())
+        self.assertEqual(os.listdir(trash), ['Film.mkv'])
+
+    # A plain (not package) job still stops at the start when a different subtitle file is in the way, and nothing is moved to the Trash.
+    def test_plain_job_with_a_different_subtitle_in_the_way_is_refused(self):
+        (Path(self.folder) / 'Out.fr.mks').write_bytes(b'someone elses file')
+        failures, _, trash = run_job(self.folder, self.film, os.path.join(self.folder, 'Out.mp4'), trash_source_after_export=True)
         self.assertTrue(failures)
         self.assertTrue(os.path.isfile(self.film))
         self.assertEqual(os.listdir(trash), [])
+
+    # D (D-556): package, remove the MP4, package again when our own listed subtitle file now differs: the new one replaces it, no refusal.
+    def test_repackaging_with_a_changed_own_subtitle_file_replaces_it(self):
+        out = Path(self.folder) / 'Out.mp4'
+        failures, _, _ = run_job(self.folder, self.film, str(out), package=True)
+        self.assertEqual(failures, [])
+        out.unlink()
+        (Path(self.folder) / 'Out.fr.mks').write_bytes(b'an older rip')
+        failures, _, trash = run_job(self.folder, self.film, str(out), package=True)
+        self.assertEqual(failures, [])
+        self.assertNotEqual((Path(self.folder) / 'Out.fr.mks').read_bytes(), b'an older rip')
+        self.assertFalse((Path(self.folder) / 'Out.fr.2.mks').exists())
 
     # S2: the working folder kept for a replacing, trimming or packaging job is published under the DESTINATION's name, whatever the working
     # file was called ("Film_remux.mp4" while replacing "Film.mp4").
@@ -143,6 +165,53 @@ class JobTests(unittest.TestCase):
         self.assertTrue(worker.same_subtitle_file(Path(first), Path(second)))
         (Path(self.folder) / 'three.mks').write_bytes(b'not a subtitle')
         self.assertFalse(worker.same_subtitle_file(Path(first), Path(self.folder) / 'three.mks'))
+
+
+# Whole-job tests of the re-package cases (D-556) on a film with picture (PGS) subtitles: the first job makes Out.und.sup, and the second
+# job's source is the finished MP4, which cannot hold picture subtitles, so it makes none. Nothing may be sent to the Trash.
+class RepackageTests(unittest.TestCase):
+    # Make the picture-subtitle film once.
+    @classmethod
+    def setUpClass(cls):
+        import test_remux_trim as trim
+        cls.pictures = trim.PictureSubtitleTests
+        cls.pictures.setUpClass()
+        cls.source = str(cls.pictures.clip)
+
+    # Remove the film's folder.
+    @classmethod
+    def tearDownClass(cls):
+        cls.pictures.tearDownClass()
+
+    # A fresh temporary folder with a copy of the film as Film.mkv, removed afterwards.
+    def setUp(self):
+        self.folder = tempfile.mkdtemp(prefix='b104-repack-')
+        self.addCleanup(shutil.rmtree, self.folder, True)
+        self.film = os.path.join(self.folder, 'Film.mkv')
+        shutil.copy(self.source, self.film)
+
+    # A (D-556, data loss): packaging the finished MP4 in place makes no picture-subtitle files; the earlier ones are kept, not trashed.
+    def test_packaging_the_finished_mp4_in_place_keeps_its_subtitle_files(self):
+        out = Path(self.folder) / 'Out.mp4'
+        failures, _, _ = run_job(self.folder, self.film, str(out), package=True)
+        self.assertEqual(failures, [])
+        before = {name: (Path(self.folder) / name).read_bytes() for name in listing(self.folder) if name.startswith('Out.und.')}
+        self.assertTrue(before)
+        failures, _, trash = run_job(self.folder, str(out), str(out), package=True, overwrite=True)
+        self.assertEqual(failures, [])
+        self.assertEqual({name: (Path(self.folder) / name).read_bytes() for name in before}, before)
+        self.assertFalse([name for name in os.listdir(trash) if name.startswith('Out.und.')])
+
+    # B (D-556, data loss): MP4 packaged to MOV: the subtitle files stay, and the manifest still lists them.
+    def test_packaging_the_mp4_to_mov_keeps_the_subtitle_files(self):
+        out = Path(self.folder) / 'Out.mp4'
+        failures, _, _ = run_job(self.folder, self.film, str(out), package=True)
+        self.assertEqual(failures, [])
+        names = [name for name in listing(self.folder) if name.startswith('Out.und.')]
+        failures, _, trash = run_job(self.folder, str(out), os.path.join(self.folder, 'Out.mov'), package=True)
+        self.assertEqual(failures, [])
+        self.assertTrue(all((Path(self.folder) / name).is_file() for name in names))
+        self.assertFalse([name for name in os.listdir(trash) if name.startswith('Out.und.')])
 
 
 if __name__ == '__main__':
