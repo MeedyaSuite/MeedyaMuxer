@@ -757,6 +757,24 @@ Click **Chapters…** to edit the file's chapters (see **Chapter editor**). Clic
 - **Export Library Package…** saves a separate copy with sidecars.
 - **Look Up & Tag…** searches online catalogs and saves a tagged copy.
 - **Look Up & Tag Several Files…** does the same for many files at once, as jobs in the queue (see below).
+- **Look Up & Tag in a Window…** does the same search in one window instead of a chain of pop-up questions (see **The Look Up & Tag window** below).
+
+### The cover picture
+
+At the top of **File Metadata** the Metadata tab shows the file's cover picture, with its size and kind (a front picture in MP4 and MOV, an attached cover in MKV). **Replace…** asks for a PNG or JPEG file, **Remove** takes the cover out, and **Keep** puts things back as they were. Nothing is written until you save, with **Save Changes…**, **Export Library Package…** or **Add to Queue**, so you can still change your mind. A picture the app cannot use is refused at once in plain words: a kind that is not PNG or JPEG, a damaged file, or one longer than the cover limit in **Settings**, **Pictures** (5000 pixels on its longest side unless you changed it). The same size and safety checks run again when you save. If the file has no cover, **Replace…** adds one. There is no undo after saving; use **Export Library Package…** to keep the original untouched.
+
+### The Look Up & Tag window
+
+**Look Up & Tag in a Window…** opens one window for the whole look-up, so nothing pops up in a chain. It reads the file, searches the catalogs you ticked in **Settings**, **Catalogs**, and shows:
+
+- **Film or Episode** at the top. If a file that looks like a film has an episode in its name, the window asks in place whether to look it up as an episode.
+- **Catalogues**: each one with its tick and the words it searched. Change the words and press **Search Again** (or Return). A catalog that has no key yet says what it needs; one that fails (for example no network) says so on its own row and the others carry on.
+- **Which entry is this file?**: the entries found, one choice per catalog. An entry the app calls a sure match starts chosen; for a possible match nothing is chosen for you. You can also type a TMDB, IMDb or TheTVDB ID. A poster preview and a few facts show for each chosen entry, and **Add the TMDB age ratings** appears when a film has them.
+- **Pictures**: download the catalog's pictures, or choose your own file for poster, fanart, landscape or logo. Pictures already beside the file are kept.
+- **Extras**: remove the FLAC copy of the sound in an MP4 that also has an ALAC one (only when that is safe), and make seek previews.
+- **Save**: the folder (the file's own folder to start with), the name of the new package folder, and **Always use these catalogues from now on**, which makes your choice the standing one in Settings.
+
+**Save Tagged Copy** writes the tagged copy and its extra files into a new folder; your file is never changed. **Stop** ends the search or the save and removes an unfinished copy. **Close** (or Escape) closes the window; closing during a save asks first. The small preview pictures the window makes are deleted when the picture is loaded and again when the window closes or the save ends. The older **Look Up & Tag…** with its pop-up questions is still there until this window fully replaces it.
 
 ### Custom tags and headphone marks
 

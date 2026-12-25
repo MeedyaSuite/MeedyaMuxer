@@ -2284,6 +2284,8 @@ private struct MetadataEdits: Encodable {
     let replaceOriginal: Bool
     // Changed MeedyaMeta fields and sound marks (D-317), or nil when none changed.
     let meedyaMeta: CustomEdits?
+    // The cover picture request (D-544): remove or replace; nil (left out) for no change.
+    var cover: CoverRequest? = nil
 
     struct CustomEdits: Encodable {
         let file: [String: String]
@@ -5345,7 +5347,7 @@ final class Workflow: ObservableObject, ListUndoSource {
     }
 
     /// The remux worker script (remux_helper.py) inside the app bundle, or nil if the bundle lacks it.
-    private var engine: URL? {
+    fileprivate var engine: URL? {
         // Look up by resource name inside the running app's bundle.
         Bundle.main.url(forResource: "remux_helper", withExtension: "py")
     }
@@ -6023,7 +6025,8 @@ final class Workflow: ObservableObject, ListUndoSource {
                                   // per-track properties, destination and mode.
                                   trackProperties: trackProperties, destination: destination, replaceOriginal: replaceOriginal,
                                   meedyaMeta: custom.isEmpty && marks.isEmpty ? nil
-                                      : MetadataEdits.CustomEdits(file: custom, tracks: marks))
+                                      : MetadataEdits.CustomEdits(file: custom, tracks: marks),
+                                  cover: metadataDraft.cover.request)
         // Encode as JSON for the worker.
         guard let data = try? JSONEncoder().encode(edits) else {
             // Say so.
@@ -6207,6 +6210,13 @@ final class Workflow: ObservableObject, ListUndoSource {
                 metadataStatus = "Could not save the edits. See the Run Log below."
             }
         }
+    }
+
+    /// Opens the one-window Look Up & Tag for the file shown in the Metadata tab (D-537). The older pop-up route stays beside it.
+    func openLookUpWindow() {
+        // Only for a shown file and a worker that exists.
+        guard let script = engine, let source = metadataSource else { return }
+        LookUpWindows.show(source: source, script: script)
     }
 
     /// Run standalone catalog lookup and report whether its package was saved.
@@ -10483,6 +10493,8 @@ private final class MetadataDraft: ObservableObject {
     // Edited MeedyaMeta fields by field id, and edited sound marks by track id (D-317).
     @Published var custom: [String: String] = [:]
     @Published var marks: [String: String] = [:]
+    // What to do with the cover picture when saved (D-544); .keep is no change.
+    @Published var cover: CoverChoice = .keep
     // Track shown in the editor; "file" means the file-level fields.
     @Published var selectedTrack: String? = "file"
 
@@ -10497,13 +10509,14 @@ private final class MetadataDraft: ObservableObject {
         trackProperties = [:]
         custom = [:]
         marks = [:]
+        cover = .keep
         // Leave edit mode.
         editing = false
     }
 
     /// True when anything has been changed, so the save button can be enabled.
     var hasEdits: Bool {
-        !fields.isEmpty || !tracks.isEmpty || !trackProperties.isEmpty || !custom.isEmpty || !marks.isEmpty
+        !fields.isEmpty || !tracks.isEmpty || !trackProperties.isEmpty || !custom.isEmpty || !marks.isEmpty || cover.isChange
     }
 }
 
@@ -10634,6 +10647,8 @@ private struct MetadataEditor: View {
     let document: MetadataDocument
     // Observed so edits made by controls redraw the views that show them.
     @ObservedObject var draft: MetadataDraft
+    // Reads and shows the file's own cover picture (D-544).
+    @StateObject private var coverModel = CoverPictureModel()
 
     /// Makes a Binding for one field. Reading gives the edited value if there is one, otherwise the original. Writing stores
     /// the value, or removes the entry when it equals the original, so "changed back" counts as no change.
@@ -10899,6 +10914,12 @@ private struct MetadataEditor: View {
     var body: some View {
         // ScrollsWhenCramped is this app's own wrapper that scrolls only when needed.
         ScrollsWhenCramped(minimumHeight: 460) { content }
+            // Reads the file's own cover picture whenever a different file or a new version of it is shown (D-544).
+            .task(id: document.revision) {
+                if let source = workflow.metadataSource { coverModel.load(script: workflow.engine, source: source) }
+            }
+            // Stops a read that is still going when the tab closes.
+            .onDisappear { coverModel.cancel() }
     }
 
     /// Left: a list holding "File Metadata" and every track. Right: the fields of whatever is selected. Below: hints, progress,
@@ -10969,6 +10990,10 @@ private struct MetadataEditor: View {
                             if let mark = track.mark { markField(track, mark) }
                         // No track selected: show the file-level fields.
                         } else {
+                            // The file's cover picture, with Replace… and Remove (D-544).
+                            CoverPictureRow(model: coverModel, choice: $draft.cover, editing: draft.editing,
+                                            canChange: document.readOnlyReason == nil && !workflow.metadataLocked && !workflow.running,
+                                            beginEditing: { workflow.beginMetadataEditing(); return workflow.metadataDraft.editing })
                             // Heading is Episode or Movie, depending on what the lookup found.
                             Text(document.kind == "episode" ? "Episode" : "Movie").font(.headline)
                             // One row per descriptive field (title, plot, genres and so on).
@@ -11134,6 +11159,10 @@ private struct MetadataEditor: View {
                     Button("Look Up & Tag…", action: workflow.searchAndTag)
                         // Not for files the worker says are read-only, and not while a queue runs (it works at once).
                         .disabled(document.readOnlyReason != nil || workflow.running)
+                    // The same look-up in one window instead of a chain of pop-ups (D-537).
+                    Button("Look Up & Tag in a Window…", action: workflow.openLookUpWindow)
+                        .disabled(document.readOnlyReason != nil)
+                        .help("Search the catalogues, choose the match, pictures and save folder together in one window.")
                     // Queue the look-up and tag of several files at once (D-401).
                     LookUpSeveralButton(workflow: workflow)
                     // Open the chapter editor for this file, not for a remux.
