@@ -99,6 +99,25 @@ struct LookUpModelCheck {
         let none = (try? JSONSerialization.jsonObject(with: Data(LookUpRules.saveJob(source: "/m/Film.mkv", reply: reply, choices: choices).utf8))) as? [String: Any] ?? [:]
         expect(none["picks"] == nil && none["remember_catalogs"] == nil && none["add_tmdb_ratings"] == nil, "no entry chosen: no picks, no remember, no ratings")
 
+        // MARK: an ID already in the file never overwrites the entry the person picked (review S-1)
+        var held = LookUpChoices(); held.destination = "/out"; held.kind = "movie"; held.picks = picks
+        held.typedIDs = ["tmdb": "", "imdb": "tt1"]
+        let heldJob = (try? JSONSerialization.jsonObject(with: Data(LookUpRules.saveJob(source: "/m/Film.mkv", reply: reply, choices: held).utf8))) as? [String: Any] ?? [:]
+        expect(heldJob["ids"] == nil, "IDs left as the file has them are not sent, so the picked entry's ID wins (\(String(describing: heldJob["ids"])))")
+        held.typedIDs = ["tmdb": "", "imdb": "tt9"]
+        let heldJob2 = (try? JSONSerialization.jsonObject(with: Data(LookUpRules.saveJob(source: "/m/Film.mkv", reply: reply, choices: held).utf8))) as? [String: Any] ?? [:]
+        expect((heldJob2["ids"] as? [String: String]) == ["imdb": "tt9"], "only the ID the person changed is sent")
+        var untouched = LookUpChoices(); untouched.destination = "/out"; untouched.typedIDs = ["imdb": "tt1"]
+        expect(LookUpRules.canSave(reply: reply, choices: untouched, exists: { _ in false }).reason?.hasPrefix("Choose an entry") == true, "an ID the file already had is not a choice")
+
+        // MARK: a switch of kind drops the IDs the new kind has no box for (review S-2)
+        let afterSwitch = LookUpRules.typedIDsAfterSearch(["tmdb": "999", "tvdb": "5"], reply: reply)
+        expect(afterSwitch["tvdb"] == nil && afterSwitch["tmdb"] == "999" && afterSwitch["imdb"] == "tt1", "only IDs the reply offers stay; a missing box takes the file's own value (\(afterSwitch))")
+
+        // MARK: a queued save lists the cover (review S-3)
+        expect(CoverRules.queueNote(.keep) == nil && CoverRules.queueNote(.remove) == "Cover picture removed", "queue words for keep and remove")
+        expect(CoverRules.queueNote(.replace(path: "/p/new.jpg")) == "Cover picture replaced by “new.jpg”", "queue words for a replacement name the file")
+
         // MARK: Save is refused until it could work
         var plain = LookUpChoices(); plain.kind = "movie"; plain.destination = "/out"
         expect(LookUpRules.canSave(reply: nil, choices: plain, exists: { _ in false }).reason == "Search first.", "no search yet")

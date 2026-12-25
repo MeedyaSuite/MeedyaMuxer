@@ -60,6 +60,10 @@ final class LookUpSession: ObservableObject {
     // Which search is the current one.
     private var searchNumber = 0
 
+    // The answer to "use the episode named in the file name?" that the latest search answer was made with. A failed or stopped search
+    // puts it back, so a "yes" never stays on a kind the earlier answer did not have.
+    private var answerOfReply: Bool?
+
     /// Makes the session for one file.
     /// - Parameters:
     ///   - source: the video file.
@@ -94,9 +98,10 @@ final class LookUpSession: ObservableObject {
             guard !closed, mine == searchNumber else { return }
             // A failed or stopped search leaves the earlier answer and the kind it was for in place.
             if let reply { choices.kind = reply.kind }
-            guard !result.reply.stopped else { phase = reply == nil ? .idle : .ready; message = "Stopped."; return }
+            guard !result.reply.stopped else { undoUnansweredSearch(); phase = reply == nil ? .idle : .ready; message = "Stopped."; return }
             guard result.reply.status == 0, let data = result.answer("MEEDYA_CATALOG_SEARCH"),
                   let found = try? JSONDecoder().decode(LookUpSearchReply.self, from: data) else {
+                undoUnansweredSearch()
                 fail(LookUpRules.searchFailure(reason: EngineCall.failureReason(in: result.reply.lines)), lines: result.reply.lines)
                 phase = reply == nil ? .idle : .ready
                 return
@@ -105,11 +110,19 @@ final class LookUpSession: ObservableObject {
         }
     }
 
+    // After a failed or stopped search: the answer to the file-name question goes back to what the earlier answer was made with, and with
+    // no earlier answer the kind goes back to "not yet known", so a "yes" never stays on a kind that was not looked up.
+    private func undoUnansweredSearch() {
+        choices.useFilenameEpisode = answerOfReply
+        if reply == nil { choices.kind = nil }
+    }
+
     // Takes a new search answer: keeps what the person already chose where it is still offered, and starts with the sure entries.
     private func take(_ found: LookUpSearchReply) {
         let first = reply == nil
         reply = found
         choices.kind = found.kind
+        answerOfReply = choices.useFilenameEpisode
         if first {
             choices.destination = found.defaultDestination
             choices.previews = false
@@ -118,9 +131,10 @@ final class LookUpSession: ObservableObject {
         // Entries still on offer stay chosen; the rest are replaced by the sure ones.
         let offered = Set(found.candidates.map(\.id))
         var picks = choices.picks.filter { offered.contains($0.value) }
-        for (provider, id) in LookUpRules.defaultPicks(reply: found) where picks[provider] == nil { picks[provider] = id }
+        // A catalogue the person set to "Use none" stays at none.
+        for (provider, id) in LookUpRules.defaultPicks(reply: found) where picks[provider] == nil && !choices.declined.contains(provider) { picks[provider] = id }
         choices.picks = picks
-        for item in found.typedIDs where choices.typedIDs[item.provider] == nil { choices.typedIDs[item.provider] = item.current }
+        choices.typedIDs = LookUpRules.typedIDsAfterSearch(choices.typedIDs, reply: found)
         phase = .ready
         message = nil
         for candidate in LookUpRules.pickedCandidates(reply: found, choices: choices) { loadExtras(for: candidate) }
@@ -131,7 +145,7 @@ final class LookUpSession: ObservableObject {
     /// Chooses (or clears, with nil) the entry used from one catalogue. The entry's detail and poster are fetched.
     func choose(_ candidate: LookUpCandidate?, from provider: String) {
         choices.picks[provider] = candidate?.id
-        if let candidate { loadExtras(for: candidate) }
+        if let candidate { choices.declined.remove(provider); loadExtras(for: candidate) } else { choices.declined.insert(provider) }
     }
 
     /// Answers "use the episode named in the file name?" and searches again, in the same window.
@@ -139,6 +153,7 @@ final class LookUpSession: ObservableObject {
         choices.useFilenameEpisode = yes
         choices.kind = yes ? "episode" : "movie"
         choices.picks = [:]
+        choices.declined = []
         search()
     }
 
@@ -146,7 +161,10 @@ final class LookUpSession: ObservableObject {
     func switchKind(to kind: String) {
         guard kind != choices.kind else { return }
         choices.kind = kind
+        // A film is never given the file name's episode details, so an earlier "yes" no longer stands.
+        if kind == "movie" { choices.useFilenameEpisode = nil }
         choices.picks = [:]
+        choices.declined = []
         choices.ticked = nil
         choices.phrases = [:]
         details = [:]
@@ -228,17 +246,16 @@ final class LookUpSession: ObservableObject {
             // The preview folders end with the save, whatever came of it.
             deleteAllPreviews()
             guard !closed else { return }
-            if result.stopped {
-                phase = .ready
-                message = "Stopped. The unfinished copy was removed and your file is not changed."
-                return
-            }
             // "Always use these catalogues": only the worker's own line, carrying this run's token, changes Settings.
             if rememberKeys {
                 for line in result.lines where CatalogChoices.remember(line: line, token: token, in: UserDefaults.standard) { remembered = true }
             }
             // The worker's MEEDYA_SAVED line, with this run's token, names the folder it wrote.
-            if result.status == 0, let body = EngineCall.answer("MEEDYA_SAVED", token: token, in: result.lines) {
+            // The saved line is looked for first: a Stop pressed just as the package went into place still leaves a finished package.
+            if result.stopped && EngineCall.answer("MEEDYA_SAVED", token: token, in: result.lines) == nil {
+                phase = .ready
+                message = "Stopped. The unfinished copy was removed and your file is not changed."
+            } else if (result.status == 0 || result.stopped), let body = EngineCall.answer("MEEDYA_SAVED", token: token, in: result.lines) {
                 let path = String(decoding: body, as: UTF8.self)
                 phase = .saved(path)
                 message = remembered ? "Saved. These catalogues will be used automatically from now on." : "Saved."

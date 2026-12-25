@@ -167,6 +167,22 @@ struct JoinReviewCheck_ {
         _ = moved.answer("spk", option: 1)
         check(moved.receive(all, sequence: 2) && moved.selected("spk") == 1, "an answer that is still there is kept")
 
+        // An answer keeps its MEANING when the next check lists the answers in another order (review M-1): the chosen format is the same
+        // format wherever it now is, and an answer the person never touched follows the new recommendation.
+        var formats = JoinReviewCheck(); formats.sound = [question("fmt", [ReviewOption(label: "AC-3", reference: 1), ReviewOption(label: "FLAC", reference: 2), ReviewOption(label: "PCM", reference: 3)])]
+        var reordered = JoinReviewState(first: formats)
+        _ = reordered.answer("fmt", option: 1)
+        var shuffled = formats; shuffled.sound = [question("fmt", [ReviewOption(label: "PCM", reference: 3), ReviewOption(label: "AC-3", reference: 1), ReviewOption(label: "FLAC", reference: 2)])]
+        check(reordered.receive(shuffled, sequence: 2) && reordered.selected("fmt") == 2 && shuffled.sound[0].options[2].reference == 2, "a re-ordered list keeps the chosen format (was position 1, now position 2, still FLAC)")
+        var dropped = formats; dropped.sound = [question("fmt", [ReviewOption(label: "AC-3", reference: 1), ReviewOption(label: "PCM", reference: 3)])]
+        var gone = JoinReviewState(first: formats)
+        _ = gone.answer("fmt", option: 1)
+        check(gone.receive(dropped, sequence: 2) && gone.selected("fmt") == 0, "a format that is no longer offered falls back to the preselected one")
+        var untouched = JoinReviewState(first: formats)
+        var better = formats; better.sound = [ReviewQuestion(id: "fmt", prompt: "fmt", options: [ReviewOption(label: "AC-3", reference: 1), ReviewOption(label: "FLAC", reference: 2)], recommended: 1, preselected: 1)]
+        _ = untouched.recheck()
+        check(untouched.receive(better, sequence: 2) && untouched.selected("fmt") == 1, "an answer the person never changed follows the new recommendation")
+
         // Notices that a track is left out are shown and agreed with the lost details, but are never sent as agreed items (build 102, J9).
         var notices = JoinReviewCheck(); notices.leftOut = ["Subtitle track 3 is left out."]
         var leftState = JoinReviewState(first: notices)

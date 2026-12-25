@@ -371,8 +371,14 @@ class EveryLaunchTests(unittest.TestCase):
                 start = text.rfind('func ', 0, found.start())
                 end = text.find('\n    func ', found.end())
                 body = text[start:end if end != -1 else len(text)]
+                # EngineCall's launch uses its own shared wrapper, which is itself checked below (it must start from the choice).
+                wrapper = path.name == 'EngineCall.swift' and 'worker.environment = environment()' in body
                 self.assertTrue('FFmpegChoiceSetting.workerBase' in body or 'workerEnvironment(' in body or
-                                'environment(mediaInfo' in body, f'{path.name} near offset {found.start()} starts the worker without the FFmpeg choice')
+                                'environment(mediaInfo' in body or wrapper, f'{path.name} near offset {found.start()} starts the worker without the FFmpeg choice')
+        # The wrapper itself starts from the FFmpeg choice (so every EngineCall launch carries it).
+        engine = (ROOT / 'src' / 'apple' / 'EngineCall.swift').read_text(encoding='utf-8')
+        wrapper_body = engine.split('static func environment() -> [String: String] {')[1].split('\n    }')[0]
+        self.assertIn('var environment = FFmpegChoiceSetting.workerBase()', wrapper_body)
         self.assertGreaterEqual(launches, 8)
 
 

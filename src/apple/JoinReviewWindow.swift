@@ -117,14 +117,15 @@ final class JoinReviewModel: ObservableObject, Identifiable {
         Task { [self] in
             while decided == nil, state.isChecking {
                 let sequence = state.requested
-                let result = await recheck(state.answers)
+                let sent = state.answers
+                let result = await recheck(sent)
                 guard decided == nil else { break }
                 // A Stop pressed elsewhere ends the review quietly.
                 if stopWasPressed() { settle(.cancel); break }
                 switch result {
                 case .refused(let refusal): settle(.refused(refusal))
                 // A result that is not the latest asked for is ignored by the state (and the loop asks again for the latest).
-                case .check(let check): _ = state.receive(check, sequence: sequence)
+                case .check(let check): _ = state.receive(check, sequence: sequence, sent: sent)
                 }
             }
             pumping = false

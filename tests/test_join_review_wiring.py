@@ -54,7 +54,7 @@ class Window(unittest.TestCase):
         for entry in ('func choose(', 'func setTick(', 'func join(', 'func useMKV(', 'func cancel('):
             self.assertIn('guard decided == nil', function(WINDOW, entry))
         # Only the latest check's result is taken (the state drops a stale one).
-        self.assertIn('state.receive(check, sequence: sequence)', WINDOW)
+        self.assertIn('state.receive(check, sequence: sequence, sent: sent)', WINDOW)
 
     # Scenario: every control and the window itself have VoiceOver labels, and VoiceOver is told when a check ends.
     def test_voiceover(self):

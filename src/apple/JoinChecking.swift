@@ -235,26 +235,37 @@ typealias JoinWorkerRunner = @MainActor (_ arguments: [String], _ name: String) 
 
 /// A Stop button's hold on a check that runs in its own process. `request()` marks the check as stopped and ends the process if it
 /// is already running; a process attached afterwards is ended at once, so a Stop pressed before the worker starts is never lost.
-final class SeparateStop {
+final class SeparateStop: @unchecked Sendable {
+    // Guards the two fields below: Stop is pressed on the main thread while the worker is attached or let go on another.
+    private let lock = NSLock()
     // The worker, once started.
     private var process: Process?
     // True once Stop was pressed.
-    private(set) var requested = false
+    private var wasRequested = false
+
+    /// True once Stop was pressed.
+    var requested: Bool { lock.lock(); defer { lock.unlock() }; return wasRequested }
 
     /// Presses Stop: ends the worker if it is running.
     func request() {
-        requested = true
-        if let process, process.isRunning { process.terminate() }
+        lock.lock()
+        wasRequested = true
+        let running = process
+        lock.unlock()
+        if let running, running.isRunning { running.terminate() }
     }
 
     /// Hands over the started worker; ends it at once if Stop was already pressed.
     func attach(_ worker: Process) {
+        lock.lock()
         process = worker
-        if requested, worker.isRunning { worker.terminate() }
+        let stopNow = wasRequested
+        lock.unlock()
+        if stopNow, worker.isRunning { worker.terminate() }
     }
 
     /// Lets go of the worker once it has ended.
-    func detach() { process = nil }
+    func detach() { lock.lock(); process = nil; lock.unlock() }
 }
 
 // MARK: The worker's lines

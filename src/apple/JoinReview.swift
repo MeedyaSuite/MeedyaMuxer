@@ -79,6 +79,11 @@ struct ReviewOption: Equatable {
     var losses: [LossItem] = []
     /// A longer explanation shown under the question while this answer is chosen (empty when there is none).
     var detail = ""
+    /// The worker's own number for this answer (the clip's track, or the format to convert to), or nil when it has none.
+    var reference: Int? = nil
+
+    /// What makes this answer the same answer in the next check, even when the list is in another order: the worker's number, else the words.
+    var key: String { reference.map { "reference \($0)" } ?? "label \(label)" }
 }
 
 /// One question of the window (a pairing, a speaker layout or a sound format).
@@ -135,6 +140,8 @@ struct JoinReviewState: Equatable {
     private(set) var check: JoinReviewCheck
     /// The chosen position for each question, by the question's id.
     private(set) var answers: [String: Int] = [:]
+    /// The questions whose answer the person changed (an answer they never touched follows the new recommendation).
+    private(set) var changed: Set<String> = []
     /// The ticks that are on.
     private(set) var ticks: Set<JoinReviewTick> = []
     /// The sequence number of the latest check asked for.
@@ -147,7 +154,7 @@ struct JoinReviewState: Equatable {
         self.check = check
         requested = 1
         received = 1
-        answers = Self.reconciled(old: [:], questions: check.questions)
+        answers = Self.reconciled(meant: [:], questions: check.questions)
     }
 
     /// Whether a newer check has been asked for and has not come back yet.
@@ -257,6 +264,7 @@ struct JoinReviewState: Equatable {
               answers[questionID] != option else { return nil }
         let before = covered
         answers[questionID] = option
+        changed.insert(questionID)
         clearChanged(from: before)
         requested += 1
         return requested
@@ -277,19 +285,42 @@ struct JoinReviewState: Equatable {
         // Only the latest request counts: a slower, older answer must never overwrite a newer one.
         guard sequence == requested, sequence > received else { return false }
         let before = covered
-        check = result
         received = sequence
-        answers = Self.reconciled(old: answers, questions: result.questions)
+        // What each earlier answer meant, so a list in a new order keeps the meaning of the answer, not its position.
+        var meant: [String: String] = [:]
+        for question in check.questions {
+            if let picked = answers[question.id], changed.contains(question.id), question.options.indices.contains(picked) { meant[question.id] = question.options[picked].key }
+        }
+        check = result
+        answers = Self.reconciled(meant: meant, questions: result.questions)
+        changed = changed.filter { meant[$0] != nil && answers[$0] != nil }
         clearChanged(from: before)
         return true
     }
 
-    /// Answers for a new set of questions: the earlier answer where the same question is still there with that answer in range, else its preselected one.
-    private static func reconciled(old: [String: Int], questions: [ReviewQuestion]) -> [String: Int] {
+    /// Takes a check result like `receive`, and also asks for one more check when the answers moved while the list was re-ordered, because the
+    /// drift and the Join button were worked out for the answers that were sent, not for these (a chosen sound answer keeps its meaning, but not its place).
+    /// - Parameters:
+    ///   - result: the check.
+    ///   - sequence: the number `answer` or `recheck` gave when the check was asked for.
+    ///   - sent: the answers the check was run for.
+    /// - Returns: true when the result was taken.
+    mutating func receive(_ result: JoinReviewCheck, sequence: Int, sent: [String: Int]) -> Bool {
+        guard receive(result, sequence: sequence) else { return false }
+        if answers != sent { _ = recheck() }
+        return true
+    }
+
+    /// Answers for a new set of questions: where the person chose an answer, the same answer (found by its worker number or words, wherever
+    /// it now is in the list) if it is still offered; otherwise the new question's preselected answer.
+    /// - Parameters:
+    ///   - meant: question id → the key of the answer the person chose.
+    ///   - questions: the new questions.
+    private static func reconciled(meant: [String: String], questions: [ReviewQuestion]) -> [String: Int] {
         var result: [String: Int] = [:]
         for question in questions {
-            if let earlier = old[question.id], question.options.indices.contains(earlier) {
-                result[question.id] = earlier
+            if let key = meant[question.id], let place = question.options.firstIndex(where: { $0.key == key }) {
+                result[question.id] = place
             } else {
                 // A preselected position that is not there falls back to the first answer.
                 result[question.id] = question.options.indices.contains(question.preselected) ? question.preselected : 0

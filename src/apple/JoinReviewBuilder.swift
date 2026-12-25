@@ -49,7 +49,7 @@ enum JoinReviewBuilder {
                 // The position of the worker's own suggestion among the choices (the first when it is not listed).
                 let place = cell.choices.firstIndex { $0.index == cell.selected } ?? 0
                 made.append(ReviewQuestion(id: pairingID(row: row, clip: clip), prompt: "Clip \(clip + 1): \(name)",
-                                           options: cell.choices.map { ReviewOption(label: $0.label) },
+                                           options: cell.choices.map { ReviewOption(label: $0.label, reference: $0.index) },
                                            recommended: place, preselected: place, group: heading))
             }
         }
@@ -70,7 +70,7 @@ enum JoinReviewBuilder {
 
     /// One answer of the worker, as a window answer.
     private static func option(_ choice: JoinCheck.Option) -> ReviewOption {
-        ReviewOption(label: choice.title, losses: choice.losses?.value ?? [], detail: choice.summary + " " + choice.detail)
+        ReviewOption(label: choice.title, losses: choice.losses?.value ?? [], detail: choice.summary + " " + choice.detail, reference: choice.reference)
     }
 
     /// The questions about how to make differing sound match: one for each differing track when two or more differ, otherwise one for the
