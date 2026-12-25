@@ -8491,11 +8491,12 @@ final class Workflow: ObservableObject, ListUndoSource {
             // and Run Log are not touched.
             joinChecking = true
             joinInformation = []
+            JoinNotifier.shared.cancelled = false
         } else {
             // Clear any stop request left over from an earlier job so this one is not stopped at once.
             clearStop()
-            // Ask macOS for notification permission now, so the "Join finished" notice can appear later.
-            prepareNotifications()
+            // A new join: notification permission is asked lazily, the first time an alert would show (D-538).
+            JoinNotifier.shared.beginJoin()
             // Mark the app busy so other actions are disabled and a second job cannot start.
             running = true
             // Mark that this particular busy job is a join (the progress view shows join-specific text).
@@ -8773,6 +8774,9 @@ final class Workflow: ObservableObject, ListUndoSource {
         let box = JoinRefusalRules.box(reason: refusal.reason, kind: refusal.kind.rawValue,
                                        useMKV: JoinRefusalRules.offersMKV(workerSaysMKV: refusal.useMKV, format: joinFormat))
         refusalBoxToShow = box
+        // Said while another app is in front (D-538); a stop the person asked for says nothing.
+        JoinNotifier.shared.cancelled = stopRequested
+        JoinNotifier.shared.tell(.couldNotBeJoined, name: joiningName, reason: refusal.reason)
         stopJoin(refusal.status)
     }
 
@@ -8991,6 +8995,8 @@ final class Workflow: ObservableObject, ListUndoSource {
     /// Output: one dictionary per row with type, template and the chosen source track tag per clip.
     /// Show which track of each clip makes up each output track, and let the user change it.
     private func choosePairing(_ pairing: JoinCheck.Pairing) -> [[String: Any]]? {
+        // A question is about to wait for the person: say so if another app is in front (D-538).
+        JoinNotifier.shared.tell(.needsAnswer, name: joiningName)
         // The most the sheet may measure on this screen (visible area less a margin), so it can never run off the screen.
         let room = SheetSizing.largest(on: SheetSizing.screenSize())
         // Points the alert itself uses around the table (its padding and icon column), so the table is sized to what is left.
@@ -9117,6 +9123,8 @@ final class Workflow: ObservableObject, ListUndoSource {
     /// "mix", or nil when cancelled.
     /// Ask how clips with different speaker layouts share one track.
     private func chooseSpeakers(matrix: [String] = []) -> String? {
+        // A question is about to wait for the person: say so if another app is in front (D-538).
+        JoinNotifier.shared.tell(.needsAnswer, name: joiningName)
         // Standard macOS alert dialog.
         let alert = NSAlert()
         // Title.
@@ -9151,6 +9159,8 @@ final class Workflow: ObservableObject, ListUndoSource {
     /// Show what the joined file would not keep, before the join starts. Joining never moves or replaces a clip, so
     /// the remembered choice for cosmetic details does not apply here: it always asks.
     private func approveJoinLosses(_ losses: [LossItem], others: [String], format: String, keepsAll: [String]?) -> Bool {
+        // A question is about to wait for the person: say so if another app is in front (D-538).
+        JoinNotifier.shared.tell(.needsAnswer, name: joiningName)
         // Upper-case format name for the message ("MKV").
         let name = format.uppercased()
         // Different first sentence depending on whether details or whole tracks are lost.
@@ -9179,6 +9189,8 @@ final class Workflow: ObservableObject, ListUndoSource {
     /// Older-worker fallback dialog: shows plain notices and asks Continue or Cancel. Returns true to continue.
     /// Anything the output would not carry needs approval first (for a worker that does not list the details).
     private func approveLeftOut(_ notices: [String]) -> Bool {
+        // A question is about to wait for the person: say so if another app is in front (D-538).
+        JoinNotifier.shared.tell(.needsAnswer, name: joiningName)
         // Standard alert.
         let alert = NSAlert()
         // Title.
@@ -9201,6 +9213,8 @@ final class Workflow: ObservableObject, ListUndoSource {
     /// Shows how far the sound may be from its pictures and asks whether to join anyway. Input: the drifts to agree to. Output: the answer.
     /// Return does not choose "Join anyway"; it needs a deliberate click.
     private func approveSoundDrift(_ items: [JoinSoundDrift.Item]) -> DriftAnswer {
+        // A question is about to wait for the person: say so if another app is in front (D-538).
+        JoinNotifier.shared.tell(.needsAnswer, name: joiningName)
         // Standard alert.
         let alert = NSAlert()
         // Plain title.
@@ -9225,6 +9239,8 @@ final class Workflow: ObservableObject, ListUndoSource {
     /// Input: one message per clip. Returns true to continue.
     /// A start the person expected to be exact cannot be: ask before a long join, not after it.
     private func approveKeyframeStarts(_ lines: [String]) -> Bool {
+        // A question is about to wait for the person: say so if another app is in front (D-538).
+        JoinNotifier.shared.tell(.needsAnswer, name: joiningName)
         // Standard alert.
         let alert = NSAlert()
         // Singular or plural title.
@@ -9267,6 +9283,8 @@ final class Workflow: ObservableObject, ListUndoSource {
     /// Nothing is converted without this approval.
     /// Ask how to make the audio match. Nothing is converted without this approval.
     private func chooseAudioConversion(_ choices: [JoinCheck.Option], differences: [String]) -> JoinCheck.Option? {
+        // A question is about to wait for the person: say so if another app is in front (D-538).
+        JoinNotifier.shared.tell(.needsAnswer, name: joiningName)
         // ConversionPrompt builds the dialog and records the selected option; the Setting chooses which radio is on first and the
         // worker's "Not offered" lines say why other answers are missing.
         let prompt = ConversionPrompt(choices, notOffered: JoinAudioChoice.notOffered(from: differences),
@@ -9281,6 +9299,8 @@ final class Workflow: ObservableObject, ListUndoSource {
     /// Asks what each differing sound track becomes (two or more tracks). Returns each track with its chosen answer, or nil on cancel.
     /// Nothing is converted without this approval.
     private func chooseTrackConversions(_ tracks: [JoinCheck.TrackChoice]) -> [(track: JoinCheck.TrackChoice, option: JoinCheck.Option)]? {
+        // A question is about to wait for the person: say so if another app is in front (D-538).
+        JoinNotifier.shared.tell(.needsAnswer, name: joiningName)
         // TrackConversionPrompt builds the box; the Setting chooses what each menu shows first.
         let prompt = TrackConversionPrompt(tracks, preselect: UserDefaults.standard.string(forKey: JoinAudioChoice.key))
         // Cancel gives nil.
@@ -9508,8 +9528,8 @@ final class Workflow: ObservableObject, ListUndoSource {
         let aloneJoin = aloneKind == .join
         // Clear any stop request left from an earlier run.
         clearStop()
-        // Ask for notification permission up front so the finished notice can show.
-        prepareNotifications()
+        // Ask for notification permission up front so the finished notice can show (a lone join asks lazily instead, D-538).
+        if aloneKind != .join { prepareNotifications() }
         // Mark the app as busy.
         running = true
         // The job shown as running; nil until the loop picks one.
@@ -9578,6 +9598,8 @@ final class Workflow: ObservableObject, ListUndoSource {
                 let jobClock = Date()
                 appendToTranscript(JobBanner.start(number: jobNumber, of: jobTotal, name: job.name, kind: job.kind, at: jobClock))
                 // How the job ended, for the closing line.
+                // A join's alerts start afresh (D-538).
+                if job.jobKind == .join { JoinNotifier.shared.beginJoin() }
                 var outcome = JobBanner.Outcome.failed
                 // Start time for elapsed and remaining estimates.
                 jobStartedAt = .now
@@ -9758,6 +9780,18 @@ final class Workflow: ObservableObject, ListUndoSource {
                 // The closing line of this job's banner.
                 appendToTranscript(JobBanner.finish(number: jobNumber, of: jobTotal, outcome: outcome,
                                                     seconds: Date().timeIntervalSince(jobClock), logPath: workerLogPath))
+                // A join that ended says so while another app is in front (D-538): finished, stopped for the person to look at, or failed.
+                // Nothing is said about a join the person stopped.
+                if job.jobKind == .join {
+                    let notifier = JoinNotifier.shared
+                    notifier.cancelled = stopped || stopRequested || outcome == .stopped
+                    switch outcome {
+                    case .done: notifier.tell(.finished, name: job.name, savedPath: job.folder.appendingPathComponent(job.outputName).path)
+                    case .stoppedForReview: notifier.tell(.needsAnswer, name: job.name)
+                    case .failed: notifier.tell(.couldNotBeJoined, name: job.name, reason: recheckFailure ?? FailureReason.sentence(fromLine: lastFailedLine))
+                    default: break
+                    }
+                }
                 // No job is running now.
                 activeJob = nil
                 // A job that finished and saved no longer needs its chapter pictures; they are let go unless an edit or another job still uses them (#553 item 1, #558 item 6).
@@ -9830,9 +9864,8 @@ final class Workflow: ObservableObject, ListUndoSource {
             // The user is at the app when they press Stop.
             // Notify only when the run was not stopped by the user.
             if !stopped {
-                if aloneJoin {
-                    announce(failures == 0 && reviews == 0 ? "Join finished" : "Join failed", alone[0].name)
-                } else {
+                // A lone join was already announced above by the join alerts (D-538).
+                if !aloneJoin {
                     announce(includesWaiting ? "Queue finished" : "MeedyaMuxer", status)
                 }
             }
@@ -10723,6 +10756,102 @@ final class InstallAlerts: InstallQuestions {
     }
 }
 
+/// Posts the join alerts (D-538): a notification and a Dock bounce when a join finishes, fails or needs an answer while another
+/// app is in front. The words and the "when" come from `JoinAlerts`; this class only does what that says.
+@MainActor
+final class JoinNotifier: NSObject, UNUserNotificationCenterDelegate {
+    /// The one notifier.
+    static let shared = JoinNotifier()
+    /// The kinds already posted for the join now running, so each is posted once.
+    private var sent: Set<JoinAlertKind> = []
+    /// Whether the person stopped this join (nothing is said about a join they cancelled).
+    var cancelled = false
+
+    /// A new join starts: forget what was posted for the last one.
+    func beginJoin() { sent = []; cancelled = false }
+
+    /// Sets this class up as the notification delegate and registers the Show in Finder button. Called once at launch.
+    func install() {
+        // Notifications need a real app bundle.
+        guard Bundle.main.bundleIdentifier != nil else { return }
+        let center = UNUserNotificationCenter.current()
+        center.delegate = self
+        let show = UNNotificationAction(identifier: JoinAlerts.showActionID, title: JoinAlerts.showInFinderTitle, options: [.foreground])
+        center.setNotificationCategories([UNNotificationCategory(identifier: JoinAlerts.finishedCategory, actions: [show],
+                                                                 intentIdentifiers: [], options: [])])
+    }
+
+    /// Says something about the join if the rules allow it: bounces the Dock icon and posts a notification.
+    /// - Parameters match `JoinAlerts.alert`; the app being in front and the cancel flag are read here.
+    func tell(_ kind: JoinAlertKind, name: String? = nil, reason: String? = nil, savedPath: String? = nil) {
+        let exists = savedPath.map { FileManager.default.fileExists(atPath: $0) } ?? true
+        guard let alert = JoinAlerts.alert(kind: kind, name: name, reason: reason, savedPath: savedPath, fileExists: exists,
+                                           appIsActive: NSApplication.shared.isActive, cancelled: cancelled, alreadySent: sent) else { return }
+        sent.insert(kind)
+        // The Dock bounce never depends on permission.
+        switch alert.bounce {
+        case .none: break
+        case .untilAttended: NSApplication.shared.requestUserAttention(.criticalRequest)
+        case .once: NSApplication.shared.requestUserAttention(.informationalRequest)
+        }
+        // No notification without a bundle identifier.
+        guard Bundle.main.bundleIdentifier != nil else { return }
+        let content = UNMutableNotificationContent()
+        content.title = InstanceSlots.notificationPrefix(number: ThisCopy.number) + alert.title
+        content.body = alert.body
+        content.sound = .default
+        if let path = alert.revealPath {
+            content.categoryIdentifier = JoinAlerts.finishedCategory
+            content.userInfo = [JoinAlerts.pathKey: path]
+        }
+        let request = UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil)
+        let center = UNUserNotificationCenter.current()
+        // Permission is asked the first time an alert would show, and never holds the job up.
+        center.getNotificationSettings { settings in
+            let allowed = settings.authorizationStatus == .authorized || settings.authorizationStatus == .provisional
+            switch JoinAlerts.permissionStep(authorized: allowed, undecided: settings.authorizationStatus == .notDetermined) {
+            case .post: center.add(request)
+            case .askThenPost:
+                center.requestAuthorization(options: [.alert, .sound]) { granted, _ in if granted { center.add(request) } }
+            case .silent: break
+            }
+        }
+    }
+
+    /// The person pressed Show in Finder (or the notice itself) on a finished notice: the file is shown, or its folder, or a sentence says both are gone.
+    nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse,
+                                            withCompletionHandler completionHandler: @escaping () -> Void) {
+        let path = response.notification.request.content.userInfo[JoinAlerts.pathKey] as? String
+        DispatchQueue.main.async {
+            if let path { MainActor.assumeIsolated { Self.show(path) } }
+            completionHandler()
+        }
+    }
+
+    /// Reveals the saved file, opens its folder when the file has gone, or says nothing is left.
+    private static func show(_ path: String) {
+        let manager = FileManager.default
+        let folder = (path as NSString).deletingLastPathComponent
+        let folderThere = { var isFolder: ObjCBool = false; return manager.fileExists(atPath: folder, isDirectory: &isFolder) && isFolder.boolValue }()
+        switch JoinAlerts.finderAction(fileExists: manager.fileExists(atPath: path), folderExists: folderThere) {
+        case .revealFile: NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)])
+        case .openFolder:
+            NSWorkspace.shared.open(URL(fileURLWithPath: folder))
+            informAboutGone(path, folderThere: true)
+        case .nothingToShow: informAboutGone(path, folderThere: false)
+        }
+    }
+
+    /// Tells the person the joined file has gone, in a window.
+    private static func informAboutGone(_ path: String, folderThere: Bool) {
+        let alert = NSAlert()
+        alert.messageText = "The joined file has gone"
+        alert.informativeText = JoinAlerts.goneMessage(path: path, folderExists: folderThere)
+        alert.addButton(withTitle: "OK")
+        alert.runModal()
+    }
+}
+
 /// Handles app termination while work is running.
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
@@ -10739,6 +10868,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 // Bring back the waiting queue of last time, waiting and never started (D-315).
                 // End any Live Activity a crashed earlier run left on screen (D-440).
                 LiveActivityBridge.shared.endLeftovers()
+                // Join alerts: the notification delegate and the Show in Finder button (D-538).
+                JoinNotifier.shared.install()
                 Workflow.shared.restoreSavedQueue()
                 // Look for temporary files an earlier run may have left behind.
                 // Another copy's running job owns files that would look left over (D-326).

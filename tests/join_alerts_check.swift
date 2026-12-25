@@ -62,6 +62,12 @@ struct JoinAlertsCheck {
         check(JoinAlerts.goneMessage(path: "/a/b.mkv", folderExists: false) == "The joined file and its folder have gone from /a/b.mkv.", "gone message without folder")
         check(JoinAlerts.showInFinderTitle == "Show in Finder", "button title")
 
+        // Permission: ask lazily, never block, silent when refused.
+        check(JoinAlerts.permissionStep(authorized: true, undecided: false) == .post, "allowed posts")
+        check(JoinAlerts.permissionStep(authorized: false, undecided: true) == .askThenPost, "first time asks")
+        check(JoinAlerts.permissionStep(authorized: false, undecided: false) == .silent, "refused is silent")
+        check(JoinAlerts.pathKey == "joinSavedPath" && !JoinAlerts.finishedCategory.isEmpty && !JoinAlerts.showActionID.isEmpty, "keys")
+
         // Report.
         print(failures == 0 ? "DONE" : "FAILURES: \(failures)")
         exit(failures == 0 ? 0 : 1)

@@ -51,6 +51,16 @@ enum JoinFinderAction: Equatable {
     case nothingToShow
 }
 
+/// What to do about macOS permission when an alert is due.
+enum JoinPermissionStep: Equatable {
+    /// Permission is given: post the notification.
+    case post
+    /// The person has not been asked yet: ask now (the first time an alert would show), then post if they agree.
+    case askThenPost
+    /// Permission was refused: post nothing; the Dock bounce alone says it.
+    case silent
+}
+
 /// The rules, grouped in one caseless enum so no value is made by mistake.
 enum JoinAlerts {
     /// The longest reason put in a notification, in characters.
@@ -118,6 +128,21 @@ enum JoinAlerts {
     static func goneMessage(path: String, folderExists: Bool) -> String {
         folderExists ? "The joined file has gone from \(path), so its folder is shown instead." : "The joined file and its folder have gone from \(path)."
     }
+
+    /// What to do about notification permission, given what macOS says. A job never waits on this: the Dock bounce happens either way.
+    /// - Parameters:
+    ///   - authorized: macOS has allowed notifications (fully or provisionally).
+    ///   - undecided: macOS has not been asked yet.
+    static func permissionStep(authorized: Bool, undecided: Bool) -> JoinPermissionStep {
+        authorized ? .post : (undecided ? .askThenPost : .silent)
+    }
+
+    /// The key under which a finished notice carries the saved file's path, so the Show in Finder button can find it.
+    static let pathKey = "joinSavedPath"
+    /// The notification category of a finished notice (it carries the Show in Finder button).
+    static let finishedCategory = "meedyamuxer.join.finished"
+    /// The identifier of the Show in Finder action.
+    static let showActionID = "meedyamuxer.join.showInFinder"
 
     /// The title of the action button on a finished notice.
     static let showInFinderTitle = "Show in Finder"
