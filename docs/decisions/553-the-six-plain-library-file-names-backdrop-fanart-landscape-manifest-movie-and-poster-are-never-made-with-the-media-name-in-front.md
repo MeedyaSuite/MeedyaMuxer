@@ -9,6 +9,6 @@
 **Where:** `package` (picture list), `media_name_prefixed`, `folder_is_own`, `retired_names` and `publish_flat_package` in `src/engine/library_metadata.py`; `tests/test_plain_library_names.py`; the "Where files go" part of `docs/USER_GUIDE.md`.
 **Refines:** [D-375](375-season-artwork-is-named-for-the-season-and-sidecar-artwork-is-never-shrunk-and-is-fetched-at-full-size.md) (its media-name prefix on artwork), [D-395](395-processing-a-file-again-replaces-its-own-earlier-sidecars-with-the-old-ones-kept-until-it-has-worked-and-a-failed-publish-keeps-the-package.md) (what counts as this title's own earlier file), [D-259](259-the-library-package-keeps-writing-its-manifest-json-unchanged-beside-the-new-meedyameta-file.md) (the manifest's name).
 **Supersedes:** none.
-**Refined by:** [D-555](555-a-plain-library-file-is-this-titles-own-only-when-provable-subtitle-files-never-replace-a-persons-file-and-a-name-clash-stops-the-job-at-the-start.md)
+**Refined by:** [D-555](555-a-plain-library-file-is-this-titles-own-only-when-provable-subtitle-files-never-replace-a-persons-file-and-a-name-clash-stops-the-job-at-the-start.md), [D-559](559-the-poster-alias-is-the-plain-folder-jpg-and-the-media-named-folder-and-poster-copies-are-no-longer-made.md) (adds `folder.jpg` as a seventh plain name and drops the `<name>.jpg` poster copy)
 
 **Issue:** [#568](https://github.com/MeedyaSuite/MeedyaMuxer/issues/568)

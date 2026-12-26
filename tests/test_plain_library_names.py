@@ -37,12 +37,12 @@ SIX = ('backdrop', 'fanart', 'landscape', 'manifest', 'movie', 'poster')
 class NameRuleTests(unittest.TestCase):
     # The checker for the banned names.
     def test_media_name_in_front_of_a_plain_name_is_recognised(self):
-        for role, ending in (('backdrop', 'jpg'), ('fanart', 'png'), ('landscape', 'jpg'), ('manifest', 'json'), ('movie', 'nfo'), ('poster', 'jpeg')):
+        for role, ending in (('folder', 'jpg'), ('backdrop', 'jpg'), ('fanart', 'png'), ('landscape', 'jpg'), ('manifest', 'json'), ('movie', 'nfo'), ('poster', 'jpeg')):
             for separator in ('-', '.', '_'):
                 with self.subTest(role=role, separator=separator):
                     self.assertTrue(library.media_name_prefixed(f'{STEM}{separator}{role}.{ending}', STEM))
         # The plain names, the poster copy, the NFO and another title's names are not.
-        for name in ('poster.jpg', 'manifest.json', 'movie.nfo', f'{STEM}.jpg', f'{STEM}.nfo', f'{STEM}-logo.png', 'Other-poster.jpg'):
+        for name in ('poster.jpg', 'folder.jpg', 'manifest.json', 'movie.nfo', f'{STEM}.jpg', f'{STEM}.nfo', f'{STEM}-logo.png', 'Other-poster.jpg'):
             with self.subTest(name=name):
                 self.assertFalse(library.media_name_prefixed(name, STEM))
 
@@ -74,7 +74,7 @@ class FlatPublishTests(unittest.TestCase):
         # A fresh staging folder.
         stage = Path(tempfile.mkdtemp(dir=self.root))
         # The files the package writes now: no media-name copies of the six names.
-        art = ['poster.jpg', 'fanart.jpg', 'landscape.jpg', 'backdrop.jpg', f'{Path(media).stem}.jpg']
+        art = ['poster.jpg', 'folder.jpg', 'fanart.jpg', 'landscape.jpg', 'backdrop.jpg']
         # Write them.
         for name in art + [f'{Path(media).stem}.nfo']:
             (stage / name).write_bytes(f'{name}-{tag}'.encode())
@@ -98,7 +98,7 @@ class FlatPublishTests(unittest.TestCase):
     def test_plain_names_only(self):
         self.publish('a')
         names = sorted(path.name for path in self.out.iterdir())
-        self.assertEqual(names, sorted(['poster.jpg', 'fanart.jpg', 'landscape.jpg', 'backdrop.jpg', 'manifest.json', f'{STEM}.jpg', f'{STEM}.nfo', NAME]))
+        self.assertEqual(names, sorted(['poster.jpg', 'folder.jpg', 'fanart.jpg', 'landscape.jpg', 'backdrop.jpg', 'manifest.json', f'{STEM}.nfo', NAME]))
         self.assertFalse([name for name in names if library.media_name_prefixed(name, STEM)])
 
     # Scenario: the same package again replaces this title's own plain files; the old ones go to the Trash.
@@ -146,6 +146,52 @@ class FlatPublishTests(unittest.TestCase):
         self.assertTrue((self.out / f'{STEM}-fanart.jpg').is_file())
         self.assertTrue(any(f'{STEM}-fanart.jpg' in line for line in notes), notes)
 
+    # Scenario (D-559): an earlier run's "<stem>-folder.jpg" and "<stem>.jpg" (listed by its plain manifest.json) go to the Trash, a person's
+    # own unlisted "<stem>.jpg" and another title's files stay, and plain folder.jpg is published.
+    def test_old_folder_copies_are_retired_when_listed(self):
+        for name in (f'{STEM}-folder.jpg', f'{STEM}.jpg', 'Other (2021)-folder.jpg', 'Other (2021).jpg'):
+            (self.out / name).write_bytes(b'old')
+        (self.out / 'manifest.json').write_text(json.dumps({'media': NAME, 'artwork': [f'{STEM}-folder.jpg', f'{STEM}.jpg', 'poster.jpg']}))
+        self.publish('a')
+        self.assertIn(f'{STEM}-folder.jpg', self.trashed)
+        self.assertIn(f'{STEM}.jpg', self.trashed)
+        self.assertTrue((self.out / 'folder.jpg').is_file())
+        self.assertTrue((self.out / 'Other (2021)-folder.jpg').is_file())
+        self.assertTrue((self.out / 'Other (2021).jpg').is_file())
+
+    # Scenario (D-559): a "<stem>.jpg" nobody listed may be the person's own cover, so it is never touched.
+    def test_unlisted_bare_picture_is_never_touched(self):
+        (self.out / f'{STEM}.jpg').write_bytes(b'mine')
+        self.publish('a')
+        self.assertEqual((self.out / f'{STEM}.jpg').read_bytes(), b'mine')
+        self.assertEqual(self.trashed, [])
+
+    # Scenario (D-559): re-packaging replaces this title's own folder.jpg; in a shared folder another title's folder.jpg is kept.
+    def test_own_folder_jpg_replaced_and_others_kept(self):
+        self.publish('a')
+        (self.out / NAME).unlink()
+        self.publish('b')
+        self.assertEqual((self.out / 'folder.jpg').read_bytes(), b'folder.jpg-b')
+        self.assertIn('folder.jpg', self.trashed)
+        # Shared folder: another title's folder.jpg stays and a note says so.
+        other = Path(tempfile.mkdtemp(dir=self.root))
+        (other / 'folder.jpg').write_bytes(b'theirs')
+        (other / 'manifest.json').write_text(json.dumps({'media': 'Other.mp4', 'artwork': []}))
+        notes = []
+        library.publish_flat_package(self.stage('c'), other, NAME, None, note=notes.append, trash=self.trash)
+        self.assertEqual((other / 'folder.jpg').read_bytes(), b'theirs')
+        self.assertTrue(any('already in the folder' in line and 'folder.jpg' in line for line in notes), notes)
+        self.assertFalse((other / f'{STEM}-folder.jpg').exists())
+        self.assertFalse((other / f'{STEM}.jpg').exists())
+
+    # Scenario (D-559): an episode in a shared season folder ends with plain folder.jpg and no media-named picture copies.
+    def test_episode_in_shared_season_folder(self):
+        (self.out / 'Show s01e01.mp4').write_bytes(b'ep1')
+        self.publish('a', media='Show s01e02.mp4')
+        names = sorted(path.name for path in self.out.iterdir())
+        self.assertIn('folder.jpg', names)
+        self.assertFalse([n for n in names if n.startswith('Show s01e02') and n.endswith(('.jpg', '.png'))], names)
+
 
 # Tests of the real package folder.
 @unittest.skipUnless(base.FFMPEG and pf.MAGICK and pf.SWIFTC, 'FFmpeg, ImageMagick and the Swift compiler are needed')
@@ -188,6 +234,9 @@ class PackageFolderTests(base.GeneratedFileTests):
             self.assertIn(f'{role}.jpg', names)
         self.assertIn('manifest.json', names)
         self.assertIn('movie.nfo', names)
+        self.assertIn('folder.jpg', names)
+        self.assertNotIn('The Film.jpg', names)
+        self.assertNotIn('The Film-folder.jpg', names)
         self.assertFalse([name for name in names if worker.library.media_name_prefixed(name, 'The Film')], names)
         self.assertIn('The Film.en.sup', names)
         self.assertIn('The Film.es-419.sup', names)
