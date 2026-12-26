@@ -12,6 +12,19 @@ Written 26 December 2026, 09:55. "Reported" means an earlier session said so and
 - **Waiting on the owner:** the questions below, and any publishing.
 - **Main AI tool:** Claude Code. **WIP branch:** `wip`.
 
+## Resume here (written 26 December 2026; the weekly usage limit resets at 15:00 that day)
+
+If the session stops, a fresh session picks up from this list, in order:
+
+1. **Build 109 test suite** (`ca329a57`, log `/private/tmp/claude-501/s/905453578315/scratchpad/fix-tests/full16.log`, worktree `.claude/worktrees/b109-suite`). Read the end of the log: the last lines say `Ran N tests` and `OK` or the failures. If the log stopped part-way (the run died with the session), re-run it singly module by module or whole (about 100 minutes; method in the log's first lines). Fix real failures; old pins are re-pointed deliberately.
+2. **Sibling-project posting** (D-306): an agent was posting the learnings note (`docs/notes/learnings-for-the-meedyasuite.md`) to seven products (MeedyaConverter, MeedyaSuite-core, MeedyaPlayer, MeedyaManager, NetPLAYERapp, MeedyaDL, MeedyaSubtitler) as one issue each plus a `learnings-from-muxer` branch each. Check each repo for an issue titled "Learnings from MeedyaMuxer to reuse (D-306)" and that branch; finish only what is missing. Public repos (Converter, Suite-core, DL, Subtitler) must not mention the Plus copy, libdvdcss, film names or signing details.
+3. **Owner's two findings from build 108 (26 Dec), both fixed and in build 109, not yet tried by the owner:**
+   - A one-chapter file whose chapter starts late failed the chapter check (D-558, branch `b109-chapterfix`, issue #721).
+   - The package made `<name>-folder.jpg` and `<name>.jpg`; the owner chose plain `folder.jpg` only (D-559, branch `b109-foldername`, issue #568). Old copies in folders already published are cleaned only when that title's earlier manifest lists them.
+4. **Not yet done:** an Opus review of the last fixes (D-557, D-558, D-559); the Codex cross-review (A6) has never been done; real windows and real HDR/Dolby Vision files have not been tried; `README.md` still says build 70 is newest.
+5. **Notary:** if a build stops at "profile not found", the owner re-creates the profile themselves (see "Building: traps"). Never touch credentials.
+6. **Branches:** this page lives on `b109-handoff`; it is merged into `b102-build` so a session reading `b102-build` sees it. `wip` in the main checkout is far behind (see below).
+
 ## Where the work is
 
 | What | Where |
