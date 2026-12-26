@@ -7,8 +7,8 @@ Written 26 December 2026, 09:55. "Reported" means an earlier session said so and
 - **Newest internal test build: 109** (version 0.38.0), normal app and private Plus copy, in the main checkout's `build/test/` (git ignores it). Both are signed and notarised (Apple has checked and approved them): `spctl`, `stapler` and `codesign` all accepted them on 26 December. **What the app does in build 109 is NOT YET VERIFIED.**
 - **Its code:** `b102-build` at `ca329a57`. The build itself is branch `b109-test-build`, commit `8d9636c5`, which adds only the build number.
 - **Newest published build: 88** (0.36.1), an alpha pre-release. Nothing after 88 has been published, tagged or merged into a protected branch.
-- **Running now:** the full test suite on `ca329a57`, in the worktree (a second working folder of the same repository) `.claude/worktrees/b109-suite`. No failure so far, about half way. **The result is not known.**
-- **Next:** read that result, then the owner tries build 109.
+- **Test suite on `ca329a57`:** 5459 tests OK, 5 skipped, no failures (worktree `.claude/worktrees/b109-suite`).
+- **Next:** the owner tries build 109; then an Opus review.
 - **Waiting on the owner:** the questions below, and any publishing.
 - **Main AI tool:** Claude Code. **WIP branch:** `wip`.
 
@@ -16,7 +16,7 @@ Written 26 December 2026, 09:55. "Reported" means an earlier session said so and
 
 If the session stops, a fresh session picks up from this list, in order:
 
-1. **Build 109 test suite** (`ca329a57`, log `/private/tmp/claude-501/s/905453578315/scratchpad/fix-tests/full16.log`, worktree `.claude/worktrees/b109-suite`). Read the end of the log: the last lines say `Ran N tests` and `OK` or the failures. If the log stopped part-way (the run died with the session), re-run it singly module by module or whole (about 100 minutes; method in the log's first lines). Fix real failures; old pins are re-pointed deliberately.
+1. **Build 109 test suite: DONE 26 Dec, 5459 tests OK, 5 skipped, no failures** (`ca329a57`, log `/private/tmp/claude-501/s/905453578315/scratchpad/fix-tests/full16.log`, worktree `.claude/worktrees/b109-suite`). Nothing more to do. The 5 skips are the same as for build 108 (no Apple decode check installed; the FFmpeg has zscale so two HDR tests do not apply; two need MEEDYA_3D_SAMPLE). Run it with `tools/run-all-tests.zsh` from a worktree. The scratch folder `/var/folders/ck/c5mdw9x57jn_73h0djsq7crc0000gn/T/meedya-all-tests.5woLCU` is for the owner to remove.
 2. **Sibling-project posting (D-306): DONE 26 Dec.** Each of MeedyaConverter (#578), MeedyaSuite-core (#160), MeedyaPlayer (#48), MeedyaManager (#309), NetPLAYERapp (#243), MeedyaDL (#1639) and MeedyaSubtitler (#28) has a new issue and a `learnings-from-muxer` branch with `docs/notes/learnings-from-meedyamuxer.md`; 15 existing issues got a comment (list at the end of `docs/notes/learnings-for-the-meedyasuite.md`). Nothing merged or reviewed. MeedyaSubtitler #28 overlaps its earlier #26 (OCR only); delete #28 if the owner wants one. Nothing more to do unless the owner asks.
 3. **Owner's two findings from build 108 (26 Dec), both fixed and in build 109, not yet tried by the owner:**
    - A one-chapter file whose chapter starts late failed the chapter check (D-558, branch `b109-chapterfix`, issue #721).
