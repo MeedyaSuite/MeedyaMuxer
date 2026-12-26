@@ -387,16 +387,16 @@ class DuplicateNameTests(unittest.TestCase):
         # Gone from where it was.
         path.unlink()
 
-    # Stages a package holding both "folder.jpg" and "<stem>-folder.jpg" (the same picture). Since D-553 the plain fanart name is no longer prefixed, so the guard is tested with folder.jpg, which still is.
+    # Stages a package holding both "logo.jpg" and "<stem>-logo.jpg" (the same picture). Since D-553 and D-559 the plain picture names are no longer prefixed, so the guard is tested with logo.jpg, which still is.
     def stage(self, tag):
         # A fresh staging folder.
         stage = Path(tempfile.mkdtemp(dir=self.root))
         # Both pictures, the media and the manifest listing both pictures.
-        for name in ('folder.jpg', f'{STEM}-folder.jpg', NAME):
+        for name in ('logo.jpg', f'{STEM}-logo.jpg', NAME):
             # Content that says which run made it.
             (stage / name).write_bytes(f'{name}-{tag}'.encode())
         # The manifest.
-        (stage / 'manifest.json').write_text(json.dumps({'artwork': ['folder.jpg', f'{STEM}-folder.jpg'], 'nfo_aliases': []}))
+        (stage / 'manifest.json').write_text(json.dumps({'artwork': ['logo.jpg', f'{STEM}-logo.jpg'], 'nfo_aliases': []}))
         # Its path.
         return stage
 
@@ -407,15 +407,15 @@ class DuplicateNameTests(unittest.TestCase):
         # Used to fail with FileExistsError.
         library.publish_flat_package(self.stage('one'), self.out, NAME, None, note=notes.append, trash=self.trash)
         # The picture is there once, and the media.
-        self.assertEqual(sorted(p.name for p in self.out.iterdir() if p.name.endswith('.jpg')), [f'{STEM}-folder.jpg'])
+        self.assertEqual(sorted(p.name for p in self.out.iterdir() if p.name.endswith('.jpg')), [f'{STEM}-logo.jpg'])
         # The file already named after the media wins.
-        self.assertEqual((self.out / f'{STEM}-folder.jpg').read_bytes(), f'{STEM}-folder.jpg-one'.encode())
+        self.assertEqual((self.out / f'{STEM}-logo.jpg').read_bytes(), f'{STEM}-logo.jpg-one'.encode())
         # The media was published.
         self.assertTrue((self.out / NAME).is_file())
         # The saved manifest lists the name once.
         saved = json.loads((self.out / f'manifest.json').read_text())
         # Once.
-        self.assertEqual(saved['artwork'], [f'{STEM}-folder.jpg'])
+        self.assertEqual(saved['artwork'], [f'{STEM}-logo.jpg'])
         # The Run Log says it.
         self.assertTrue(any('same name' in line for line in notes))
 
@@ -426,31 +426,31 @@ class DuplicateNameTests(unittest.TestCase):
         # The media is replaced by hand between runs.
         (self.out / NAME).unlink()
         # Another title's picture.
-        (self.out / 'Other-folder.jpg').write_bytes(b'other')
+        (self.out / 'Other-logo.jpg').write_bytes(b'other')
         # Second run.
         library.publish_flat_package(self.stage('two'), self.out, NAME, None, trash=self.trash)
         # New bytes in place.
-        self.assertEqual((self.out / f'{STEM}-folder.jpg').read_bytes(), f'{STEM}-folder.jpg-two'.encode())
+        self.assertEqual((self.out / f'{STEM}-logo.jpg').read_bytes(), f'{STEM}-logo.jpg-two'.encode())
         # The old one went to the Trash once.
-        self.assertEqual(self.trashed.count(f'{STEM}-folder.jpg'), 1)
+        self.assertEqual(self.trashed.count(f'{STEM}-logo.jpg'), 1)
         # Another title untouched.
-        self.assertEqual((self.out / 'Other-folder.jpg').read_bytes(), b'other')
+        self.assertEqual((self.out / 'Other-logo.jpg').read_bytes(), b'other')
 
     # Scenario: another title's file with the name is never replaced, and the message names the file in plain words.
     def test_other_titles_file_is_refused_with_plain_message(self):
         # A file of that name that is not this title's (a link, so the earlier-run rule skips it).
         (self.root / 'x').write_bytes(b'x')
         # The link.
-        (self.out / f'{STEM}-folder.jpg').symlink_to(self.root / 'x')
+        (self.out / f'{STEM}-logo.jpg').symlink_to(self.root / 'x')
         # The publish refuses.
         with self.assertRaises(FileExistsError) as caught:
             library.publish_flat_package(self.stage('one'), self.out, NAME, None, trash=self.trash)
         # The message names the file.
-        self.assertIn(f'{STEM}-folder.jpg', str(caught.exception))
+        self.assertIn(f'{STEM}-logo.jpg', str(caught.exception))
         # Plain words.
         self.assertIn('already has', str(caught.exception))
         # The link is untouched.
-        self.assertTrue((self.out / f'{STEM}-folder.jpg').is_symlink())
+        self.assertTrue((self.out / f'{STEM}-logo.jpg').is_symlink())
 
 
 # Run when called directly.

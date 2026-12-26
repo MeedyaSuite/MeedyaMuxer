@@ -5520,7 +5520,8 @@ def package(*arguments, update_progress=None, **named):
 # media_name_prefixed(name, stem): whether a picture, manifest or movie-file name is one of the six plain names with the media's
 # own name in front ("Film-poster.jpg", "Film.fanart.jpg", "Film_manifest.json"). Those six (backdrop, fanart, landscape, manifest,
 # movie, poster) are only ever written under their plain names (D-553). Inputs: a file name and the media name without its ending.
-SIX_PLAIN_ROLES = ('backdrop', 'fanart', 'landscape', 'manifest', 'movie', 'poster')
+# "folder" (the poster's alias) joined the six in D-559: it is plain too, and the media-name copies of it are never made.
+SIX_PLAIN_ROLES = ('backdrop', 'fanart', 'folder', 'landscape', 'manifest', 'movie', 'poster')
 
 
 def media_name_prefixed(name, stem):
@@ -5978,9 +5979,9 @@ def _package(source, output, record, probe, artwork=None, preview=None, faststar
             (staging / 'movie.nfo').write_bytes(nfo(record))
             # Record it in the manifest.
             nfo_names.append('movie.nfo')
-        # Library software prefers artwork named after the media file: the poster ("<name>.jpg") and the "-logo" picture. The plain
-        # backdrop, fanart, landscape and poster names are never also made with the media name in front (D-553).
-        for role, pattern in [('poster', ''), ('clearlogo', '-logo')]:
+        # Library software prefers the "-logo" picture named after the media file. The plain backdrop, fanart, folder, landscape and poster
+        # names are never also made with the media name in front, and there is no "<name>.jpg" copy of the poster any more (D-553, D-559).
+        for role, pattern in [('clearlogo', '-logo')]:
             # The picture for this role, matched by file name without extension.
             filename = next((name for name in art if Path(name).stem == role), None)
             # When there is one, add the file-specific name pointing at the same bytes.
@@ -6138,9 +6139,9 @@ def keep_unpublished_package(package, parent, stem):
 
 
 # plain_picture(name): whether a file name is one of the four plain picture names that are published without the media name in
-# front (backdrop, fanart, landscape, poster; D-553). Input: a file name. Output: True or False.
+# front (backdrop, fanart, folder, landscape, poster; D-553, D-559). Input: a file name. Output: True or False.
 def plain_picture(name):
-    return re.fullmatch(r'(?:backdrop|fanart|landscape|poster)\.(?:jpe?g|png)', name) is not None
+    return re.fullmatch(r'(?:backdrop|fanart|folder|landscape|poster)\.(?:jpe?g|png)', name) is not None
 
 
 # VIDEO_ENDINGS: file endings counted as "a video" when deciding whether a shared folder holds only one title (D-555).
@@ -6398,7 +6399,7 @@ def plan_subtitle_names(staging, output, stem, listed_before):
 
 
 # retired_names(output, stem, published): the names an EARLIER build wrote for this title with the media name in front of one of the
-# five plain names ("<stem>-fanart.jpg", "<stem>.manifest.json", ...) that may now go to the Trash (D-555, which refines D-553). A file
+# plain names (and the bare "<stem>.jpg" poster copy, D-559) ("<stem>-fanart.jpg", "<stem>.manifest.json", ...) that may now go to the Trash (D-555, which refines D-553). A file
 # is retired only when (1) this title's earlier "<stem>.manifest.json" lists it (or it is that manifest) and (2) its plain replacement
 # was really published in this run. Anything else that looks like it is KEPT and named in the Run Log: "<name>-poster.jpg" is a common
 # Plex and Kodi name and may be the person's own, and a title whose name starts the same way ("Scary" and "Scary.Movie") is another title.
@@ -6434,6 +6435,22 @@ def retired_names(output, stem, published):
         except (OSError, ValueError, AttributeError):
             # Lists nothing.
             listed = set()
+    # Since D-553 an earlier run's manifest is the plain "manifest.json"; it counts as this title's own only when it names this media file (D-559).
+    plain_earlier = output / 'manifest.json'
+    # Read it too.
+    if 'manifest.json' in present and plain_earlier.is_file() and not plain_earlier.is_symlink():
+        # A damaged manifest lists nothing.
+        try:
+            # The data.
+            data = json.loads(plain_earlier.read_text(encoding='utf-8'))
+            # It must be about this title.
+            if isinstance(data, dict) and isinstance(data.get('media'), str) and Path(data['media']).stem == stem:
+                # Its artwork.
+                listed |= {name for name in data.get('artwork', []) if isinstance(name, str)}
+        # Not readable.
+        except (OSError, ValueError, AttributeError):
+            # Adds nothing.
+            pass
     # Names to retire and names to keep.
     retire, keep = [], []
     # Each of the plain names that may have had the media name in front (the "movie" role is not one of them).
@@ -6463,6 +6480,16 @@ def retired_names(output, stem, published):
                 else:
                     # Kept.
                     keep.append(name)
+    # The bare poster copy "<stem>.jpg" an earlier build made (D-559): retired only when this title's earlier manifest lists it and the plain
+    # poster was published in this run. One the manifest does not list may be the person's own, so it is left alone and not even named.
+    for ending in ('jpg', 'jpeg', 'png', 'webp'):
+        # The exact name.
+        name = f'{stem}.{ending}'
+        # Listed by this title's earlier manifest, still there as a plain file, not written again by this run, and its plain replacement was published.
+        if (name in listed and name in present and name not in published and (output / name).is_file() and not (output / name).is_symlink()
+                and any(f'poster.{kind}' in published for kind in ('jpg', 'jpeg', 'png', 'webp'))):
+            # Safe to retire.
+            retire.append(name)
     # The two lists.
     return retire, keep
 
