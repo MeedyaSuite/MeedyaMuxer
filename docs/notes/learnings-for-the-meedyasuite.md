@@ -182,3 +182,19 @@ The rule about quoting reserved words in database queries does not apply to Meed
 ### Supporting repositories
 - **FFmpeg-complete and MeedyaSuite-tools:** list every part, its version and its licence with each release (D-507). Libplacebo is the next part wanted (#711).
 - **MeedyaDB, MusoViz and the MeedyaDL Docker wrapper:** only the ways of working in part B apply today.
+
+## Posted to sibling projects (26 December 2026)
+
+Each repository got a note at `docs/notes/learnings-from-meedyamuxer.md` on branch `learnings-from-muxer` (no pull request), and one new issue.
+
+| Repository | New issue | Comments added on existing issues |
+|---|---|---|
+| MWBMPartners/MeedyaSuite-core | #160 | #117, #125, #136, #137, #140, #142, #143, #152, #153 |
+| MWBMPartners/MeedyaConverter | #578 | #551, #560 |
+| MeedyaSuite/MeedyaPlayer | #48 | #40 |
+| MWBMPartners/MeedyaManager | #309 | #277 |
+| MWBMPartners/NetPLAYERapp | #243 | none planned |
+| MWBMPartners/MeedyaDL | #1639 | none planned |
+| MeedyaSuite/MeedyaSubtitler | #28 | #19, #26 |
+
+Issue links are `https://github.com/<repository>/issues/<number>`. Public repositories (Core, Converter, DL, Subtitler) got a version with no mention of the private Plus copy, disc decryption, real titles or signing details.
