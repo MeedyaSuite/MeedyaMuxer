@@ -8580,6 +8580,12 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
             # Read without the edit lists, FFmpeg would give the chapters other times.
             # Use the chapters as probed.
             listed_chapters = before['chapters']
+        # A lone chapter that starts late (MP4 and MOV chapters begin at 0) is written from 0 to its own end, so it covers
+        # everything up to where it ended, as the check expects (D-558). FFmpeg alone would keep its length and start it at 0.
+        if (extension in QUICKTIME_EXTENSIONS and listed_chapters is None and iamf_in_movie is None
+                and len(before.get('chapters') or []) == 1 and Fraction(before['chapters'][0]['start_time']) > 0):
+            # The same chapter, with its start moved to 0 and its end and name kept.
+            listed_chapters = [dict(before['chapters'][0], start_time='0.000000', start=0)]
         # If a chapter list is to be written as a file.
         if listed_chapters is not None and iamf_in_movie is None:
             # The ffmetadata file name.
@@ -9899,7 +9905,7 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
             name, late = first_chapter_moved
             # Say what moved and by how much.
             report(f'{extension[1:].upper()} chapters begin at the start of the file, so the first chapter “{name}” '
-                   f'now starts at 0 instead of {float(late):.3f} s. Its name and end are kept. Choose MKV to keep its start.')
+                   f'now starts at 0 instead of {float(late):.3f} s. Its name and end are kept' + (', so it covers the whole stretch up to where it ended' if len(expected['chapters']) == 1 else '') + '. Choose MKV to keep its start.')
         # If chapter gaps were closed, tell the user which.
         if chapter_gaps:
             # Tell the user which.
