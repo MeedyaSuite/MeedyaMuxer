@@ -1,0 +1,184 @@
+# What the other MeedyaSuite products can reuse from MeedyaMuxer
+
+Written 26 December 2026, from `b102-build` at `ca329a57` (the code of internal test build 109).
+
+MeedyaMuxer is the proof of concept for the suite, so what it learns is passed on (D-306). Work that reads, writes or converts sound, picture and subtitles is built once in MeedyaSuite-core where possible (D-307). "D-" numbers are MeedyaMuxer decisions, listed in `docs/decisions/README.md`. Code paths are in this repository; "engine" means `src/engine/` (the Python program that does the media work) and "app" means `src/apple/` (the Mac app).
+
+## Before you rely on anything here
+
+| Mark | Meaning |
+|---|---|
+| **Published** | In build 88 or an earlier pre-release. Its automated tests pass |
+| **Test builds** | Only in internal builds after 88. Automated tests pass on the build 108 code, mostly with made-up files |
+
+Neither mark means that a person has tried it. Across the suite, take these as **not verified**:
+
+- **New screens** have not been clicked through by anybody.
+- **HDR10+ and Dolby Vision** have not been tried on real films.
+- **Plex, Jellyfin and Synology** have not been tried with the files MeedyaMuxer makes.
+- **Real discs** have not been saved from end to end.
+- **No other company's AI tool has reviewed** the work done since build 88. Opus, from the same family as the builder, reviewed most of it.
+- **The full test run on the build 109 code** (which adds D-558 and D-559) had not finished when this was written.
+
+**Before copying any of this to another repository:**
+
+- MeedyaConverter, MeedyaDL, MeedyaSuite-core, MeedyaSubtitler and MeedyaSuite-tools are **public**. MeedyaMuxer is private, so links to it will not open for most readers.
+- Leave out the private Plus copy, libdvdcss, the names of real films used in testing, and anything about signing accounts.
+- MeedyaSuite-core and MeedyaDL use the MIT licence (anyone may reuse the code). MeedyaMuxer has no licence file. Moving its code there makes that code public, so it needs a licence check and the owner's yes each time (D-307).
+
+## A. Features worth copying
+
+### Copying and checking files
+
+| Feature | Decision | Code | State |
+|---|---|---|---|
+| Copy a film without re-encoding, then compare a fingerprint (SHA-256 checksum) of every packet, the small chunks sound and picture are stored in, with the original | D-044, D-093 | engine `remux_helper.py` (`packet_hashes`) | Published |
+| List every detail the new file cannot hold, with its value and effect; the person agrees to exactly that list | D-102, D-113 | engine `loss_items.py`, `inventory.py` | Published |
+| Write MP4 and MOV with the index first, so playback starts at once from a server | D-116 | engine `mp4_edits.py` (`make_fast_start`) | Published |
+| The same step made fast for large files: 44 to 923 MB/s on a made-up 2.97 GB file | #718 | `71fb21dd`, `tests/test_b102_webopt.py` | Test builds |
+| Show the step, a percentage and a measured time left; never a made-up one | D-146 | engine `job_progress.py`, `check_steps.py` | Published |
+| Find working folders left by a crash and clear only those holding copies | D-147 | engine `leftovers.py`, `job_control.py` | Published |
+| Keep the waiting queue through a quit or crash, and re-check each job on return | D-390, D-400 | app `QueueStore.swift` | Published |
+
+### Chapters and joining
+
+| Feature | Decision | Code | State |
+|---|---|---|---|
+| Chapter editor for MKV, MP4, MOV and MP3, with pictures and several languages | D-119 to D-128 | engine `chapter_save.py`, `chapter_mp4.py`, `chapter_pictures.py` | Published |
+| Suggest chapters from scene changes, black pictures and silence | D-264 to D-272 | engine `chapter_suggest.py`, `chapter_signals.py` | Published |
+| **Late-chapter rule.** MP4 and MOV chapters must begin at 0. A late first chapter moves to 0. If it is the only one, it must also run to its own end | D-090, D-558 | engine `remux_helper.py`, `tests/test_b109_lone_chapter.py` | Test builds (D-558) |
+| Join clips without re-encoding, starting on any picture | D-038, D-071 to D-074 | engine `exact_sections.py`, `lossless.py` | Published |
+| Ask all of a join's questions in one window, and check again when an answer changes | D-522 | app `JoinReview.swift`, `JoinReviewWindow.swift` | Test builds |
+
+### Discs and subtitles
+
+| Feature | Decision | Code | State |
+|---|---|---|---|
+| Read unprotected DVD and Blu-ray folders and images: titles, angles, versions, scenes | D-469, D-478 to D-484 | engine `disc_dvd.py`, `disc_bluray.py`, `disc_save.py` | Test builds |
+| Read picture subtitles (PGS from Blu-ray, VobSub from DVD) into text, with a small table of proven corrections | D-300, D-391, D-446 | app `pgs_ocr.swift`; engine `ocr_corrections.py` | Published; keeping colour is Test builds |
+| Turn animated sing-along subtitles into timed text with their colours | D-445 to D-452 | engine `singalong.py`, `pgs_states.c` | Test builds |
+| One subtitle writer for SRT, WebVTT, TTML, ASS and MP4 text, with no ties to the app | D-449 | engine `subtitle_writer/` | Test builds |
+| DVD subtitles: MP4 keeps the pictures and adds text; MOV adds text and saves the pictures beside the film | D-547 | engine `remux_helper.py` (`run_disc_save_job`) | Test builds |
+| **Original subtitle files beside the video:** `<video name>.<language>.<ending>`, such as `Film.en.sup`; the second of one language is `Film.en.2.sup` | D-554 to D-557 | engine `subtitle_files.py`, `library_metadata.py` | Test builds |
+
+### Library files and lookup
+
+| Feature | Decision | Code | State |
+|---|---|---|---|
+| **Plain library names:** `poster.jpg`, `folder.jpg`, `fanart.jpg`, `backdrop.jpg`, `landscape.jpg`, `manifest.json`, `movie.nfo`, never with the video's name in front | D-553, D-559 | engine `library_metadata.py` | Test builds |
+| A library package: tagged film, pictures, `.nfo` details file, `manifest.json` (the list of files made) and seek-preview pictures ("trickplay") | D-259, D-375, D-376 | engine `library_metadata.py`, `trickplay.py` | Published |
+| Look up films and TV in several catalogues; apply a match silently only when it is clearly right, otherwise ask | D-213 to D-217 | engine `catalog_lookup.py` | Published |
+| The same by hand in one window | D-537 | app `LookUpWindow.swift`, `LookUpSession.swift` | Test builds |
+| MusicBrainz lookups for music and concerts | D-242 to D-246 | engine `music_catalog.py` | Published |
+| `.meedyameta`: one file beside the video holding a full copy of its details, read as untrusted | D-248 to D-263 | engine `meedyameta*.py`, `docs/specs/meedyameta.md` | Published |
+
+### HDR and sound
+
+| Feature | Decision | Code | State |
+|---|---|---|---|
+| Add Dolby Vision 8.1 from HDR10+ or HDR10 without touching the picture | D-361 to D-363 | engine `hdr_metadata.py` | Published |
+| Add Dolby Vision 8.4 from HLG, and HDR10+ by measuring each scene | D-549, D-552 | engine `hdr_metadata.py`, `hdr_measure.py`, `hdr_measure.c` | Test builds |
+| Show one switch named for what the file has, and hide what cannot apply | D-549 | app `HDROptions.swift`, `HDRToggles.swift` | Test builds |
+| Know the limit: HLG to 8.1 and Dolby Vision profile 5 need a new picture, so they belong in MeedyaConverter | D-550, D-551 | None; a rule | Not built |
+| Recognise Auro-3D (height sound hidden inside ordinary sound) and protect it | D-012, D-051, D-069 | engine `auro_detect.py` | Published |
+| Make Eclipsa Audio (IAMF), an open surround format | D-309, D-392 to D-397 | engine `iamf_create.py` | Published |
+
+### FFmpeg builds
+
+- **Public apps** carry their own FFmpeg with a licence that allows sharing (D-403, D-432). Published.
+- **Internal test builds of every product** carry an FFmpeg with every part that can be built, and tests run against it (D-499 to D-501). The full builds belong in the private FFmpeg-complete repository (D-502 to D-509).
+- **The private Plus copy (D-333)** holds what may not be shared, including libdvdcss (D-508). It is never published. The normal app reads only unprotected discs.
+
+## B. Ways of working that paid off
+
+1. **One file per decision, searched before asking.** `docs/decisions/` holds 517. A small check (`tools/audit-checks/check_decisions_recorded.py`) confirms each is well formed and listed. It cannot tell whether a decision still matches the code.
+2. **Strong model plans and reviews; cheaper model builds.** For Claude, Opus plans and reviews and Sonnet builds.
+3. **Internal builds first, checks after.** The full test run takes about 100 minutes, so the owner gets a test build at once, marked "not yet verified". Never do this for a published build.
+4. **Compile with the real build options.** `tests/real_app_compile_check.zsh` runs the build's own command and throws the result away. A plain type check misses some errors.
+5. **Publish a DMG only,** with both it and the app inside signed, notarised (checked by Apple) and stapled (carrying Apple's approval), plus a checksum file (D-135).
+6. **Build numbers only go up,** never back to 1 for a new version (D-225). Update checkers depend on it.
+7. **One order for every option (D-518):** the choice for this file, then Settings, then the built-in default. A privacy permission is the exception: Settings is then a limit that one file cannot override (D-548).
+8. **Shared layout for option lists.** One set of measurements lines up every tick, label and note, and columns are added as the window widens (`OptionLayout` and `OptionGrid` in app `OptionColumns.swift`).
+9. **Publish in one safe step (D-395, D-399).** Keep the old files aside until everything has worked, then move them to the Trash last. If publishing fails, keep the finished work in a folder named "(not published)".
+10. **Replace a file only when it is provably ours (D-555, D-556).** Proof is a manifest that names this video, or a folder with no manifest and no other video. An `.nfo` or a similar file name proves nothing. In doubt, keep both and say so.
+11. **Refuse early.** Find name clashes and lack of space before the long copy starts (D-142, D-555).
+12. **Send one grouped pull request for dependency updates** per target (D-406).
+13. **Tag blocked work** `blocked: no decoder or encoder` or `blocked: licence or patent`, in every project (D-308).
+
+## C. Mistakes to avoid
+
+| What happened | What to do instead |
+|---|---|
+| Checking a large MP4 searched the whole index again for every chunk. An 11 GB film took over 90 minutes for this step (#718) | Walk the index once. Keep a speed test with a file that has very many chunks |
+| The same large file was rewritten twice, by two steps that did not know of each other (#718) | Let one step own the final rewrite, and test that it happens once |
+| Two decisions disagreed: "a new lookup replaces the picture" and "keep another title's files". Both were right until titles shared a folder (D-376, D-553, settled by D-555) | Test every file rule with one title in the folder and with several |
+| A subtitle file was sent to the Trash because a later run did not make it. It was the only copy (D-556) | Trash a file only when its replacement has been published |
+| Each re-run added another numbered copy of the same subtitle (D-557) | Compare contents before choosing a new number |
+| The app counted its own hidden working folder as another film (D-557) | Skip hidden folders when judging what a folder holds |
+| A new module was left out of the app's copy list, so build 105 could not start its worker | Test by loading the program from a folder made only from that list |
+| Running Python inside a signed app left a `__pycache__` folder and broke the signature | Use `python3 -B` near a signed app, and check the signature last |
+| The notarisation profile disappeared from the keychain, more than once | Test the profile before a long build. Only the owner puts it back |
+| FFmpeg kept a lone late chapter's own length, so "Credits" labelled the first 32 seconds (D-558) | Compare chapter starts and ends with the plan after writing |
+| FFmpeg reported success for Eclipsa Audio with its sound in the wrong order | Never take "finished without error" as proof; read the file back |
+| Helpers compiled when first used failed on a Mac without developer tools (#712) | Build and sign every helper into the app |
+| Remembering every option froze old Settings values into new batches | Remember only what the person changed |
+| Test builds quietly took an old FFmpeg by default (#676) | Print which tool was used, and fail if it lacks a needed part |
+
+The rule about quoting reserved words in database queries does not apply to MeedyaMuxer, which has no database. It does apply to NetPLAYERapp.
+
+## D. What belongs where
+
+**These are suggestions, not decisions.** MeedyaSuite-core is written in Rust and MeedyaMuxer's worker in Python, so moving a part means writing it again and testing it against the same examples. One route already works: a small helper program built from core and shipped inside the app (D-389).
+
+| Part | Suggested home | Tracker in core |
+|---|---|---|
+| Subtitle and caption writer | Core. The easiest to move: it has no ties to the app | #152 |
+| Picture-subtitle clean-up and correction table | Core. Reading the letters stays in each app, because it uses Apple Vision | #142 |
+| Packet fingerprint comparison | Core, beside its existing file check (`docs/checking.md` there), which does not say it compares with an original | #142 |
+| Safe publishing of new files | Core. It already has its own rules (its decisions 015 and 035 to 037). Compare the two sets; do not port ours over them | #125 |
+| Library names, subtitle names and "is this file ours?" | Core, so that every app makes and recognises the same names | #117 |
+| Match ranking for lookups | Core, `meedya-providers` | #142 |
+| `.meedyameta` reader and writer | Core, using the shared examples in `tests/vectors/meedyameta/` | #140 |
+| Immersive sound tags and Auro-3D detection | Core | #136 |
+| Eclipsa Audio rules | Core | #143 |
+| Picture-shape signals and black bars | Core | #137, #153 |
+| HDR measuring and Dolby Vision rules | Core, once tried on real films | None found |
+| MP4 index and chapter writing | Core, later. Large and delicate; move it with all its tests | None found |
+| Disc reading | Core, later, after a real-disc test. MeedyaConverter has its own readers | None found |
+| Windows, wording and option layouts | Each app. Copy the pattern, not the code, outside Swift | None |
+| Queue, notifications, Dock and Finder features | Each app | None |
+
+## E. Notes for each product
+
+### MeedyaSuite-core (shared Rust library)
+- **Reuse:** the table above. Start with the subtitle writer, then the naming rules.
+- **Watch:** it is public. Its own rules for saving safely are newer and stricter than ours in places, so treat them as the starting point.
+
+### MeedyaConverter (Swift converter for video, sound and subtitles)
+- **Reuse:** the loss list, fingerprint checks for copied tracks, the option order (D-518), plain library names, and the one-window join review.
+- **Takes over from Muxer:** HLG to Dolby Vision 8.1 and Dolby Vision profile 5, which need re-encoding (D-550, D-551). Its engine already has HLG-to-Dolby-Vision code; compare the two before adding more. Profile 5 also needs libplacebo in FFmpeg (#711).
+- **Watch:** MeedyaConverter has its own disc, HDR and lookup code. Choose one version of each, rather than keeping two. It has a preservation plan (its #551) that these lessons fit into.
+
+### MeedyaPlayer (Mac player; design documents only so far)
+- **Reuse:** the subtitle file names, so it finds `Film.en.srt` and `Film.en.2.srt` beside a film; chapter pictures; and the ready-made seek previews from a library package.
+- **Watch:** a joined MP4 may hide a few pictures at the start, and the player must respect that (D-042, its #40). MKV may need more than Apple's own playback software.
+
+### MeedyaManager (renames and organises media libraries)
+- **Reuse:** plain picture names, subtitle names, the "is this ours?" rule and the "(not published)" folder. Move every subtitle that belongs to a film with it, and keep `.idx` and `.sub` pairs together.
+- **Watch:** never put the video's name in front of `poster.jpg` or `folder.jpg` when renaming. In a folder holding several titles, plain pictures belong to no single one. Treat `.meedyameta` as a companion file (its #277).
+
+### NetPLAYERapp (streaming service: PHP server, web app first, device apps later)
+- **Reuse:** MP4 files with the index first, which start sooner over a network; seek-preview pictures; one language tag standard; and the loss list idea for any converted copy.
+- **Watch:** the desktop screens do not carry over. Its server runs on shared hosting, so do long media work elsewhere. Database quoting rules apply here.
+
+### MeedyaDL (downloader for music and video; Rust and web technology)
+- **Reuse:** checking a finished download against what was expected, safe publishing, the option order, and plain names for music-video pictures.
+- **Watch:** its audience differs. Album folders follow music players' rules, so do not apply the film names to them without a decision. Our never-reset build number came from MeedyaDL.
+
+### MeedyaSubtitler (subtitle editor; planning stage)
+- **Reuse:** the subtitle writer, the text-reading lessons already in its #26, the correction table and the sing-along work (its #19).
+- **Watch:** MeedyaMuxer no longer saves its reading drafts or review files (D-554). MeedyaSubtitler must open the original `.sup` or `.idx` and `.sub` files and read them itself. "Forced" and "SDH" are not in the file names, so ask the person or read the video.
+
+### Supporting repositories
+- **FFmpeg-complete and MeedyaSuite-tools:** list every part, its version and its licence with each release (D-507). Libplacebo is the next part wanted (#711).
+- **MeedyaDB, MusoViz and the MeedyaDL Docker wrapper:** only the ways of working in part B apply today.
