@@ -35676,7 +35676,7 @@ def join_trim_blockers(sources, movies, trims, extension):
 # sources, their probe dicts, the output extension and each clip's (start, end) (None: all whole). Output: a list of join_blocker items; empty when
 # another answer was chosen. The longest clip is chosen by its kept length, as the job does, and a sound hole counts only inside the kept section
 # (D-571). Side effects: runs ffprobe (read only).
-def join_lossless_blockers(job, sources, movies, extension, trims=None):
+def join_lossless_blockers(job, sources, movies, extension, trims=None, plan_out=None):
     # The chosen answer; a job that names tracks one by one is judged by the job itself.
     try:
         # The whole-join answer.
@@ -35704,10 +35704,105 @@ def join_lossless_blockers(job, sources, movies, extension, trims=None):
     # The longest clip by the length kept, as the job picks it.
     longest = clips_by_longest(movies, join_section_durations(movies, trims))[0]
     # Plan it as the job will; a hole in a trimmed clip counts only inside the kept section.
-    _, blocked = plan_lossless_audio(sources, described, longest, job.get('speakers') or 'keep', whole == LOSSLESS_FLAC, extension,
-                                     alac=whole == LOSSLESS_ALAC, trims=trims)
+    plans, blocked = plan_lossless_audio(sources, described, longest, job.get('speakers') or 'keep', whole == LOSSLESS_FLAC, extension,
+                                         alac=whole == LOSSLESS_ALAC, trims=trims)
+    # The plan is handed on, so the check for a lost PCM label does not plan it again (D-584).
+    if plan_out is not None:
+        # Keep what was planned, with the clips as described.
+        plan_out.update(described=described, plans=plans, blocked=blocked)
     # Each reason is a blocker; the answer to change is the sound answer.
     return [join_blocker(line, extension, kind='format') for line in blocked]
+
+
+# join_mkv_pcm_label_lines: the plain reasons for PCM sound whose speaker layout Matroska would lose, in a join whose output is MKV (D-584). PCM in
+# MKV records only a channel count, so a layout such as 3.0 or 7.1(wide) is lost and a player guesses the speakers (a 3.0 film folded to stereo
+# then has its dialogue far too quiet). A track converted to something other than PCM (FLAC, ALAC, Dolby) is not lost. Inputs: the clips' files,
+# their probe dicts as the join will use them, `plans` (per clip a list of (track, target) conversions, or None when none are planned) and the
+# output extension. Output: a list of sentences, empty when nothing is lost. No side effects.
+def join_mkv_pcm_label_lines(sources, described, plans, extension):
+    # Only an MKV (or WebM) output loses the label; MP4 and MOV state it.
+    if str(extension).lower() not in ('.mkv', '.webm'):
+        # Nothing is lost.
+        return []
+    # The sentences found.
+    lines = []
+    # Each clip with its tracks.
+    for i, (source, movie) in enumerate(zip(sources, described)):
+        # The tracks of this clip that a conversion turns into something other than PCM.
+        converted = [track for track, target in (plans[i] if plans and i < len(plans) else [])
+                     if not str(target.get('codec_name', '')).startswith('pcm_')]
+        # Each track of the clip.
+        for track in movie['streams']:
+            # Made silence has the layout planned for it and is judged by the track it stands for; a converted track is no longer PCM.
+            if track.get('generated') or any(track is other for other in converted) or not plain_copy.layout_would_be_lost(track):
+                # Fine.
+                continue
+            # Say which track and why, and the way out.
+            lines.append(f'{source.name}: audio track {track["index"] + 1} is PCM sound laid out as {track["channel_layout"]}. MKV records only how many '
+                         'channels PCM has, not where the speakers are, so this layout would be lost and a player could play it from the wrong speakers. '
+                         'Choose MOV or MP4 as the output, which keep it.')
+    # Everything found.
+    return lines
+
+
+# join_mkv_pcm_blockers: the early (Check Clips) form of join_mkv_pcm_label_lines (D-584). It judges only what is certain before any conversion is
+# planned: clips whose sound is identical (nothing can be converted, so the PCM stays), and a lossless whole-join answer (planned as the job will).
+# Other answers are judged by the job's own backstop once its conversions are planned. Inputs: as join_lossless_blockers. Output: a list of
+# join_blocker items. `planned` is what join_lossless_blockers handed on (its plan_out), so nothing is planned twice. Side effects: runs ffprobe (read only) when it plans a lossless answer.
+def join_mkv_pcm_blockers(job, sources, movies, extension, trims=None, planned=None):
+    # Only an MKV (or WebM) output loses the label.
+    if str(extension).lower() not in ('.mkv', '.webm'):
+        # Nothing to find.
+        return []
+    # The chosen answer; one that cannot be read is the job's to refuse.
+    try:
+        # The two audio fields.
+        whole, tracks = join_audio_request(job)
+    # Left to the job.
+    except ValueError:
+        # Nothing here.
+        return []
+    # The clips as the pairing will make them, or as they are.
+    if job.get('layout') is not None:
+        # Decode the layout against the probes.
+        described = [planned_clip(movies, read_layout(job['layout'], movies), i) for i in range(len(movies))]
+    # Clips that still need pairing are judged after it.
+    elif needs_pairing(movies):
+        # Nothing can be said yet.
+        return []
+    # No pairing needed.
+    else:
+        # The clips as they are.
+        described = movies
+    # Clips whose sound is all alike: nothing can be converted, so a PCM track stays PCM.
+    if len({join_audio_format(movie) for movie in described}) == 1:
+        # Judge them as they are.
+        plans = None
+    # A lossless whole-join answer converts only the tracks that differ: plan it as the job will.
+    elif tracks is None and whole in LOSSLESS_CHOICES and len(sources) > 1:
+        # The plan the lossless check already made, when it made one.
+        if planned and 'plans' in planned:
+            # Use it, with the clips as it described them.
+            described, plans, blocked = planned['described'], planned['plans'], planned['blocked']
+        # Otherwise the same plan the lossless check would make.
+        else:
+            # Each clip's kept section.
+            trims = trims or [(None, None)] * len(movies)
+            # The longest clip by the length kept is the pattern.
+            longest = clips_by_longest(movies, join_section_durations(movies, trims))[0]
+            # The conversions and the reasons the plan itself gives (those are reported by their own check).
+            plans, blocked = plan_lossless_audio(sources, described, longest, job.get('speakers') or 'keep', whole == LOSSLESS_FLAC, extension,
+                                                 alac=whole == LOSSLESS_ALAC, trims=trims)
+        # A plan that is refused for another reason is reported by that reason.
+        if blocked:
+            # Nothing more to add.
+            return []
+    # Anything else is judged by the job once its conversions are planned.
+    else:
+        # Nothing to find here.
+        return []
+    # One blocker for each lost label.
+    return [join_blocker(line, extension, kind='format') for line in join_mkv_pcm_label_lines(sources, described, plans, extension)]
 
 
 # join_blockers: EVERYTHING that stops this join, listed at once, in plain words, each with its one-click fixes (D-566). The same function
@@ -35790,9 +35885,19 @@ def join_blockers(job, sources, trims, extension, trimming=False, facts_out=None
     # What the cut of a trimmed clip would stop on.
     problems.extend(join_trim_blockers(sources, movies, trims, extension))
     # What the chosen lossless sound answer would stop on (slow reads come last); clips that cannot be described together are already named.
+    # What the lossless check planned, for the check of a lost PCM label.
+    planned = {}
     try:
         # The reasons.
-        problems.extend(join_lossless_blockers(job, sources, movies, extension, trims))
+        problems.extend(join_lossless_blockers(job, sources, movies, extension, trims, planned))
+    # A pairing or description that cannot be made is the job's own refusal to give.
+    except (ValueError, KeyError, IndexError, StopIteration):
+        # Nothing more to say here.
+        pass
+    # PCM whose speaker layout an MKV would lose (D-584).
+    try:
+        # The reasons.
+        problems.extend(join_mkv_pcm_blockers(job, sources, movies, extension, trims, planned))
     # A pairing or description that cannot be made is the job's own refusal to give.
     except (ValueError, KeyError, IndexError, StopIteration):
         # Nothing more to say here.
@@ -38357,6 +38462,10 @@ def build_join(sources, movies, trims, methods, attempt_folder, plan, early):
             if blocked:
                 # Join the reasons into one message.
                 raise ValueError(' '.join(blocked))
+            # The backstop of the early check: PCM that stays PCM in an MKV loses its speaker layout (D-584).
+            if lost := join_mkv_pcm_label_lines(sources, movies, plans, extension):
+                # Refuse, nothing is written.
+                raise ValueError(' '.join(lost))
             # Go through the conversions per clip.
             for i, conversions in enumerate(plans):
                 # Only convert clips that need it.
@@ -38365,6 +38474,12 @@ def build_join(sources, movies, trims, methods, attempt_folder, plan, early):
                     staged[i], movies[i] = convert_join_audio(
                         staged[i], movies[i], conversions, reference_path, attempt_folder / f'audio-{i}', speakers, i + 1, extension,
                         plan.get('limit', 0))
+        # No conversion was approved: the clips' own PCM goes in as it is (D-584).
+        else:
+            # Refuse a layout an MKV would lose.
+            if lost := join_mkv_pcm_label_lines(sources, movies, None, extension):
+                # Refuse, nothing is written.
+                raise ValueError(' '.join(lost))
         # Name the stage now running, for the progress display and any failure report.
         at('Checking join inputs')
         # Signatures of the first clip's tracks.

@@ -423,5 +423,93 @@ class StatedPcmMeetsUnstatedPcmTests(unittest.TestCase):
         self.assertFalse(agree(dict(base, codec_name='flac', channels=6, channel_layout='5.1'), dict(base, codec_name='flac', channels=6, channel_layout=None)))
 
 
+@unittest.skipUnless(per_track.READY, 'FFmpeg with the needed encoders and mkvmerge are required')
+class MkvMustNotLoseAPcmLabelTests(unittest.TestCase):
+    """D-584: joining MOV clips that hold PCM with a layout MKV cannot state into an MKV is refused (by the check and by the job), not made with the label gone."""
+
+    @classmethod
+    def setUpClass(cls):
+        folder = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(folder.cleanup)
+        cls.folder = Path(folder.name)
+
+    def clips(self, layout, channels, name, codec='pcm_s24le', extension='.mov'):
+        """Two clips (4 and 5 seconds) with one PCM sound track of `layout`."""
+        return [make_layout_clip(self.folder / f'{name}-{n}{extension}', layout, channels, codec) for n in (1, 2)]
+
+    def run_both(self, clips, extension, name, answer=None):
+        """Check and run the join; (check lines, refusal reason of the job or None, output path)."""
+        out = self.folder / f'{name}{extension}'
+        job = {'sources': [str(c) for c in clips], 'destination': str(out), 'trims': [{} for _ in clips], 'acceptDetailLoss': True}
+        lines = printed_lines(worker.run_join_check, dict(job), self.folder)
+        checked = pick(lines, 'MEEDYA_JOIN_CHECK=')
+        refused_early = pick(lines, 'MEEDYA_JOIN_REFUSED=')
+        if answer is not None and checked:
+            option = next((o for o in checked['options'] if o['reference'] == answer), None)
+            if option is None:
+                return refused_early, 'not offered', out
+            job['convertAudioTo'] = answer
+            job['acceptedLosses'] = sorted({i['id'] for i in checked['losses']} | {i['id'] for i in option['losses']})
+        elif checked:
+            job['acceptedLosses'] = sorted(i['id'] for i in checked['losses'])
+        done = printed_lines(worker.run_join_job, job, self.folder)
+        return refused_early, (pick(done, 'MEEDYA_JOIN_REFUSED=') or {}).get('reason'), out
+
+    def test_three_zero_and_wide_seven_one_are_refused_in_mkv_and_made_in_mov(self):
+        for layout, channels in (('3.0', 3), ('7.1(wide)', 8)):
+            with self.subTest(layout=layout):
+                name = 'mkvlost-' + layout.replace('(', '_').replace(')', '')
+                clips = self.clips(layout, channels, name)
+                early, reason, out = self.run_both(clips, '.mkv', name)
+                self.assertFalse(out.exists())
+                self.assertIn('MOV or MP4', str(early) + str(reason))
+                self.assertIn(f'laid out as {layout}', str(early))
+                self.assertIn(f'laid out as {layout}', str(reason))
+                _, reason, out = self.run_both(clips, '.mov', name)
+                self.assertTrue(out.exists(), reason)
+
+    def test_usual_layouts_are_still_made_in_mkv(self):
+        for layout, channels in (('5.1', 6), ('5.1(side)', 6), ('5.0', 5), ('stereo', 2)):
+            with self.subTest(layout=layout):
+                name = 'mkvfine-' + layout.replace('(', '_').replace(')', '')
+                _, reason, out = self.run_both(self.clips(layout, channels, name), '.mkv', name)
+                self.assertTrue(out.exists(), reason)
+
+    def test_a_clip_that_states_no_layout_is_still_made(self):
+        """PCM 5.1 that an MKV states nothing for (read back unstated) joins into MKV as before."""
+        clips = [make_layout_clip(self.folder / f'unst-{n}.mkv', '5.1', 6, 'pcm_s16le') for n in (1, 2)]
+        _, reason, out = self.run_both(clips, '.mkv', 'unst')
+        self.assertTrue(out.exists(), reason)
+
+    def test_three_zero_converted_to_flac_is_still_made(self):
+        """A 3.0 PCM clip next to a Dolby clip: the PCM clip's track is converted to FLAC, so nothing is lost."""
+        clips = [make_layout_clip(self.folder / 'conv-a.mov', '3.0', 3, 'pcm_s24le'), make_layout_clip(self.folder / 'conv-b.mkv', '3.0', 3, 'flac')]
+        _, reason, out = self.run_both(clips, '.mkv', 'conv', worker.LOSSLESS_FLAC)
+        self.assertTrue(out.exists(), reason)
+
+    def test_the_backstop_refuses_when_the_early_check_is_skipped(self):
+        """The job refuses by itself, once its conversions are planned, if the early check says nothing."""
+        clips = self.clips('3.0', 3, 'backstop')
+        out = self.folder / 'backstop.mkv'
+        job = {'sources': [str(c) for c in clips], 'destination': str(out), 'trims': [{}, {}], 'acceptDetailLoss': True}
+        original = worker.join_mkv_pcm_blockers
+        worker.join_mkv_pcm_blockers = lambda *args, **kwargs: []
+        try:
+            lines = printed_lines(worker.run_join_job, job, self.folder)
+        finally:
+            worker.join_mkv_pcm_blockers = original
+        self.assertFalse(out.exists())
+        self.assertIn('laid out as 3.0', (pick(lines, 'MEEDYA_JOIN_REFUSED=') or {}).get('reason', ''))
+
+    def test_the_helper_judges_conversions(self):
+        """A converted track is not lost; an unconverted one is; MOV and MP4 outputs never lose."""
+        track = {'codec_type': 'audio', 'codec_name': 'pcm_s24le', 'channels': 3, 'channel_layout': '3.0', 'index': 1}
+        movie = {'streams': [track]}
+        self.assertTrue(worker.join_mkv_pcm_label_lines([Path('a.mov')], [movie], None, '.mkv'))
+        self.assertEqual(worker.join_mkv_pcm_label_lines([Path('a.mov')], [movie], [[(track, dict(track, codec_name='flac'))]], '.mkv'), [])
+        self.assertTrue(worker.join_mkv_pcm_label_lines([Path('a.mov')], [movie], [[(track, dict(track))]], '.mkv'))
+        self.assertEqual(worker.join_mkv_pcm_label_lines([Path('a.mov')], [movie], None, '.mov'), [])
+
+
 if __name__ == '__main__':
     unittest.main()

@@ -28,6 +28,10 @@ Written 27 December 2026, evening. "Reported" means an earlier session said so a
 - **Review round 3:** the owner chose a one-condition fix for the PCM speaker layout, then build (D-582).
 - **PCM speaker layouts, step 1 (D-583):** PCM is allowed for every named layout (3.0, 3.0(back), quad(side), 3.1, 7.1(wide) and so on) in MP4 and MOV, which state the layout. Built on branch `b110-pcm` (cut from `b110-int` at `b03bd894`, not yet merged, not yet reviewed). MKV is unchanged; the MKV setting (Microsoft form) is decided and is the follow-up step 2. Review round on `aae638f5` found two serious faults, fixed on this branch (not yet re-reviewed): an untouched PCM track lost its stated label (S1), and an unstated 3 or 4 channel MKV PCM track was joined under FFmpeg's guess (S2, now refused early and by the job). Known gap: an MKV source whose PCM states no layout, joined with a Dolby clip, is still refused as a layout mismatch. A second re-check (R1) found the S1 fix refused plain stated 5.1/7.1 PCM from MOV against unstated PCM or made silence; fixed (stated 5.1 or 7.1 agrees with unstated PCM of 6 or 8 channels, silence is labelled), not yet re-reviewed.
 
+## Branch `b110-fix4` (cut from `b110-int` at `2a58b47b`; not merged, not reviewed)
+
+- Step 1 (D-584, #741): a join into MKV refuses PCM whose speaker layout MKV cannot state, early and in the job. Done on the branch.
+
 ## What each review round found and fixed (Opus, same company's AI)
 
 - **Round 1:** three serious problems (S1 to S3), fixed.
