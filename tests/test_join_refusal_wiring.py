@@ -22,8 +22,11 @@ class RefusalBoxWiring(unittest.TestCase):
     # A refused check shows the box built by the rules, not a plain alert.
     def test_a_refusal_builds_the_box_from_the_rules(self):
         body = region('private func stopJoin(_ refusal: JoinRefusal', 'private func showRefusalBox')
-        self.assertIn('JoinRefusalRules.box(reason: refusal.reason, kind: refusal.kind.rawValue', body)
-        self.assertIn('offersMKV(workerSaysMKV: refusal.useMKV, format: joinFormat)', body)
+        # D-570: the box is built by JoinRefusal.box(format:), which hands every blocker to the rules.
+        self.assertIn('refusal.box(format: joinFormat)', body)
+        rules = (swift_source.APPLE / 'JoinChecking.swift').read_text(encoding='utf-8')
+        self.assertIn('JoinRefusalRules.box(reason: reason, kind: kind.rawValue', rules)
+        self.assertIn('offersMKV(workerSaysMKV: useMKV, format: format), items: items)', rules)
         self.assertIn('refusalBoxToShow = box', body)
 
     # With a box, the older alert beside a running queue is not shown as well.
@@ -120,8 +123,7 @@ class FailureWordsWiring(unittest.TestCase):
     def test_a_job_refusal_opens_the_box(self):
         self.assertIn('JoinRefusalLine.parse(line, token: runToken)', APP)
         body = region('if failures > 0, !stopped, let refusal = failedJoinRefusal', 'Stopped: reset the progress bar')
-        self.assertIn('showRefusalBox(JoinRefusalRules.box(', body)
-        self.assertIn('offersMKV(workerSaysMKV: refusal.useMKV, format: joinFormat)', body)
+        self.assertIn('showRefusalBox(refusal.box(format: joinFormat))', body)
 
     # The failed row's reason comes from the refusal line first, and the notification says the same.
     def test_the_row_and_the_notification_use_one_sentence(self):
