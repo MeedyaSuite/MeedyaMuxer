@@ -27808,6 +27808,14 @@ def join_is_given_dialogue_level(feature, clip_settings):
     return feature == 'dialnorm' and 'dialnorm' not in reencode.unique_features(clip_settings)
 
 
+# join_matched_is_longest: whether the clip being matched is the longest input (the film), by the length each clip keeps. Only then may a converted
+# clip be given the matched file's dialogue level, or 'play as it is' when it states none (D-567, D-572). Inputs: the clips' kept lengths (seconds)
+# and the matched clip's number. Output: True when no clip is longer than the matched one. A clip of unknown length (0) is never the longest.
+def join_matched_is_longest(durations, reference):
+    # The matched clip must have a length and no clip may be longer.
+    return durations[reference] > 0 and durations[reference] >= max(durations)
+
+
 # join_gate: asks the central gate (audio_reencode.join_target_gate) whether a track may be converted to the format of the
 # track it must match. Inputs: the file, the clip's track and the target track; for a Dolby target also the matched file and
 # track, and the clip's probe dict (for IAMF). Output: the gate's answer. The speaker arrangement and sample rate are judged
@@ -27815,9 +27823,11 @@ def join_is_given_dialogue_level(feature, clip_settings):
 # auro_blocker (they survive in same-rate 24-bit PCM), so they are not judged here. A Dolby target writes the matched file's
 # settings, so a label the clip states and the matched file does not is refused (D-486), except the Dolby Surround mark, which
 # is listed as a loss to agree to (D-488); both are decided here from the clip's own settings against the matched file's.
-def join_gate(source, track, target, reference_source=None, reference_track=None, movie=None, speakers='keep', shorter=None):
+def join_gate(source, track, target, reference_source=None, reference_track=None, movie=None, speakers='keep', shorter=None, matched_longest=None):
     # A clip strictly shorter than the one being matched may lose labels the person agrees to (D-515); the target carries the fact.
     shorter = bool(target.get('join_shorter')) if shorter is None else shorter
+    # The matched clip is the longest input unless the target says otherwise (D-572); the dialogue level is given only then.
+    matched_longest = not target.get('join_matched_not_longest') if matched_longest is None else matched_longest
     # Headphone sound is never widened or converted to a surround format: spreading it across speakers spoils it (D-495).
     if track.get('channels') == 2 and (target.get('channels') or 0) > 2 and (kind := join_headphone_kind(movie, track)):
         # A refusal, with nothing to agree to.
@@ -27878,8 +27888,8 @@ def join_gate(source, track, target, reference_source=None, reference_track=None
         # A shorter clip may lose a label (dialogue level, service type, mixing level, room type, copyright) when agreed (D-515).
         # A converted clip that states no dialogue level is given the dialogue level of the matched file, which is the longest input
         # file (the film), and the loss list says so; if the film states none, the clip is marked 'play as it is' (D-567).
-        elif feature in reencode.AGREEABLE_LABELS and (shorter or join_is_given_dialogue_level(
-                feature, join_track_settings(source, track))):
+        elif feature in reencode.AGREEABLE_LABELS and (shorter or (matched_longest and join_is_given_dialogue_level(
+                feature, join_track_settings(source, track)))):
             # One loss for each differing label, with its value in the heading.
             answer['losses'].extend(join_copy_label_losses(join_track_settings(source, track),
                                                             join_track_settings(reference_source, reference_track),
@@ -29187,7 +29197,9 @@ def join_shorter_clips(durations, reference):
 # whole join, or the set of reference track numbers the per-track menu is judging (D-494); other tracks are left alone.
 # `files` is None, or (this clip's file, the matched clip's file) when the probe dicts describe temporary copies whose tracks are
 # numbered differently from the originals: the sound labels are then read from those copies, and `source` only names the clip (J2).
-def compare_join_clip(source, movie, reference, speakers='keep', reference_source=None, container='.mkv', only=None, limit=0, shorter=False, files=None):
+# `matched_longest` is False when a clip longer than the matched one exists: a clip is then never given the matched file's dialogue level (D-572).
+def compare_join_clip(source, movie, reference, speakers='keep', reference_source=None, container='.mkv', only=None, limit=0, shorter=False, files=None,
+                      matched_longest=True):
     # Conversions, blocking messages and the numbers of tracks already matched.
     conversions, blocking, used = [], [], set()
     # This clip's tracks and the reference's.
@@ -29314,7 +29326,7 @@ def compare_join_clip(source, movie, reference, speakers='keep', reference_sourc
             blocking.append(f'{source.name}: {reason}')
         # The central gate refuses spatial sound and any label the target cannot carry (D-485, D-486), with its plain reason.
         elif not (gate := join_gate(files[0] if files else source, track, expected, files[1] if files else reference_source, expected,
-                                    movie, speakers, shorter))['allowed']:
+                                    movie, speakers, shorter, matched_longest))['allowed']:
             # Block with each reason, naming the clip.
             blocking.extend(f'{source.name}: {reason}' for reason in gate['reasons'])
         # Everything checks out.
@@ -29327,6 +29339,10 @@ def compare_join_clip(source, movie, reference, speakers='keep', reference_sourc
             if shorter:
                 # Carried on the target (never part of a track signature).
                 expected = dict(expected, join_shorter=True)
+            # The matched clip is not the longest: the later steps must not give the clip its dialogue level either (D-572).
+            if not matched_longest:
+                # Carried on the target (never part of a track signature).
+                expected = dict(expected, join_matched_not_longest=True)
             # Record the pair: this track is to be converted to the reference track's format.
             conversions.append((track, expected))
     # Return the conversions and the blocking messages.
@@ -30178,10 +30194,11 @@ def plan_join_tracks(sources, movies, staged, tracks, speakers, container, limit
         elif answer in range(len(sources)):
             # Compare every clip with that clip, for this track only.
             # Only clips strictly shorter than the matched one may lose labels the person agreed to (D-515).
-            shorter = join_shorter_clips([Fraction((m.get('format') or {}).get('duration') or 0) for m in movies], answer)
+            lengths = [Fraction((m.get('format') or {}).get('duration') or 0) for m in movies]
+            shorter = join_shorter_clips(lengths, answer)
             compared = [compare_join_clip(sources[i], movie, movies[answer], speakers, sources[answer], container,
                                           only={peers[answer]['index']}, limit=limit, shorter=i in shorter,
-                                          files=(staged[i], staged[answer]))
+                                          files=(staged[i], staged[answer]), matched_longest=join_matched_is_longest(lengths, answer))
                         for i, movie in enumerate(movies)]
             # Conversions and refusals.
             found, lines = [c for c, _ in compared], [line for _, found_lines in compared for line in found_lines]
@@ -30284,12 +30301,14 @@ def check_join_clips(sources, movies, durations, speakers='keep', container='.mk
         changes, blocked = [], []
         # The clips strictly shorter than this reference may lose labels the person agrees to (D-515).
         shorter = join_shorter_clips(durations, reference)
+        # Only the longest input (by the length each clip keeps) may give its dialogue level to a converted clip (D-572).
+        longest = join_matched_is_longest(durations, reference)
         # Compare every clip with the reference.
         for i, (source, movie) in enumerate(zip(sources, movies)):
             # Get the conversions and refusals.
             conversions, blocking = compare_join_clip(source, movie, movies[reference], speakers, sources[reference], container,
                                                       only=None if peers is None else {peers[reference]['index']}, limit=limit,
-                                                      shorter=i in shorter)
+                                                      shorter=i in shorter, matched_longest=longest)
             # Collect refusals.
             blocked.extend(blocking)
             # Collect conversions with the clip number.
@@ -38083,9 +38102,11 @@ def build_join(sources, movies, trims, methods, attempt_folder, plan, early):
                     raise ValueError('The clip chosen as the audio format to match is not in the list.')
                 # Compare every clip with the reference.
                 # Only clips strictly shorter than the matched one may lose labels the person agreed to (D-515).
-                shorter = join_shorter_clips([Fraction(m['format'].get('duration') or 0) for m in movies], reference)
+                lengths = [Fraction(m['format'].get('duration') or 0) for m in movies]
+                shorter = join_shorter_clips(lengths, reference)
                 compared = [compare_join_clip(sources[i], movie, movies[reference], speakers, sources[reference], extension,
-                                              shorter=i in shorter, files=(staged[i], staged[reference]))
+                                              shorter=i in shorter, files=(staged[i], staged[reference]),
+                                              matched_longest=join_matched_is_longest(lengths, reference))
                             for i, movie in enumerate(movies)]
                 # The conversions each clip needs.
                 plans = [conversions for conversions, _ in compared]

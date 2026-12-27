@@ -144,6 +144,10 @@ KINDS = {
                     'Not kept. This cannot be agreed to: the video itself would change.'),
     # Never approvable: a join lost video tracks.
     'video-track-count': ('Number of video tracks', CANNOT, 'Not kept. This cannot be agreed to.'),
+    # A converted clip that states no sound label (such as the dialogue level) is given the matched file's value (D-567, D-573): nothing of the clip's is lost.
+    'sound-label-given': ('Sound label given', PLAYBACK,
+                          'Not stated by this clip, so the converted sound carries the value of the matched file, which is the longest input file '
+                          '(the film). When the film states none, nothing is added and the sound plays as it is. Your original is not changed.'),
     # Fallback kind, only used when no rule above matched.
     'other': ('Other detail', CANNOT, 'Not kept. Only the original keeps it.'),
 }
@@ -193,6 +197,7 @@ PREDICTION = {
     'unreadable': ('predicted', 'when the details cannot be read for the prediction'),
     'video-units': ('cannot be predicted', 'a hard refusal that cannot be approved'),
     'video-track-count': ('cannot be predicted', 'a hard refusal that cannot be approved'),
+    'sound-label-given': ('predicted', 'join_copy_label_losses: a converted clip that states no dialogue level beside a film that states one (D-567)'),
     'other': ('cannot be predicted', 'a detail no rule names'),
 }
 # Kinds that are never approvable: a loss of these stops the job whatever has been agreed.
@@ -275,6 +280,10 @@ def classify(phrase):
         if 'inside the video' in low:
             # Video units kind.
             return 'video-units', kind_of_track, number, rest
+        # A sound label the converted clip is given (a track with no label of its own, 'no dialogue level label in clip 2 (given ...)').
+        if low.startswith('no ') and ' label in clip ' in low and detail_in_brackets(rest).lower().startswith('given the matched file'):
+            # The label kind that loses nothing.
+            return 'sound-label-given', kind_of_track, number, rest
         # No rule knew this wording; classify as 'other'.
         return 'other', kind_of_track, number, rest
     # Lower-case copy for the phrases that do not name a track first.
@@ -404,6 +413,10 @@ def _value(kind, rest, stream):
     if kind == 'track-text':
         # Value is the bracketed text.
         return held
+    # What the clip is given, in the brackets of the phrase.
+    if kind == 'sound-label-given':
+        # 'given the matched file's dialogue level -27'.
+        return held
     # The name or code lost.
     if kind in ('title', 'language'):
         # Prefer the phrase's value, else the stream's own tag of that name.
@@ -495,6 +508,10 @@ def make_item(phrase, movie=None, container='', file='', value=None, kind=None, 
                   'recording-detail', 'matroska-structure', 'video-units', 'video-track-count', 'other'):
         # First letter in capitals.
         detail = named[:1].upper() + named[1:]
+    # What the clip is given: the detail is the phrase without its track and its brackets, in capitals at the start.
+    if kind == 'sound-label-given':
+        # 'No dialogue level label in clip 2'.
+        detail = named.split(': ', 1)[-1][:1].upper() + named.split(': ', 1)[-1][1:]
     # Whether the loss is about one track or the whole file.
     scope = 'track' if number is not None else 'file'
     # The heading shown for the item: the track label, or 'Whole file'.

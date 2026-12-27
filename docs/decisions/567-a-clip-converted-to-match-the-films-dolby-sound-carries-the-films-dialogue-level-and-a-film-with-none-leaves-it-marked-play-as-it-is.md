@@ -9,5 +9,6 @@
 **Where:** `join_gate`, `join_is_given_dialogue_level` in `src/engine/remux_helper.py`; `tests/test_join_given_dialogue_level.py`.
 **Refines:** D-512, D-513, D-515, D-516, D-113.
 **Supersedes:** none.
+**Refined by:** [D-572](572-a-converted-clip-is-given-the-dialogue-level-only-when-the-matched-clip-is-the-longest-input-and-the-agreement-text-says-so.md) (a converted clip is given the dialogue level only when the matched clip is the longest input, and the agreement text says so).
 
 **Issue:** [#725](https://github.com/MeedyaSuite/MeedyaMuxer/issues/725)
