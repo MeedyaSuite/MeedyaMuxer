@@ -275,6 +275,8 @@ private struct GeneralSettings: View {
     @AppStorage(PropertiesLongLines.storageKey) private var longLines = PropertiesLongLines.wrap.rawValue
     // The Settings switch for the badges on the Properties tab; on unless switched off.
     @AppStorage(PropertiesSettings.badgesKey) private var showBadges = true
+    // Whether every Run Log line starts with the time (D-561); off by default.
+    @AppStorage(RunLogDockRules.timesKey) private var runLogTimes = false
     // Shared model holding whether macOS let the app control System Events; redraws the page when it changes.
     @ObservedObject private var automation = AutomationModel.shared
 
@@ -382,6 +384,10 @@ private struct GeneralSettings: View {
             SettingNote(summary: "Wrap is the default.", detail: "Wrap breaks a long line at spaces (and at \" / \" in encoder settings) and starts the next part under the "
                     + "value, so nothing is cut off. Scroll sideways keeps every line whole and adds a scroll bar. Copy and Save "
                     + "always keep each line whole. The same choice is in the Properties tab, beside View.")
+            // The time at the start of every Run Log line (D-561): off by default.
+            Toggle("Show the time at the start of every Run Log line", isOn: $runLogTimes)
+                .help("Puts the clock time before each line of the Run Log in the window. The saved log files always have the time. Off by default.")
+            SettingNote(summary: "Off by default. The saved log files always have the time of every line.")
             // Show a different install row depending on where this copy of the app lives.
             switch place {
             // Running from the top level of Applications: offer to move into the MeedyaSuite folder.
@@ -2538,7 +2544,10 @@ final class Workflow: ObservableObject, ListUndoSource {
     // The file whose metadata is shown on the Metadata tab.
     @Published fileprivate var metadataSource: URL?
     // Status line under the Metadata tab.
-    @Published fileprivate var metadataStatus = ""
+    @Published fileprivate var metadataStatus = "" {
+        // A failure in the Metadata tab's own work opens that tab's Run Log (D-560); every failure message points to it.
+        didSet { if metadataStatus.contains("See the Run Log") { openRunLog(forTab: "metadata") } }
+    }
     // The worker's snapshot of the file's metadata.
     @Published fileprivate var metadataDocument: MetadataDocument?
     // Keep the draft here so switching tabs does not discard unsaved edits.
@@ -2863,7 +2872,26 @@ final class Workflow: ObservableObject, ListUndoSource {
     }
 
     /// Appends text to the Run Log; the didSet on `transcript` then enforces the size limit.
-    fileprivate func appendToTranscript(_ text: String) { transcript.append(text) }
+    fileprivate func appendToTranscript(_ text: String) {
+        // The time at the start of every line, when the person chose it in Settings (off by default, D-561).
+        transcript.append(UserDefaults.standard.bool(forKey: RunLogDockRules.timesKey) ? RunLogDockRules.timed(text, at: Date()) : text)
+    }
+    /// Bumped when something asks for a tab's Run Log to be looked at, so a dock that is on screen reads its folding again (D-560).
+    @Published fileprivate(set) var runLogAttention = 0
+    /// Opens a tab's Run Log after a failure in that tab's own work (D-560). The folding is remembered, so a dock that is not on screen opens too.
+    /// - Parameter tab: one of `RunLogDockRules.tabs`.
+    fileprivate func openRunLog(forTab tab: String) {
+        guard RunLogDockRules.tabs.contains(tab), RunLogDockRules.folded(tab, in: UserDefaults.standard) else { return }
+        RunLogDockRules.setFolded(false, tab: tab, in: UserDefaults.standard)
+        runLogAttention += 1
+    }
+    /// "Copy" on the Run Log bar: the whole log.
+    func copyLog() {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(transcript, forType: .string)
+    }
+    /// What the Run Log bar's buttons do.
+    var runLogActions: RunLogActions { RunLogActions(copy: copyLog, copyForSupport: copyForSupport, openLogs: openLogs) }
     /// The worker's own log file for the job now running, read from its "Run log: <path>" line; nil until it says.
     fileprivate var workerLogPath: String? = nil
     // Whether the Run Log scrolls to follow new lines.
@@ -8442,6 +8470,7 @@ final class Workflow: ObservableObject, ListUndoSource {
                 JoinNotifier.shared.tell(.needsAnswer, name: joiningName)
                 let model = JoinReviewModel(
                     first: first, fileName: request.outputName, confirmTitle: besideQueue ? "Add to Queue" : "Join",
+                    outputFormat: joinFormat.uppercased(),
                     recheck: { [weak self] chosen in await self?.recheckJoin(driver, answers: chosen, clips: request.clips) ?? .check(first) },
                     endWorker: { stopper?.request() }, stopWasPressed: { [weak self] in self?.stopRequested ?? true })
                 joinReview = model
@@ -8620,6 +8649,7 @@ final class Workflow: ObservableObject, ListUndoSource {
         } else {
             tab = .joining
             followLog = true
+            openRunLog(forTab: "joining")
         }
     }
 
@@ -9409,6 +9439,7 @@ final class Workflow: ObservableObject, ListUndoSource {
                     : "Joined \(format) is ready."
                 // A join that failed with the worker's own refusal gets the same box a refused check gets, with Use MKV where it helps
                 // (b110, A1; D-539, D-523).
+                if failures > 0, !stopped { openRunLog(forTab: "joining") }
                 if failures > 0, !stopped, let refusal = failedJoinRefusal {
                     showRefusalBox(JoinRefusalRules.box(reason: refusal.reason, kind: refusal.kind.rawValue,
                         useMKV: JoinRefusalRules.offersMKV(workerSaysMKV: refusal.useMKV, format: joinFormat)))
@@ -11260,17 +11291,7 @@ private struct MetadataEditor: View {
                 // The status text itself.
                 Text(workflow.metadataStatus).font(.caption)
             }
-            // After a failure, offer the Run Log: every failure message points to it ("See the Run Log"), whatever its first words
-            // (a failed Look Up & Tag says "The metadata operation failed", which showed no log before).
-            if workflow.metadataStatus.contains("See the Run Log") {
-                // Collapsible section.
-                DisclosureGroup("Run Log") {
-                    // The log pane follows new output when followLog is on.
-                    RemuxLogPane(transcript: workflow.transcript, follow: $workflow.followLog)
-                        // Fixed height so the sheet does not grow.
-                        .frame(height: 120)
-                }
-            }
+            // The Run Log is docked under the Metadata tab, and a failure opens it (D-560).
             // The action buttons.
             HStack {
                 // Editing mode buttons.
@@ -11516,79 +11537,6 @@ private struct LookUpSeveralButton: View {
     }
 }
 
-// ---- RemuxLogPane ----
-// The Run Log panel shown beside the remux controls: a scrolling monospaced transcript of the worker's output
-// plus a Follow Output checkbox. When Follow is on the view scrolls to the newest line as text arrives.
-// See https://developer.apple.com/documentation/swiftui/view
-private struct RemuxLogPane: View {
-    // The full log text so far; empty before a run starts.
-    let transcript: String
-    // Two-way link to the owner's Follow Output flag; @Binding means this view edits the parent's value.
-    // See https://developer.apple.com/documentation/swiftui/binding
-    @Binding var follow: Bool
-
-    // Layout: a header row (title and checkbox) above a scrolling text area.
-    var body: some View {
-        // Vertical stack, left-aligned, 8 points between rows.
-        VStack(alignment: .leading, spacing: 8) {
-            // Header row.
-            HStack {
-                // Panel title, styled as a heading.
-                Text("Run Log").font(.headline)
-                // Pushes the checkbox to the right edge.
-                Spacer()
-                // Copies the whole log to the clipboard, so it can be pasted into a report.
-                Button("Copy") {
-                    // Replace whatever is on the clipboard with the log text.
-                    NSPasteboard.general.clearContents()
-                    NSPasteboard.general.setString(transcript, forType: .string)
-                }
-                // Nothing to copy while the log is empty.
-                .disabled(transcript.isEmpty)
-                // Tooltip.
-                .help("Copy the whole Run Log")
-                // Checkbox bound to `follow`.
-                Toggle("Follow Output", isOn: $follow).toggleStyle(.checkbox)
-            }
-            // ScrollViewReader gives a proxy ('reader') that can scroll to an item by id.
-            ScrollViewReader { reader in
-                // The scrolling area.
-                ScrollView {
-                    // Zero spacing so the text and the end marker stack tightly.
-                    VStack(alignment: .leading, spacing: 0) {
-                        // Shows a hint while empty, otherwise the transcript.
-                        Text(transcript.isEmpty ? "Output will appear here when a job starts." : transcript)
-                            // Monospaced so columns in tool output line up.
-                            .font(.system(.caption, design: .monospaced))
-                            // Lets the user select and copy log text.
-                            .textSelection(.enabled)
-                            // Fill the width and left-align.
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                        // An invisible 1-point marker at the very end; its id 'log-end' is the scroll target.
-                        Color.clear.frame(height: 1).id("log-end")
-                    }
-                }
-                // Every time the transcript grows, scroll down if Follow is on. The underscore ignores the new value.
-                .onChange(of: transcript) { _ in
-                    // anchor .bottom puts the end marker at the bottom edge of the view.
-                    if follow { reader.scrollTo("log-end", anchor: .bottom) }
-                }
-                // Turning Follow on jumps to the end at once rather than waiting for the next line.
-                .onChange(of: follow) { enabled in
-                    // Only scroll when it was just switched on, not off.
-                    if enabled { reader.scrollTo("log-end", anchor: .bottom) }
-                }
-                // VoiceOver reads this name for the log area.
-                .accessibilityLabel("Run log output")
-            }
-        }
-        // 12 points of padding around the pane.
-        .padding(12)
-        // Expand to fill the available space, pinning content to the top left.
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-    }
-}
-
 // ---- MacRemuxHelperApp ----
 // The program entry point (@main). Declares the main window group, the commands and the Settings scene.
 // The type keeps a few app-wide @AppStorage values here so the window re-renders when they change.
@@ -11626,6 +11574,12 @@ struct MacRemuxHelperApp: App {
         // Moves preferences from the old app name's settings into the current ones, so users keep their choices.
         // Only copy 1 does it: it replaces the whole settings domain (D-326).
         if ThisCopy.number == 1 { AppIdentity.migratePreferences() }
+    }
+
+    /// A tab's content with the shared Run Log docked under it (D-560).
+    private func docked<Content: View>(_ tab: String, @ViewBuilder content: () -> Content) -> some View {
+        RunLogDock(tab: tab, transcript: workflow.transcript, follow: $workflow.followLog, attention: workflow.runLogAttention,
+                   actions: workflow.runLogActions, content: content)
     }
 
     // The one-line status text under the queue: 'Inspecting files...' while looking at inputs, otherwise the Workflow status.
@@ -11969,7 +11923,7 @@ struct MacRemuxHelperApp: App {
                         // The destination chooser and action buttons.
                         controls: { destinationAndActions },
                         // The log pane follows the newest output when followLog is on (two-way binding).
-                        log: { RemuxLogPane(transcript: workflow.transcript, follow: $workflow.followLog) })
+                        log: { RunLogPane(transcript: workflow.transcript, follow: $workflow.followLog, actions: workflow.runLogActions) })
         // Presents the trim sheet when trimmingRemux holds a target; the closure receives that target.
         .sheet(item: $workflow.trimmingRemux) { target in
             // The same player and start methods as Joining, with one clip; the output's own format decides
@@ -12690,14 +12644,8 @@ struct MacRemuxHelperApp: App {
                         .help("Add the joined file to the existing Remuxing input list")
                 }
             }
-            // Thin dividing line between sections.
-            Divider()
-            // Log of the run; follows the newest output.
-            RemuxLogPane(transcript: workflow.transcript, follow: $workflow.followLog)
-                // Fixed height 130 points.
-                .frame(height: 130)
         }
-        // Margin around the whole tab.
+        // Margin around the whole tab. The Run Log is docked under the tab (D-560).
         .padding(16)
     }
 
@@ -12998,12 +12946,6 @@ struct MacRemuxHelperApp: App {
                 // The status message.
                 Text(workflow.metadataStatus).font(.caption)
             }
-            // Thin dividing line between sections.
-            Divider()
-            // Log pane.
-            RemuxLogPane(transcript: workflow.transcript, follow: $workflow.followLog)
-                // At least 130 points tall.
-                .frame(minHeight: 130)
         }
         // Adds blank space around this block so it does not touch the window edge.
         .padding(16)
@@ -13301,20 +13243,20 @@ struct MacRemuxHelperApp: App {
                 switch workflow.tab {
                 // Joining.
                 case .joining:
-                    // Joining pane.
-                    joiningPane
+                    // Joining pane, with the Run Log docked under it (D-560).
+                    docked("joining") { joiningPane }
                 // Metadata.
                 case .metadata:
-                    // Metadata pane.
-                    metadataPane
+                    // Metadata pane, with the Run Log docked under it.
+                    docked("metadata") { metadataPane }
                 // Queue.
                 case .queue:
-                    // Queue pane.
-                    queuePane
+                    // Queue pane, with the Run Log docked under it.
+                    docked("queue") { queuePane }
                 // Properties.
                 case .properties:
-                    // Properties pane.
-                    propertiesPane
+                    // Properties pane: only the folded bar of the Run Log, because the report needs its height.
+                    docked("properties") { propertiesPane }
                 // Remuxing.
                 case .remuxing:
                     // Toolbar above the list.
@@ -13435,6 +13377,12 @@ struct MacRemuxHelperApp: App {
             // Chapter menu commands.
             ChapterCommands(workflow: workflow)
         }
+        // The Run Log in its own window (D-560), for example on another screen. It shows the same shared log.
+        Window("Run Log", id: RunLogDockRules.windowID) {
+            RunLogPane(transcript: workflow.transcript, follow: $workflow.followLog, inWindow: true, actions: workflow.runLogActions)
+                .frame(minWidth: 480, minHeight: 240)
+        }
+        .defaultSize(width: 760, height: 420)
         // Guide window with its own id.
         Window("MeedyaMuxer Guide", id: GuideSelection.window) { GuideView() }
             // Default size.

@@ -17,12 +17,13 @@ class PairingSheetFit(unittest.TestCase):
     # Scenario: the list scrolls and the window takes its size from the screen, so many clips and tracks never run off it.
     def test_the_list_scrolls_and_the_sheet_fits_the_screen(self):
         self.assertIn('ScrollView {', WINDOW)
-        self.assertIn('.resizableSheet(minWidth: 600, minHeight: 380, idealWidth: 660, idealHeight: 560, autosaveName: "joinReview")', WINDOW)
+        self.assertIn('.resizableSheet(minWidth: 600, minHeight: 380, idealWidth: 900, idealHeight: 700, autosaveName: "joinReview")', WINDOW)
 
     # Scenario: the heading and the buttons are outside the scrolling list, so they stay in view.
     def test_heading_and_buttons_are_outside_the_scroll_area(self):
         body = WINDOW[WINDOW.index('var body: some View'):WINDOW.index('// MARK: Sections')]
-        self.assertLess(body.index('Text("Review before joining")'), body.index('ScrollView {'))
+        self.assertLess(body.index('heading\n'), body.index('ScrollView {'))
+        self.assertIn('Text("Review before joining")', WINDOW)
         self.assertLess(body.index('ScrollView {'), body.index('footer'))
         self.assertIn('.keyboardShortcut(.cancelAction)', WINDOW)
 

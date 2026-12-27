@@ -40,7 +40,7 @@ class Window(unittest.TestCase):
 
     # Scenario: Escape cancels; Return presses Join only when the state says so; no key press API newer than macOS 13 is used.
     def test_keys(self):
-        self.assertIn('Button(model.state.isChecking ? "Stop" : "Cancel") { model.cancel() }\n                .keyboardShortcut(.cancelAction)', WINDOW)
+        self.assertIn('Button(model.state.isChecking ? "Stop" : "Cancel") { model.cancel() }\n                    .keyboardShortcut(.cancelAction)', WINDOW)
         self.assertIn('if model.state.returnApproves {\n            button.keyboardShortcut(.defaultAction)\n        } else {\n            button\n        }', WINDOW)
         self.assertNotIn('onKeyPress', WINDOW)
         self.assertEqual(WINDOW.count('.defaultAction'), 1)
@@ -113,6 +113,24 @@ class Driver(unittest.TestCase):
     def test_the_worker_is_asked_again_only_when_needed(self):
         self.assertIn('if key != lastKey {', BUILDER)
         self.assertIn('static func workerKey(', BUILDER)
+
+
+class CardsAndFooter(unittest.TestCase):
+    """The cards, the folded Looks right line and the fixed footer (D-562, D-563). Only a person can see the layout."""
+
+    def test_cards_and_fold(self):
+        self.assertIn('Text("Please check (\\(groups.pleaseCheck.count))")', WINDOW)
+        self.assertIn('Text("Looks right (\\(groups.looksRight.count))")', WINDOW)
+        self.assertIn('model.showsLooksRight.toggle()', WINDOW)
+        self.assertIn('JoinReviewLayout.spoken(', WINDOW)
+        self.assertIn('.truncationMode(.middle)', WINDOW)
+        self.assertIn('ViewThatFits(in: .horizontal)', WINDOW)
+
+    def test_ticks_are_in_the_footer_only(self):
+        self.assertIn('JoinReviewLayout.tickWords(tick, count: count(tick))', WINDOW)
+        self.assertEqual(WINDOW.count('Toggle('), 1)
+        self.assertIn('scroller.scrollTo(tick.section.rawValue', WINDOW)
+
 
 
 if __name__ == '__main__':

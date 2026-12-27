@@ -69,6 +69,22 @@ struct JoinCheck: Decodable {
             let label: String
             let template: [Int]
             let cells: [Cell]
+            // Facts for the review window's cards (b110, W4). A worker without them sends none and the window works them out.
+            /// This track's place in the joined file, counting the video as track 1, and how many tracks the file has.
+            let outputNumber: Int?
+            let outputCount: Int?
+            /// The track number (from 1) in the clip the row is modelled on.
+            let sourceTrack: Int?
+            /// The language in full ("Hebrew").
+            let languageName: String?
+            let isDefault: Bool?
+            let isForced: Bool?
+            /// The track's own title.
+            let title: String?
+            /// How many subtitles the file's own statistics say the track holds.
+            let subtitleCount: Int?
+            /// The worker's own sentence for a row that needs a look; the window words its own from the answers now chosen, so it moves with them.
+            let check: String?
         }
 
         // Clip names across the top of the pairing table.
