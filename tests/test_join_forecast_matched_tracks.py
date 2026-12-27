@@ -42,7 +42,6 @@ class MatchedForecastTests(unittest.TestCase):
         rows = worker.read_layout(layout, movies)
         return movies, [worker.planned_clip(movies, rows, i) for i in range(len(movies))]
 
-    @unittest.skip('Reading the real number (source_index) is step J2, built by another builder (D-565)')
     def test_one_track_used_in_three_rows_is_forecast_like_the_same_clip_laid_out_by_hand(self):
         """A clip with one sound track beside a clip with three: its planned tracks 2 and 3 do not exist in the file; the forecast must still work."""
         short = make_clip(self.folder / 'one.mov', 3, [AC3])
@@ -55,7 +54,6 @@ class MatchedForecastTests(unittest.TestCase):
         self.assertEqual(len(facts(found)), 3)
         self.assertEqual(facts(found), facts(wanted))
 
-    @unittest.skip('Reading the real number (source_index) is step J2, built by another builder (D-565)')
     def test_a_renumbered_track_that_exists_but_is_another_track_is_not_measured(self):
         """The pairing keeps only a clip's MP3 (track 2); renumbered it is track 1, which in the file is Dolby Digital."""
         mixed = make_clip(self.folder / 'mixed.mov', 3, [AC3, MP3])

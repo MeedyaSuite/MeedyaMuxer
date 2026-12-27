@@ -36163,15 +36163,15 @@ def predict_sound_ends(source, track, codec, first, shown_end, begin, end, total
 
 
 # predict_source_track: the number a sound track is read by in the clip's file. A generated (empty) track has no file behind it, so it has none.
-# Reading a matched clip's renumbered tracks by their real number (source_index) is NOT done here: the job's staged copies do not carry it,
-# and that belongs to step J2 of the plan (D-565). Input: a track dict. Output: the number, or None for a generated track.
+# A track placed in an output row (planned_clip) is numbered by its row; its own number in the file is source_index, which is what is read
+# (W1 remainder, D-565). Input: a track dict. Output: the number, or None for a generated track.
 def predict_source_track(track):
     # A generated track is made, not read.
     if track.get('generated'):
         # Nothing in any file.
         return None
-    # The track's own number.
-    return track['index']
+    # The number in the clip's file when the track was renumbered into a row, otherwise its own number.
+    return track['index'] if track.get('source_index') is None else track['source_index']
 
 
 # predict_sound_ends_cached: predict_sound_ends, remembered for the file as it stands (size and change time) and the track's real number, so a
