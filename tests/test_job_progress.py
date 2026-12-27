@@ -315,7 +315,7 @@ class Estimates(unittest.TestCase):
         # A scratch folder for the build.
         with tempfile.TemporaryDirectory() as folder:
             # Build the flood check with the output pump and the estimate code.
-            program = self.build(folder, 'OutputPump.swift', 'ProgressEstimate.swift', 'SettingsStore.swift')
+            program = self.build(folder, 'OutputPump.swift', 'ProgressEstimate.swift', 'SettingsStore.swift', 'RunLogText.swift', 'RunLogDock.swift', 'PaneSplit.swift')
             # Run it with a scratch HOME and a 300 second limit.
             ran = preference_guard.run(self, [program], timeout=300)
             # It must exit 0.

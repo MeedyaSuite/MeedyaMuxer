@@ -31,6 +31,12 @@ final class JoinReviewModel: ObservableObject, Identifiable {
     let fileName: String
     /// The words on the button that goes ahead: "Join" or "Add to Queue".
     let confirmTitle: String
+    /// The output format named in the heading ("MOV"), or empty.
+    let outputFormat: String
+    /// The output tracks whose answer the person changed since the window opened; they stay under "Please check" until it closes (D-563).
+    @Published private(set) var touchedRows: Set<Int> = []
+    /// Whether the folded "Looks right" rows are shown.
+    @Published var showsLooksRight = false
     /// Runs the check for the answers chosen (the app's wiring: the driver, and the stop handling).
     private let recheck: (_ answers: [String: Int]) async -> JoinReviewDriver.Rechecked
     /// Ends the worker that is running for this review, if any (a Stop or a Cancel).
@@ -52,12 +58,14 @@ final class JoinReviewModel: ObservableObject, Identifiable {
     ///   - recheck: runs one new check for the answers.
     ///   - endWorker: ends the worker if one is running.
     ///   - stopWasPressed: whether Stop was pressed meanwhile.
-    init(first: JoinReviewCheck, fileName: String, confirmTitle: String,
+    ///   - outputFormat: the output format for the heading ("MOV"); empty when not known.
+    init(first: JoinReviewCheck, fileName: String, confirmTitle: String, outputFormat: String = "",
          recheck: @escaping (_ answers: [String: Int]) async -> JoinReviewDriver.Rechecked,
          endWorker: @escaping () -> Void, stopWasPressed: @escaping () -> Bool) {
         state = JoinReviewState(first: first)
         self.fileName = fileName
         self.confirmTitle = confirmTitle
+        self.outputFormat = outputFormat
         self.recheck = recheck
         self.endWorker = endWorker
         self.stopWasPressed = stopWasPressed
@@ -81,6 +89,8 @@ final class JoinReviewModel: ObservableObject, Identifiable {
     /// Chooses an answer; the check is run again (the window stays as it is until the new result arrives, and Join is off meanwhile).
     func choose(_ questionID: String, option: Int) {
         guard decided == nil, state.answer(questionID, option: option) != nil else { return }
+        // The card the answer belongs to stays under "Please check" until the window closes (D-563).
+        if let row = state.check.pairing.first(where: { $0.id == questionID })?.row { touchedRows.insert(row) }
         pump()
     }
 
@@ -137,37 +147,55 @@ final class JoinReviewModel: ObservableObject, Identifiable {
     /// The position chosen for a question.
     func selection(_ questionID: String) -> Int { state.selected(questionID) ?? 0 }
 
+    /// The pairing questions by id, for the cards.
+    var pairingByID: [String: ReviewQuestion] { Dictionary(uniqueKeysWithValues: state.check.pairing.map { ($0.id, $0) }) }
+
+    /// The choice number (the clip's track, -1 for none) now chosen for a clip of an output track, or nil when there is no such menu.
+    func pickedChoice(row: Int, clip: Int, in questions: [String: ReviewQuestion]) -> Int? {
+        guard let question = questions[JoinReviewBuilder.pairingID(row: row, clip: clip)] else { return nil }
+        let place = selection(question.id)
+        return question.options.indices.contains(place) ? question.options[place].reference : nil
+    }
+
+    /// How the output tracks split into "Please check" and "Looks right" now.
+    var groups: JoinReviewLayout.Groups {
+        let questions = pairingByID
+        return JoinReviewLayout.groups(rows: state.check.rows, picked: { [self] row, clip in pickedChoice(row: row, clip: clip, in: questions) },
+                                       recommends: { row, clip in questions[JoinReviewBuilder.pairingID(row: row, clip: clip)]?.recommended != nil },
+                                       touched: touchedRows)
+    }
+
     /// The words of an answer, with "(Recommended)" on the one the worker recommends.
     func label(_ question: ReviewQuestion, _ position: Int) -> String {
         question.options[position].label + (question.recommended == position ? " (Recommended)" : "")
     }
 }
 
-/// The review window (a sheet of the main window).
+/// The review window (a sheet of the main window): a heading, the sections, and a fixed footer with the agree ticks and the buttons (D-562, D-563).
 struct JoinReviewSheet: View {
     /// The model that holds the state and takes the answers.
     @ObservedObject var model: JoinReviewModel
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("Review before joining").font(.title3.bold()).accessibilityAddTraits(.isHeader)
-            Text("\(model.fileName): your clips are not changed. The recommended answers are already chosen.")
-                .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            ScrollView {
-                VStack(alignment: .leading, spacing: 18) {
-                    ForEach(model.state.sections, id: \.rawValue) { section in sectionView(section) }
+        ScrollViewReader { scroller in
+            VStack(alignment: .leading, spacing: 12) {
+                heading
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 18) {
+                        ForEach(model.state.sections, id: \.rawValue) { section in sectionView(section).id(section.rawValue) }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.vertical, 4)
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.vertical, 4)
+                // While a check runs the answers are shown but cannot be agreed to; this keeps the person from reading stale figures as final.
+                .opacity(model.state.isChecking ? 0.6 : 1)
+                Divider()
+                footer(scroller)
             }
-            // While a check runs the answers are shown but cannot be agreed to; this keeps the person from reading stale figures as final.
-            .opacity(model.state.isChecking ? 0.6 : 1)
-            Divider()
-            footer
+            .padding(20)
         }
-        .padding(20)
-        // A resizable sheet with a remembered size, cut to a small screen, as the other sheets are.
-        .resizableSheet(minWidth: 600, minHeight: 380, idealWidth: 660, idealHeight: 560, autosaveName: "joinReview")
+        // A resizable sheet with a remembered size, cut to a small screen, as the other sheets are. It opens bigger than before (900 x 700).
+        .resizableSheet(minWidth: 600, minHeight: 380, idealWidth: 900, idealHeight: 700, autosaveName: "joinReview")
         // Escape is Cancel; it must never dismiss the sheet any other way.
         .interactiveDismissDisabled(true)
         .accessibilityElement(children: .contain)
@@ -181,19 +209,155 @@ struct JoinReviewSheet: View {
         }
     }
 
+    /// The title, the file's name with the number of clips, and the output format, so a remembered format is seen before anything is agreed.
+    private var heading: some View {
+        HStack(alignment: .firstTextBaseline) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Review before joining").font(.title3.bold()).accessibilityAddTraits(.isHeader)
+                let clips = model.state.check.rows.first?.cells.count
+                Text("\(model.fileName)" + (clips.map { " · \($0) clips" } ?? "") + " · your clips are not changed. The recommended answers are already chosen.")
+                    .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 8)
+            if !model.outputFormat.isEmpty {
+                Text("Output: \(model.outputFormat)").font(.headline).accessibilityLabel("Output format \(model.outputFormat)")
+            }
+        }
+    }
+
     // MARK: Sections
 
     /// One section: its heading and what it holds.
     @ViewBuilder
     private func sectionView(_ section: JoinReviewSection) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text(section.title).font(.headline).accessibilityAddTraits(.isHeader)
+            if section != .pairing || model.state.check.rows.isEmpty {
+                Text(section.title).font(.headline).accessibilityAddTraits(.isHeader)
+            }
             switch section {
-            case .pairing, .speakers, .sound: questionsView(model.state.questions(in: section))
+            case .pairing: pairingView
+            case .speakers, .sound: questionsView(model.state.questions(in: section))
             case .lostDetails: lostDetailsView
             case .drift: driftView
             case .starts: startsView
             }
+        }
+    }
+
+    // MARK: The tracks
+
+    /// The output tracks: those to look at first and open, then the rest folded into one line with a Show button (D-563).
+    @ViewBuilder
+    private var pairingView: some View {
+        if model.state.check.rows.isEmpty {
+            questionsView(model.state.questions(in: .pairing))
+        } else {
+            let groups = model.groups
+            let questions = model.pairingByID
+            let rows = model.state.check.rows
+            if !groups.pleaseCheck.isEmpty {
+                Text("Please check (\(groups.pleaseCheck.count))").font(.headline).accessibilityAddTraits(.isHeader)
+                ForEach(groups.pleaseCheck, id: \.self) { id in card(rows[id], questions: questions, rows: rows) }
+            }
+            if !groups.looksRight.isEmpty {
+                HStack(alignment: .firstTextBaseline) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Looks right (\(groups.looksRight.count))").font(.headline).accessibilityAddTraits(.isHeader)
+                        Text(JoinReviewLayout.foldedSummary(rows: groups.looksRight.map { rows[$0] },
+                                                            picked: { model.pickedChoice(row: $0, clip: $1, in: questions) }))
+                            .font(.callout).foregroundStyle(.secondary)
+                    }
+                    Spacer(minLength: 8)
+                    Button(model.showsLooksRight ? "Hide" : "Show") { model.showsLooksRight.toggle() }
+                        .accessibilityLabel(model.showsLooksRight ? "Hide the \(groups.looksRight.count) tracks that look right" : "Show the \(groups.looksRight.count) tracks that look right")
+                }
+                if model.showsLooksRight {
+                    ForEach(groups.looksRight, id: \.self) { id in card(rows[id], questions: questions, rows: rows) }
+                }
+            }
+        }
+    }
+
+    /// One output track as a numbered card: its heading, where it comes from, what to check, and one menu for each clip.
+    /// The clips sit side by side when each gets at least 200 points, one under another when not.
+    private func card(_ row: ReviewRow, questions: [String: ReviewQuestion], rows: [ReviewRow]) -> some View {
+        let picked: (Int, Int) -> Int? = { model.pickedChoice(row: $0, clip: $1, in: questions) }
+        let sentence = JoinReviewLayout.check(row: row, picked: { picked(row.id, $0) })
+        let notes = JoinReviewLayout.sharedNotes(rows: rows, row: row, picked: picked)
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text("\(row.outputNumber)").font(.callout.monospacedDigit().bold()).frame(minWidth: 22)
+                    .padding(.vertical, 1).background(Color.secondary.opacity(0.15), in: Capsule()).accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(JoinReviewLayout.heading(row)).font(.subheadline.weight(.semibold)).fixedSize(horizontal: false, vertical: true)
+                    Text(JoinReviewLayout.source(row)).font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            ViewThatFits(in: .horizontal) {
+                // Side by side, when every clip gets the room it needs.
+                HStack(alignment: .top, spacing: 12) {
+                    ForEach(row.cells.indices, id: \.self) { clip in
+                        VStack(alignment: .leading, spacing: 3) {
+                            clipName(row, clip)
+                            clipMenu(row, clip, questions: questions)
+                        }
+                        .frame(minWidth: JoinReviewLayout.sideBySideMinimum, maxWidth: .infinity, alignment: .leading)
+                    }
+                }
+                // Otherwise one under another, every menu starting at the same place.
+                VStack(alignment: .leading, spacing: 4) {
+                    ForEach(row.cells.indices, id: \.self) { clip in
+                        HStack(spacing: 8) {
+                            clipName(row, clip).frame(width: 210, alignment: .leading)
+                            clipMenu(row, clip, questions: questions)
+                        }
+                    }
+                }
+            }
+            if !sentence.isEmpty {
+                Label(sentence, systemImage: "exclamationmark.triangle").font(.caption).foregroundStyle(.orange)
+                    .fixedSize(horizontal: false, vertical: true).accessibilityLabel("Please check. " + sentence)
+            }
+            ForEach(notes, id: \.self) { Text($0).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
+        }
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 8).fill(Color.secondary.opacity(0.07)))
+        .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.secondary.opacity(0.25)))
+        .accessibilityElement(children: .contain)
+    }
+
+    /// "Clip 3: Bonus feat…_t103.mkv", cut in the middle so the end of the name (its number) shows; the whole name is in the tooltip.
+    private func clipName(_ row: ReviewRow, _ clip: Int) -> some View {
+        let name = row.clipNames.indices.contains(clip) ? row.clipNames[clip] : "clip \(clip + 1)"
+        return Text("Clip \(clip + 1): \(name)").font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle).help(name)
+    }
+
+    /// The menu of one clip for one output track. The closed menu shows short words; the open menu, the tooltip and VoiceOver have every word.
+    @ViewBuilder
+    private func clipMenu(_ row: ReviewRow, _ clip: Int, questions: [String: ReviewQuestion]) -> some View {
+        if let question = questions[JoinReviewBuilder.pairingID(row: row.id, clip: clip)], row.cells.indices.contains(clip) {
+            let chosen = model.selection(question.id)
+            let choices = row.cells[clip].choices
+            let current = question.options.indices.contains(chosen) ? choices.first { $0.index == question.options[chosen].reference } : nil
+            let currentFull = current.map { JoinReviewLayout.fullWords($0, recommended: question.recommended == chosen) } ?? ""
+            Menu {
+                ForEach(question.options.indices, id: \.self) { place in
+                    let choice = choices.first { $0.index == question.options[place].reference }
+                    let words = choice.map { JoinReviewLayout.fullWords($0, recommended: question.recommended == place) } ?? model.label(question, place)
+                    Button { model.choose(question.id, option: place) } label: {
+                        if place == chosen { Label(words, systemImage: "checkmark") } else { Text(words) }
+                    }
+                }
+            } label: {
+                Text(current.map(JoinReviewLayout.shortWords) ?? model.label(question, chosen)).lineLimit(1).truncationMode(.tail)
+            }
+            .help(currentFull)
+            .accessibilityLabel(JoinReviewLayout.spoken(row, clip: clip, chosen: current, recommended: question.recommended == chosen))
+            .accessibilityHint("Choose which track of this clip makes up this output track.")
+        } else {
+            // A clip with nothing to choose from has no menu.
+            Text("No track").font(.callout).foregroundStyle(.secondary)
         }
     }
 
@@ -228,14 +392,7 @@ struct JoinReviewSheet: View {
         }
     }
 
-    /// The agree tick, with its words.
-    private func tickView(_ tick: JoinReviewTick) -> some View {
-        Toggle(tick.label, isOn: Binding(get: { model.state.ticks.contains(tick) }, set: { model.setTick(tick, on: $0) }))
-            .disabled(model.state.isChecking)
-            .accessibilityHint("Joining stays off until this box is ticked.")
-    }
-
-    /// The details that will not be kept, with their agree tick (or, when one can never be agreed to, the reason Join stays off).
+    /// The details that will not be kept (the agree tick is in the footer), or, when one can never be agreed to, the reason Join stays off.
     @ViewBuilder
     private var lostDetailsView: some View {
         let state = model.state
@@ -252,12 +409,10 @@ struct JoinReviewSheet: View {
         }
         if !state.neverAgreeable.isEmpty {
             Text(LossNotice.notAgreeable).font(.callout).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
-        } else {
-            tickView(.lostDetails)
         }
     }
 
-    /// The sound that may drift against its pictures: the figures, the tick (or the warning), and "Use MKV".
+    /// The sound that may drift against its pictures: the figures (the tick is in the footer), the warning, and "Use MKV".
     @ViewBuilder
     private var driftView: some View {
         let state = model.state
@@ -266,7 +421,6 @@ struct JoinReviewSheet: View {
         if !state.driftToAgree.isEmpty {
             Text("Choosing MKV keeps the sound exact. Nothing is saved until you press \(model.confirmTitle).")
                 .font(.caption).foregroundStyle(.secondary)
-            tickView(.drift)
         }
         if state.driftOffersUseMKV {
             Button("Use MKV") { model.useMKV() }
@@ -274,31 +428,54 @@ struct JoinReviewSheet: View {
         }
     }
 
-    /// The starts that move to an earlier keyframe, with their agree tick.
+    /// The starts that move to an earlier keyframe (the agree tick is in the footer).
     @ViewBuilder
     private var startsView: some View {
-        let state = model.state
-        ForEach(state.check.keyframeStarts, id: \.self) { Text($0).font(.callout).fixedSize(horizontal: false, vertical: true) }
-        tickView(.starts)
+        ForEach(model.state.check.keyframeStarts, id: \.self) { Text($0).font(.callout).fixedSize(horizontal: false, vertical: true) }
     }
 
-    // MARK: Buttons
+    // MARK: The footer
 
-    /// The bottom row: what is happening or why Join is off, then Cancel (Stop during a check) and Join.
-    private var footer: some View {
-        HStack {
-            if model.state.isChecking {
-                ProgressView().controlSize(.small).accessibilityLabel("Checking the clips")
-                Text("Checking the clips…")
-            } else if let blocker = model.state.joinBlocker {
-                Text(blocker).foregroundStyle(.secondary)
+    /// How many details, drifts or starts a tick covers, for its words.
+    private func count(_ tick: JoinReviewTick) -> Int {
+        let state = model.state
+        switch tick {
+        case .lostDetails: return state.lossesToAgree.count + state.check.leftOut.count
+        case .drift: return state.driftToAgree.count
+        case .starts: return state.check.keyframeStarts.count
+        }
+    }
+
+    /// The fixed bottom: each agree tick with a short count and Show (which scrolls to its list), then the line saying why Join is grey, then
+    /// Cancel (Stop during a check) and Join. The ticks are not repeated in the list above.
+    private func footer(_ scroller: ScrollViewProxy) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            ForEach(model.state.requiredTicks, id: \.self) { tick in
+                HStack {
+                    Toggle(JoinReviewLayout.tickWords(tick, count: count(tick)),
+                           isOn: Binding(get: { model.state.ticks.contains(tick) }, set: { model.setTick(tick, on: $0) }))
+                        .disabled(model.state.isChecking)
+                        .accessibilityHint("Joining stays off until this box is ticked.")
+                    Button("Show") { withAnimation { scroller.scrollTo(tick.section.rawValue, anchor: .top) } }
+                        .buttonStyle(.link)
+                        .accessibilityLabel("Show the list for: \(tick.label)")
+                    Spacer()
+                }
             }
-            Spacer()
-            Button(model.state.isChecking ? "Stop" : "Cancel") { model.cancel() }
-                .keyboardShortcut(.cancelAction)
-                .accessibilityLabel(model.state.isChecking ? "Stop checking and cancel" : "Cancel the join")
-                .accessibilityHint(model.state.isChecking ? "Ends the check and cancels. Nothing is written." : "Closes this window. Nothing is written or queued.")
-            joinButton
+            HStack {
+                if model.state.isChecking {
+                    ProgressView().controlSize(.small).accessibilityLabel("Checking the clips")
+                    Text("Checking the clips…")
+                } else if let blocker = model.state.joinBlocker {
+                    Text(blocker).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer()
+                Button(model.state.isChecking ? "Stop" : "Cancel") { model.cancel() }
+                    .keyboardShortcut(.cancelAction)
+                    .accessibilityLabel(model.state.isChecking ? "Stop checking and cancel" : "Cancel the join")
+                    .accessibilityHint(model.state.isChecking ? "Ends the check and cancels. Nothing is written." : "Closes this window. Nothing is written or queued.")
+                joinButton
+            }
         }
         .font(.callout)
     }

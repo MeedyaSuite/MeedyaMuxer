@@ -34,6 +34,8 @@ extension MacRemuxHelperApp {
                         Text(finished.name).lineLimit(1).truncationMode(.middle)
                         // The result note (for example output size or reason), small and grey.
                         Text(finished.note).font(.caption).foregroundStyle(.secondary)
+                        // "12 details were not kept" with Show (b110 A6).
+                        AgreedDetailsLine(items: finished.agreedItems, name: finished.name)
                     }
                     // Gap.
                     Spacer()
@@ -48,6 +50,13 @@ extension MacRemuxHelperApp {
                         Button("Show Log") { workflow.showLog(finished) }
                             .help("Open the run log of this job.")
                             .accessibilityLabel("Show the run log of \(finished.name)")
+                    }
+                    // A failed MP4 or MOV join that MKV would fix goes back to the Joining tab as MKV (b110; D-523).
+                    if workflow.canPutBackAsMKV(row: finished.id) {
+                        Button("Put Back as MKV") { workflow.putBackAsMKV(row: finished.id) }
+                            .disabled(workflow.running)
+                            .help("Put this join back in the Joining tab as MKV, which keeps the sound exact, and check it again. Your clips, trims and name are kept.")
+                            .accessibilityLabel("Put \(finished.name) back as MKV")
                     }
                     // A failed job can go back in the waiting list; nothing runs until Run Queue is pressed (D-378).
                     if workflow.failedJobShelf.canPutBack(row: finished.id) {
@@ -247,6 +256,8 @@ extension MacRemuxHelperApp {
                                     .accessibilityLabel(job.spokenTitle)
                                 // Short summary of the settings stored with this job.
                                 Text(job.settingsSummary).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                                // "12 details were not kept" with Show; read from the saved arguments, so an older saved queue also shows it (b110 A6).
+                                AgreedDetailsLine(items: LossNotice.agreedItems(inArguments: job.arguments), name: job.name)
                             }
                             // Tooltip shows the full source path, output name and settings.
                             .help(job.inputs.map { $0.path.hasPrefix(FileFacts.volumeToken) ? DiscRules.shownName(ofInput: $0.path) : $0.path }.joined(separator: "\n") + "\nSaved as " + job.outputName + "\n" + job.settingsSummary)

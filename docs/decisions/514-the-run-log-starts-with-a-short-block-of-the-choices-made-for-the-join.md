@@ -8,3 +8,4 @@
 **Rules out:** leaving the choices out of the log; putting anything but file names and settings into it.
 **Where:** `join_choices_lines` and `run_join_job` in `src/engine/remux_helper.py`; the app sends the setting as `audioPreselect` (`src/apple/MacRemuxHelperApp.swift`); `tests/test_join_own_shape.py`.
 **Supersedes:** none.
+**Refined by:** [D-561](561-the-run-log-holds-a-header-a-plain-summary-and-each-line-once-and-a-failed-job-says-its-reason-in-the-status-line.md)

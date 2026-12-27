@@ -664,6 +664,26 @@ enum LossNotice {
         return objects
     }
 
+    /// The details a job was agreed to leave out, read back from its command arguments (b110 A6). Empty when the arguments
+    /// hold no job the app wrote or no agreed details. Works on a saved queue too, because the arguments are what is saved,
+    /// so an older saved queue still opens.
+    static func agreedItems(inArguments arguments: [String]) -> [LossItem] {
+        guard let position = arguments.firstIndex(where: { $0 == "--job" || $0 == "--join" || $0 == "--save-disc" }),
+              arguments.indices.contains(position + 1),
+              let job = (try? JSONSerialization.jsonObject(with: Data(arguments[position + 1].utf8))) as? [String: Any]
+        else { return [] }
+        let key = arguments[position] == "--job" ? "accept_losses" : "acceptedLossItems"
+        guard let objects = job[key] as? [Any], !objects.isEmpty,
+              let data = try? JSONSerialization.data(withJSONObject: objects),
+              let items = try? JSONDecoder().decode([LossItem].self, from: data) else { return [] }
+        return items
+    }
+
+    /// "12 details were not kept" for a finished or waiting job; "" when none were agreed.
+    static func keptLine(_ count: Int) -> String {
+        count == 0 ? "" : (count == 1 ? "1 detail was not kept" : "\(count) details were not kept")
+    }
+
     /// The items a person may agree to lose: the ones the worker will accept an agreement to.
     ///
     /// Keep only items the worker will accept an agreement to.
@@ -993,6 +1013,34 @@ extension LossDialog {
         case .alertFirstButtonReturn: return .make
         case .alertSecondButtonReturn: return .skip
         default: return .cancel // anything unexpected is a cancel
+        }
+    }
+}
+
+
+/// "12 details were not kept" with a Show button that opens the list (b110 A6). Used on a finished join and on Queue rows.
+struct AgreedDetailsLine: View {
+    /// The agreed details.
+    let items: [LossItem]
+    /// The job's name, for the spoken label.
+    let name: String
+    /// Whether the list is open.
+    @State private var showing = false
+
+    var body: some View {
+        if !items.isEmpty {
+            HStack(spacing: 6) {
+                Text(LossNotice.keptLine(LossNotice.ids(items).count)).font(.caption).foregroundStyle(.secondary)
+                Button("Show") { showing.toggle() }
+                    .buttonStyle(.link).font(.caption)
+                    .help("Show which details were agreed to be left out.")
+                    .accessibilityLabel("Show the details not kept for \(name)")
+                    .popover(isPresented: $showing) {
+                        LossListView(items: items, sections: LossNotice.sections(items),
+                                     copyText: LossNotice.copyText(title: "Details not kept", message: LossNotice.summary(items), items: items))
+                            .padding(12).frame(minWidth: 420, idealWidth: 520, maxHeight: 420)
+                    }
+            }
         }
     }
 }

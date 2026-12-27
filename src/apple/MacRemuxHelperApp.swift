@@ -275,6 +275,8 @@ private struct GeneralSettings: View {
     @AppStorage(PropertiesLongLines.storageKey) private var longLines = PropertiesLongLines.wrap.rawValue
     // The Settings switch for the badges on the Properties tab; on unless switched off.
     @AppStorage(PropertiesSettings.badgesKey) private var showBadges = true
+    // Whether every Run Log line starts with the time (D-561); off by default.
+    @AppStorage(RunLogDockRules.timesKey) private var runLogTimes = false
     // Shared model holding whether macOS let the app control System Events; redraws the page when it changes.
     @ObservedObject private var automation = AutomationModel.shared
 
@@ -382,6 +384,10 @@ private struct GeneralSettings: View {
             SettingNote(summary: "Wrap is the default.", detail: "Wrap breaks a long line at spaces (and at \" / \" in encoder settings) and starts the next part under the "
                     + "value, so nothing is cut off. Scroll sideways keeps every line whole and adds a scroll bar. Copy and Save "
                     + "always keep each line whole. The same choice is in the Properties tab, beside View.")
+            // The time at the start of every Run Log line (D-561): off by default.
+            Toggle("Show the time at the start of every Run Log line", isOn: $runLogTimes)
+                .help("Puts the clock time before each line of the Run Log in the window. The saved log files always have the time. Off by default.")
+            SettingNote(summary: "Off by default. The saved log files always have the time of every line.")
             // Show a different install row depending on where this copy of the app lives.
             switch place {
             // Running from the top level of Applications: offer to move into the MeedyaSuite folder.
@@ -2538,7 +2544,10 @@ final class Workflow: ObservableObject, ListUndoSource {
     // The file whose metadata is shown on the Metadata tab.
     @Published fileprivate var metadataSource: URL?
     // Status line under the Metadata tab.
-    @Published fileprivate var metadataStatus = ""
+    @Published fileprivate var metadataStatus = "" {
+        // A failure in the Metadata tab's own work opens that tab's Run Log (D-560); every failure message points to it.
+        didSet { if metadataStatus.contains("See the Run Log") { openRunLog(forTab: "metadata") } }
+    }
     // The worker's snapshot of the file's metadata.
     @Published fileprivate var metadataDocument: MetadataDocument?
     // Keep the draft here so switching tabs does not discard unsaved edits.
@@ -2682,6 +2691,8 @@ final class Workflow: ObservableObject, ListUndoSource {
     private var auroWorker: Process?
     // Result of the last join.
     @Published fileprivate var joinedFile: URL?
+    /// The details the finished join was agreed to leave out (b110 A6); empty when none.
+    @Published fileprivate var joinedAgreed: [LossItem] = []
     // The name typed for the joined file, or nil for the default; and the name of the join now running.
     @Published fileprivate var joinTypedName: String? = nil
     @Published fileprivate var joiningName: String? = nil
@@ -2837,12 +2848,52 @@ final class Workflow: ObservableObject, ListUndoSource {
     // The Run Log in memory is bounded, whoever adds to it; the worker's own log file has every line.
     // The Run Log text (bounded in memory).
     @Published private(set) var transcript = "" {
-        // If the log grew past its limit, replace it with the shortened version.
-        didSet { if transcript.utf8.count > BoundedLog.limit { transcript = BoundedLog.shortened(transcript) } }
+        didSet {
+            // An emptied log starts a new join attempt, so a line is shown once for each attempt (D-561).
+            if transcript.isEmpty { logRepeats.startAttempt(); return }
+            // The header goes in front of the first text of a new log, and the home folder is written as "~" in what was added (D-561).
+            var text = RunLogText.tidied(old: oldValue, new: transcript, header: Self.runLogHeader(), home: NSHomeDirectory())
+            // If the log grew past its limit, replace it with the shortened version.
+            if (text ?? transcript).utf8.count > BoundedLog.limit { text = BoundedLog.shortened(text ?? transcript) }
+            if let text { transcript = text }
+        }
+    }
+    /// Which lines of the current join attempt were shown already (D-561); a line shows once for each attempt.
+    fileprivate var logRepeats = RunLogText.Repeats()
+    /// The header of a new Run Log, made when the first text goes in (D-561). It never holds a computer name or a user name.
+    private static func runLogHeader() -> String {
+        var size = 0
+        sysctlbyname("machdep.cpu.brand_string", nil, &size, nil, 0)
+        var chip = [CChar](repeating: 0, count: max(size, 1))
+        if size > 0 { sysctlbyname("machdep.cpu.brand_string", &chip, &size, nil, 0) }
+        let version = ProcessInfo.processInfo.operatingSystemVersion
+        let macOS = "\(version.majorVersion).\(version.minorVersion)" + (version.patchVersion > 0 ? ".\(version.patchVersion)" : "")
+        let folder = Bundle.main.executableURL?.deletingLastPathComponent()
+        return RunLogText.header(RunLogText.Facts(version: appVersionDetail, isPlus: folder.map { FFmpegSide.plusSuffix(inFolder: $0) } ?? false,
+                                                  macOS: macOS, chip: String(cString: chip), date: Date()))
     }
 
     /// Appends text to the Run Log; the didSet on `transcript` then enforces the size limit.
-    fileprivate func appendToTranscript(_ text: String) { transcript.append(text) }
+    fileprivate func appendToTranscript(_ text: String) {
+        // The time at the start of every line, when the person chose it in Settings (off by default, D-561).
+        transcript.append(UserDefaults.standard.bool(forKey: RunLogDockRules.timesKey) ? RunLogDockRules.timed(text, at: Date()) : text)
+    }
+    /// Bumped when something asks for a tab's Run Log to be looked at, so a dock that is on screen reads its folding again (D-560).
+    @Published fileprivate(set) var runLogAttention = 0
+    /// Opens a tab's Run Log after a failure in that tab's own work (D-560). The folding is remembered, so a dock that is not on screen opens too.
+    /// - Parameter tab: one of `RunLogDockRules.tabs`.
+    fileprivate func openRunLog(forTab tab: String) {
+        guard RunLogDockRules.tabs.contains(tab), RunLogDockRules.folded(tab, in: UserDefaults.standard) else { return }
+        RunLogDockRules.setFolded(false, tab: tab, in: UserDefaults.standard)
+        runLogAttention += 1
+    }
+    /// "Copy" on the Run Log bar: the whole log.
+    func copyLog() {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(transcript, forType: .string)
+    }
+    /// What the Run Log bar's buttons do.
+    var runLogActions: RunLogActions { RunLogActions(copy: copyLog, copyForSupport: copyForSupport, openLogs: openLogs) }
     /// The worker's own log file for the job now running, read from its "Run log: <path>" line; nil until it says.
     fileprivate var workerLogPath: String? = nil
     // Whether the Run Log scrolls to follow new lines.
@@ -2888,6 +2939,10 @@ final class Workflow: ObservableObject, ListUndoSource {
     @Published private(set) var failedJobShelf = FailedJobShelf<QueuedRemux>() { didSet { scheduleQueueSave() } }
     /// The worker's last "<step> failed: <reason>" line for the job now running; the failed row says why from it.
     fileprivate var lastFailedLine: String? = nil
+    /// The refusal line the running join job sent when it failed (b110, A1); the box and the failed row say its reason.
+    fileprivate var lastJoinRefusal: JoinRefusal? = nil
+    /// The warning lines of the job now running, counted in its closing summary (D-561).
+    fileprivate var jobWarnings: [String] = []
     /// Input sizes already looked up, so every progress update does not ask the disk again.
     private var sourceSizes: [URL: Double] = [:]
     // Progress of the whole run.
@@ -3422,6 +3477,58 @@ final class Workflow: ObservableObject, ListUndoSource {
         failedJobShelf.release(row: row)
         // A queue is running: the bar and the "n of m" line count the longer queue.
         if queueRunning { updateQueueProgress() }
+    }
+
+    /// The closing summary of a job for the Run Log (D-561): how it ended, what was saved, why it failed, what to do next, the warnings.
+    fileprivate func runLogSummary(outcome: JobBanner.Outcome, job: QueuedRemux, seconds: TimeInterval, reason: String?, savedPath: String?) -> String {
+        let mapped: RunLogText.Outcome
+        switch outcome {
+        case .done: mapped = .done
+        case .failed: mapped = .failed
+        case .stopped: mapped = .stopped
+        case .stoppedForReview: mapped = .stoppedForReview
+        }
+        var facts = RunLogText.Summary(outcome: mapped, seconds: seconds)
+        if let savedPath {
+            facts.savedName = URL(fileURLWithPath: savedPath).lastPathComponent
+            facts.savedBytes = ((try? FileManager.default.attributesOfItem(atPath: savedPath))?[.size] as? NSNumber)?.int64Value
+        }
+        if let reason, reason != FailureReason.fallback {
+            facts.reason = reason.hasPrefix("Failed. ") ? String(reason.dropFirst("Failed. ".count)) : reason
+            if job.jobKind == .join, FailureReason.suggestsMKV(reason), let format = job.joinSetup?.format, format.lowercased() != "mkv" {
+                facts.next = RunLogText.nextUseMKV
+            }
+        }
+        facts.warnings = jobWarnings
+        return RunLogText.summary(facts)
+    }
+
+    /// "Copy for Support" (D-561): the header and the newest job of the Run Log on the clipboard, with the home folder written as "~".
+    func copyForSupport() {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(RunLogText.supportText(transcript: transcript, home: NSHomeDirectory(),
+                                                              bannerRule: JobBanner.rule, titleStart: JobBanner.titleStart), forType: .string)
+    }
+
+    /// Whether a failed Queue row offers "Put Back as MKV": a join set up as MP4 or MOV whose reason says MKV would work, and whose set-up
+    /// (clips, trims, name) is still kept (b110, A1; D-523).
+    func canPutBackAsMKV(row: UUID) -> Bool {
+        guard let job = failedJobShelf.job(forRow: row), let setup = job.joinSetup, setup.format.lowercased() != "mkv",
+              let finished = finishedJobs.first(where: { $0.id == row }) else { return false }
+        return FailureReason.suggestsMKV(finished.note)
+    }
+
+    /// "Put Back as MKV" on a failed join: the join comes back in the Joining tab as MKV with its clips, trims and name, and is checked and
+    /// queued again at once, as a join held for its sound drift does (D-523).
+    func putBackAsMKV(row: UUID) {
+        guard canPutBackAsMKV(row: row), let job = failedJobShelf.job(forRow: row) else { return }
+        guard !running, !joinTabLocked else {
+            status = "Wait for the running jobs to finish, then put this join back as MKV."
+            return
+        }
+        // The job itself is not altered; the Joining tab is set up afresh. If the person keeps the clips already there, nothing changes.
+        guard editJoinJob(job, format: "mkv") else { return }
+        failedJobShelf.release(row: row)
     }
 
     /// Parse the worker's MEEDYA_LEFTOVERS=<json> line and queue the folders it names for the person to decide on; folders already known (same path) are not added twice.
@@ -5161,6 +5268,7 @@ final class Workflow: ObservableObject, ListUndoSource {
         joinTypedName = setup.typedName
         joinSelection = setup.clips.first?.id
         joinedFile = nil
+        joinedAgreed = []
         joinInformation = []
         // As when clips are added: the Auro-3D menus and checks.
         let files = setup.clips.map(\.url)
@@ -5944,7 +6052,7 @@ final class Workflow: ObservableObject, ListUndoSource {
                                               from: Data($0.dropFirst("MEEDYA_METADATA=".count).utf8))
                 }
                 let success = result.succeeded && document != nil
-                metadataStatus = success ? message : "Could not read metadata. The tags could not be read. See the Run Log."
+                metadataStatus = success ? message : FailureReason.metadataReadWords(lines: result.lines)
                 metadataDraft = MetadataDraft()
                 metadataDocument = success ? document : nil
                 metadataReading = false
@@ -8287,6 +8395,7 @@ final class Workflow: ObservableObject, ListUndoSource {
             joining = true
             // Forget any earlier joined file so the "show in Finder" button does not point at stale output.
             joinedFile = nil
+            joinedAgreed = []
             // Clear information lines from the previous join.
             joinInformation = []
             // Clear the warning flag the worker callback sets when a start is not frame-exact.
@@ -8365,6 +8474,7 @@ final class Workflow: ObservableObject, ListUndoSource {
                 JoinNotifier.shared.tell(.needsAnswer, name: joiningName)
                 let model = JoinReviewModel(
                     first: first, fileName: request.outputName, confirmTitle: besideQueue ? "Add to Queue" : "Join",
+                    outputFormat: joinFormat.uppercased(),
                     recheck: { [weak self] chosen in await self?.recheckJoin(driver, answers: chosen, clips: request.clips) ?? .check(first) },
                     endWorker: { stopper?.request() }, stopWasPressed: { [weak self] in self?.stopRequested ?? true })
                 joinReview = model
@@ -8543,6 +8653,7 @@ final class Workflow: ObservableObject, ListUndoSource {
         } else {
             tab = .joining
             followLog = true
+            openRunLog(forTab: "joining")
         }
     }
 
@@ -8584,6 +8695,8 @@ final class Workflow: ObservableObject, ListUndoSource {
     private func copyToRunLog(_ result: (succeeded: Bool, lines: [String], ending: String, signalled: Bool), name: String, stopped: Bool) {
         // The ordinary lines, kept for the failure report (the same 60,000 / 32,000 limits a normal run uses).
         var kept = ""
+        // A new worker run of the same join attempt: lines the earlier runs showed are not shown again (D-561).
+        logRepeats.startRun()
         for line in result.lines {
             if line.hasPrefix("MEEDYA_LEFTOVERS=") { noteLeftovers(line); continue }
             if line.hasPrefix("MEEDYA_JOIN_WARNING=") { joinWarned = true; continue }
@@ -8592,7 +8705,7 @@ final class Workflow: ObservableObject, ListUndoSource {
             if kept.utf8.count > 60_000 { kept = String(kept.suffix(32_000)) }
             if line.hasPrefix("Run log: ") { workerLogPath = String(line.dropFirst("Run log: ".count)) }
             if FailureReason.isFinalFailureLine(line) { lastFailedLine = line }
-            appendToTranscript(line + "\n")
+            if !RunLogText.isWorkerVersionLine(line), logRepeats.shows(line) { appendToTranscript(line + "\n") }
         }
         guard !result.succeeded else { return }
         if stopped {
@@ -9013,6 +9126,12 @@ final class Workflow: ObservableObject, ListUndoSource {
         Task {
             // Count of failed jobs, for the final summary.
             var failures = 0
+            // The plain sentence of the last failed job, for the status line of a job run on its own (b110, A1).
+            var lastFailureSentence: String?
+            // The refusal the last failed join job sent, shown in the Joining tab's box when the join ran on its own.
+            var failedJoinRefusal: JoinRefusal?
+            // Where the last finished job saved, for its closing summary.
+            var savedPathForSummary: String?
             // Count of jobs stopped for the user to review details.
             var reviews = 0
             // Whether the user pressed Stop and the last job was actually cut short.
@@ -9056,6 +9175,12 @@ final class Workflow: ObservableObject, ListUndoSource {
                 workerLogPath = nil
                 // The last reason line belongs to the job before; forget it.
                 lastFailedLine = nil
+                lastJoinRefusal = nil
+                jobWarnings = []
+                savedPathForSummary = nil
+                // A new job is a new attempt, so its lines are not hidden because an earlier job showed them; the checks of this very join
+                // (kept in the log) belong to its own attempt (D-561).
+                if startedCount > 1 || !keepingLog { logRepeats.startAttempt() }
                 let jobClock = Date()
                 appendToTranscript(JobBanner.start(number: jobNumber, of: jobTotal, name: job.name, kind: job.kind, at: jobClock))
                 // How the job ended, for the closing line.
@@ -9171,13 +9296,17 @@ final class Workflow: ObservableObject, ListUndoSource {
                     // A disc save may have become an MKV: the worker's own destination and note are what happened (D-543, D-547).
                     let discSaved = job.jobKind == .discSave ? discSavedByWorker : nil
                     let savedPath = discSaved?.path ?? job.folder.appendingPathComponent(job.outputName).path
+                    savedPathForSummary = savedPath
                     let savedName = discSaved.map { URL(fileURLWithPath: $0.path).lastPathComponent } ?? job.outputName
                     finishedJobs.append(FinishedJob(name: job.name, state: .done, note: "Saved as " + savedName
                         + (job.jobKind == .join && joinWarned ? ". A start is not exact; see the Run Log." : "")
                         + (discSaved?.note.map { ". " + $0 } ?? ""),
-                        savedPath: savedPath, logPath: workerLogPath))
+                        savedPath: savedPath, logPath: workerLogPath, agreedItems: LossNotice.agreedItems(inArguments: job.arguments)))
                     // The Joining tab offers its own result.
-                    if aloneJoin { joinedFile = job.folder.appendingPathComponent(job.outputName) }
+                    if aloneJoin {
+                        joinedFile = job.folder.appendingPathComponent(job.outputName)
+                        joinedAgreed = LossNotice.agreedItems(inArguments: job.arguments)
+                    }
                     outcome = .done
                 // The user stopped it.
                 } else if lastRunStopped, job.jobKind == .metadataSave || job.jobKind == .lookupTag, let savedPath = savedByWorker {
@@ -9223,9 +9352,12 @@ final class Workflow: ObservableObject, ListUndoSource {
                     // Count the failure.
                     failures += 1
                     // Add a Failed entry that says why in one plain sentence, or points to the Run Log when the worker gave no reason.
-                    let failedRow = FinishedJob(name: job.name, state: .failed,
-                                                note: recheckFailure ?? FailureReason.sentence(fromLine: lastFailedLine),
-                                                logPath: workerLogPath)
+                    // The worker's own refusal line says it best (a hole in the sound, a format that cannot keep something).
+                    let failureSentence = recheckFailure ?? lastJoinRefusal.map { FailureReason.sentence(fromLine: "The join failed: " + $0.reason) }
+                        ?? FailureReason.sentence(fromLine: lastFailedLine)
+                    lastFailureSentence = failureSentence
+                    failedJoinRefusal = job.jobKind == .join ? lastJoinRefusal : nil
+                    let failedRow = FinishedJob(name: job.name, state: .failed, note: failureSentence, logPath: workerLogPath)
                     finishedJobs.append(failedRow)
                     // Keep the job so the row can offer Put Back in Queue (D-378). A job that failed its re-check would
                     // only fail it again, so it is not offered.
@@ -9241,6 +9373,9 @@ final class Workflow: ObservableObject, ListUndoSource {
                 // The closing line of this job's banner.
                 appendToTranscript(JobBanner.finish(number: jobNumber, of: jobTotal, outcome: outcome,
                                                     seconds: Date().timeIntervalSince(jobClock), logPath: workerLogPath))
+                // The closing summary: how it ended, what was saved, why it failed and what to do next (D-561).
+                appendToTranscript(runLogSummary(outcome: outcome, job: job, seconds: Date().timeIntervalSince(jobClock),
+                                                 reason: outcome == .failed ? lastFailureSentence : nil, savedPath: outcome == .done ? savedPathForSummary : nil))
                 // A join that ended says so while another app is in front (D-538): finished, stopped for the person to look at, or failed.
                 // Nothing is said about a join the person stopped.
                 if job.jobKind == .join {
@@ -9249,7 +9384,7 @@ final class Workflow: ObservableObject, ListUndoSource {
                     switch outcome {
                     case .done: notifier.tell(.finished, name: job.name, savedPath: job.folder.appendingPathComponent(job.outputName).path)
                     case .stoppedForReview: notifier.tell(.needsAnswer, name: job.name)
-                    case .failed: notifier.tell(.couldNotBeJoined, name: job.name, reason: recheckFailure ?? FailureReason.sentence(fromLine: lastFailedLine))
+                    case .failed: notifier.tell(.couldNotBeJoined, name: job.name, reason: lastFailureSentence ?? FailureReason.sentence(fromLine: lastFailedLine))
                     default: break
                     }
                 }
@@ -9306,9 +9441,16 @@ final class Workflow: ObservableObject, ListUndoSource {
                 status = stopped ? "Joining stopped. Nothing was saved."
                     : reviews > 0 ? "Joining stopped for details to review. Nothing was saved. Use Stopped for review "
                         + "in the Queue tab to run it again."
-                    : failures > 0 ? "Joining failed. See the Run Log."
+                    : failures > 0 ? FailureReason.statusLine(what: "Joining", sentence: lastFailureSentence ?? FailureReason.fallback)
                     : joinWarned ? "Joined \(format) is ready, but a start is not exact. See the Run Log."
                     : "Joined \(format) is ready."
+                // A join that failed with the worker's own refusal gets the same box a refused check gets, with Use MKV where it helps
+                // (b110, A1; D-539, D-523).
+                if failures > 0, !stopped { openRunLog(forTab: "joining") }
+                if failures > 0, !stopped, let refusal = failedJoinRefusal {
+                    showRefusalBox(JoinRefusalRules.box(reason: refusal.reason, kind: refusal.kind.rawValue,
+                        useMKV: JoinRefusalRules.offersMKV(workerSaysMKV: refusal.useMKV, format: joinFormat)))
+                }
             // A single job that was stopped.
             } else if stopped {
                 // Reassure the user: nothing was saved.
@@ -9318,7 +9460,7 @@ final class Workflow: ObservableObject, ListUndoSource {
                 // Review text explains where the file went and how to run it again.
                 status = reviews > 0 ? "Remux stopped for details to review. Nothing was saved. The file has left the list: "
                     + "use Stopped for review to run it again, or add it again to choose another format."
-                    : failures > 0 ? "Remux failed. See the Run Log." : "Remux finished."
+                    : failures > 0 ? FailureReason.statusLine(what: "Remux", sentence: lastFailureSentence ?? FailureReason.fallback) : "Remux finished."
             }
             // Stopped: reset the progress bar.
             if stopped { progressValue = 0 }
@@ -9437,6 +9579,8 @@ final class Workflow: ObservableObject, ListUndoSource {
                      update: (Double) -> Void) async -> Bool {
         // The worker is told this copy's number, launch ID and whether another copy is open (D-326).
         ThisCopy.exportEnvironment()
+        // A new worker run: lines an earlier run of this join attempt showed are not shown again (D-561).
+        logRepeats.startRun()
         // Process is Foundation's way to launch a child program.
         let worker = Process()
         // One pipe carries both standard output and error, so lines arrive in order.
@@ -9639,6 +9783,9 @@ final class Workflow: ObservableObject, ListUndoSource {
                         // Hand it to the caller.
                         statistics(value)
                     }
+                // A join job refused or failed and says why (b110, A1); only this run's token counts. The box is shown when the job ends.
+                } else if line.hasPrefix(JoinCheckLines.refusedMark) {
+                    if let refusal = JoinRefusalLine.parse(line, token: runToken) { lastJoinRefusal = refusal }
                 // A metadata save is in place; only this run's token counts, so a file's own text cannot forge it.
                 } else if line.hasPrefix("MEEDYA_SAVED=\(runToken):") {
                     // Keep the path for the queue loop.
@@ -9777,8 +9924,12 @@ final class Workflow: ObservableObject, ListUndoSource {
                     // Remember the worker's final failure line, "<step> failed: <ErrorType>: <reason>", which says why a job
                     // failed. Harmless lines that also say "failed:" (a catalog lookup warning) are not the reason.
                     if FailureReason.isFinalFailureLine(line) { lastFailedLine = line }
-                    // Show in the Run Log.
-                    appendToTranscript(line + "\n")
+                    // Show in the Run Log: the app writes the header itself, and a join shows a line once for each attempt (D-561).
+                    if !RunLogText.isWorkerVersionLine(line), activeJob?.jobKind != .join || logRepeats.shows(line) {
+                        appendToTranscript(line + "\n")
+                    }
+                    // Lines that are warnings, counted for the closing summary.
+                    if line.lowercased().hasPrefix("warning") || line.hasPrefix("Metadata warning: ") { jobWarnings.append(line) }
                     // A metadata warning in the output.
                     if line.hasPrefix("Metadata warning: "), !NSApplication.shared.isActive {
                         // Bounce the Dock icon once if the app is not in front.
@@ -11147,17 +11298,7 @@ private struct MetadataEditor: View {
                 // The status text itself.
                 Text(workflow.metadataStatus).font(.caption)
             }
-            // After a failure, offer the Run Log: every failure message points to it ("See the Run Log"), whatever its first words
-            // (a failed Look Up & Tag says "The metadata operation failed", which showed no log before).
-            if workflow.metadataStatus.contains("See the Run Log") {
-                // Collapsible section.
-                DisclosureGroup("Run Log") {
-                    // The log pane follows new output when followLog is on.
-                    RemuxLogPane(transcript: workflow.transcript, follow: $workflow.followLog)
-                        // Fixed height so the sheet does not grow.
-                        .frame(height: 120)
-                }
-            }
+            // The Run Log is docked under the Metadata tab, and a failure opens it (D-560).
             // The action buttons.
             HStack {
                 // Editing mode buttons.
@@ -11403,79 +11544,6 @@ private struct LookUpSeveralButton: View {
     }
 }
 
-// ---- RemuxLogPane ----
-// The Run Log panel shown beside the remux controls: a scrolling monospaced transcript of the worker's output
-// plus a Follow Output checkbox. When Follow is on the view scrolls to the newest line as text arrives.
-// See https://developer.apple.com/documentation/swiftui/view
-private struct RemuxLogPane: View {
-    // The full log text so far; empty before a run starts.
-    let transcript: String
-    // Two-way link to the owner's Follow Output flag; @Binding means this view edits the parent's value.
-    // See https://developer.apple.com/documentation/swiftui/binding
-    @Binding var follow: Bool
-
-    // Layout: a header row (title and checkbox) above a scrolling text area.
-    var body: some View {
-        // Vertical stack, left-aligned, 8 points between rows.
-        VStack(alignment: .leading, spacing: 8) {
-            // Header row.
-            HStack {
-                // Panel title, styled as a heading.
-                Text("Run Log").font(.headline)
-                // Pushes the checkbox to the right edge.
-                Spacer()
-                // Copies the whole log to the clipboard, so it can be pasted into a report.
-                Button("Copy") {
-                    // Replace whatever is on the clipboard with the log text.
-                    NSPasteboard.general.clearContents()
-                    NSPasteboard.general.setString(transcript, forType: .string)
-                }
-                // Nothing to copy while the log is empty.
-                .disabled(transcript.isEmpty)
-                // Tooltip.
-                .help("Copy the whole Run Log")
-                // Checkbox bound to `follow`.
-                Toggle("Follow Output", isOn: $follow).toggleStyle(.checkbox)
-            }
-            // ScrollViewReader gives a proxy ('reader') that can scroll to an item by id.
-            ScrollViewReader { reader in
-                // The scrolling area.
-                ScrollView {
-                    // Zero spacing so the text and the end marker stack tightly.
-                    VStack(alignment: .leading, spacing: 0) {
-                        // Shows a hint while empty, otherwise the transcript.
-                        Text(transcript.isEmpty ? "Output will appear here when a job starts." : transcript)
-                            // Monospaced so columns in tool output line up.
-                            .font(.system(.caption, design: .monospaced))
-                            // Lets the user select and copy log text.
-                            .textSelection(.enabled)
-                            // Fill the width and left-align.
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                        // An invisible 1-point marker at the very end; its id 'log-end' is the scroll target.
-                        Color.clear.frame(height: 1).id("log-end")
-                    }
-                }
-                // Every time the transcript grows, scroll down if Follow is on. The underscore ignores the new value.
-                .onChange(of: transcript) { _ in
-                    // anchor .bottom puts the end marker at the bottom edge of the view.
-                    if follow { reader.scrollTo("log-end", anchor: .bottom) }
-                }
-                // Turning Follow on jumps to the end at once rather than waiting for the next line.
-                .onChange(of: follow) { enabled in
-                    // Only scroll when it was just switched on, not off.
-                    if enabled { reader.scrollTo("log-end", anchor: .bottom) }
-                }
-                // VoiceOver reads this name for the log area.
-                .accessibilityLabel("Run log output")
-            }
-        }
-        // 12 points of padding around the pane.
-        .padding(12)
-        // Expand to fill the available space, pinning content to the top left.
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-    }
-}
-
 // ---- MacRemuxHelperApp ----
 // The program entry point (@main). Declares the main window group, the commands and the Settings scene.
 // The type keeps a few app-wide @AppStorage values here so the window re-renders when they change.
@@ -11513,6 +11581,12 @@ struct MacRemuxHelperApp: App {
         // Moves preferences from the old app name's settings into the current ones, so users keep their choices.
         // Only copy 1 does it: it replaces the whole settings domain (D-326).
         if ThisCopy.number == 1 { AppIdentity.migratePreferences() }
+    }
+
+    /// A tab's content with the shared Run Log docked under it (D-560).
+    private func docked<Content: View>(_ tab: String, @ViewBuilder content: () -> Content) -> some View {
+        RunLogDock(tab: tab, transcript: workflow.transcript, follow: $workflow.followLog, attention: workflow.runLogAttention,
+                   actions: workflow.runLogActions, content: content)
     }
 
     // The one-line status text under the queue: 'Inspecting files...' while looking at inputs, otherwise the Workflow status.
@@ -11856,7 +11930,7 @@ struct MacRemuxHelperApp: App {
                         // The destination chooser and action buttons.
                         controls: { destinationAndActions },
                         // The log pane follows the newest output when followLog is on (two-way binding).
-                        log: { RemuxLogPane(transcript: workflow.transcript, follow: $workflow.followLog) })
+                        log: { RunLogPane(transcript: workflow.transcript, follow: $workflow.followLog, actions: workflow.runLogActions) })
         // Presents the trim sheet when trimmingRemux holds a target; the closure receives that target.
         .sheet(item: $workflow.trimmingRemux) { target in
             // The same player and start methods as Joining, with one clip; the output's own format decides
@@ -12559,6 +12633,8 @@ struct MacRemuxHelperApp: App {
                 // Small grey wrapping text.
                 Text(line).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
+            // The details a finished join did not keep, with Show (b110 A6).
+            if workflow.joinedFile != nil { AgreedDetailsLine(items: workflow.joinedAgreed, name: workflow.joinedFile?.lastPathComponent ?? "the join") }
             // Status row.
             HStack {
                 // Status text.
@@ -12577,14 +12653,8 @@ struct MacRemuxHelperApp: App {
                         .help("Add the joined file to the existing Remuxing input list")
                 }
             }
-            // Thin dividing line between sections.
-            Divider()
-            // Log of the run; follows the newest output.
-            RemuxLogPane(transcript: workflow.transcript, follow: $workflow.followLog)
-                // Fixed height 130 points.
-                .frame(height: 130)
         }
-        // Margin around the whole tab.
+        // Margin around the whole tab. The Run Log is docked under the tab (D-560).
         .padding(16)
     }
 
@@ -12885,12 +12955,6 @@ struct MacRemuxHelperApp: App {
                 // The status message.
                 Text(workflow.metadataStatus).font(.caption)
             }
-            // Thin dividing line between sections.
-            Divider()
-            // Log pane.
-            RemuxLogPane(transcript: workflow.transcript, follow: $workflow.followLog)
-                // At least 130 points tall.
-                .frame(minHeight: 130)
         }
         // Adds blank space around this block so it does not touch the window edge.
         .padding(16)
@@ -13188,20 +13252,20 @@ struct MacRemuxHelperApp: App {
                 switch workflow.tab {
                 // Joining.
                 case .joining:
-                    // Joining pane.
-                    joiningPane
+                    // Joining pane, with the Run Log docked under it (D-560).
+                    docked("joining") { joiningPane }
                 // Metadata.
                 case .metadata:
-                    // Metadata pane.
-                    metadataPane
+                    // Metadata pane, with the Run Log docked under it.
+                    docked("metadata") { metadataPane }
                 // Queue.
                 case .queue:
-                    // Queue pane.
-                    queuePane
+                    // Queue pane, with the Run Log docked under it.
+                    docked("queue") { queuePane }
                 // Properties.
                 case .properties:
-                    // Properties pane.
-                    propertiesPane
+                    // Properties pane: only the folded bar of the Run Log, because the report needs its height.
+                    docked("properties") { propertiesPane }
                 // Remuxing.
                 case .remuxing:
                     // Toolbar above the list.
@@ -13322,6 +13386,12 @@ struct MacRemuxHelperApp: App {
             // Chapter menu commands.
             ChapterCommands(workflow: workflow)
         }
+        // The Run Log in its own window (D-560), for example on another screen. It shows the same shared log.
+        Window("Run Log", id: RunLogDockRules.windowID) {
+            RunLogPane(transcript: workflow.transcript, follow: $workflow.followLog, inWindow: true, actions: workflow.runLogActions)
+                .frame(minWidth: 480, minHeight: 240)
+        }
+        .defaultSize(width: 760, height: 420)
         // Guide window with its own id.
         Window("MeedyaMuxer Guide", id: GuideSelection.window) { GuideView() }
             // Default size.

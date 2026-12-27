@@ -40,6 +40,8 @@ struct FinishedJob: Identifiable, Equatable {
     var savedPath: String? = nil
     /// The run log the worker wrote for the job, for "Show Log" (D-527). Nil when there is none; kept with a failed row that can be put back.
     var logPath: String? = nil
+    /// The details the person agreed this job may leave out, for "N details were not kept" and Show (b110 A6). Empty for none; not saved with the row.
+    var agreedItems: [LossItem] = []
 
     /// Whether the row offers "Show in Finder": a finished job that knows where it saved.
     var canShowInFinder: Bool { state == .done && savedPath != nil }
@@ -184,6 +186,44 @@ enum FailureReason {
         // End with a full stop (not after a cut, which already ends in dots).
         if let last = reason.last, !".!?".contains(last) { reason += "." }
         return "Failed. " + reason
+    }
+}
+
+extension FailureReason {
+    /// The status line for a job run on its own that failed (b110, A1): "<what> failed. <the plain reason>". A reason the app cannot use
+    /// gives the old pointer to the Run Log, so a person always has somewhere to look.
+    /// - Parameters:
+    ///   - what: the opening words, for example "Joining" or "Remux".
+    ///   - sentence: the sentence from `sentence(fromLine:)`, which starts "Failed. ".
+    static func statusLine(what: String, sentence: String) -> String {
+        // The older text, or a sentence with nothing after "Failed.", names no reason.
+        let lead = "Failed. "
+        guard sentence != fallback, sentence.hasPrefix(lead) else { return "\(what) failed. See the Run Log." }
+        let reason = String(sentence.dropFirst(lead.count)).trimmingCharacters(in: .whitespaces)
+        return reason.isEmpty ? "\(what) failed. See the Run Log." : "\(what) failed. \(reason)"
+    }
+
+    /// Whether a failure sentence says that saving as MKV would work (the same words the worker's refusal line looks for), so the Queue
+    /// row can offer "Put Back as MKV" (D-523).
+    static func suggestsMKV(_ sentence: String) -> Bool {
+        sentence.range(of: #"(?i)\b(use|choose|switch to)\b(?! one or more)[^.]{0,30}\bMKV\b|cannot be joined in MP4|MKV as the output"#,
+                       options: .regularExpression) != nil
+    }
+
+    /// The words for tags that could not be read while a queue runs. That read has its own process and writes nothing to the Run Log,
+    /// so the status line says the reason itself and never points to an empty log (b110, A1).
+    /// - Parameter lines: the lines the reading process printed.
+    static func metadataReadWords(lines: [String]) -> String {
+        // The last plain line that is not one of the app's own marks is the best reason there is.
+        let last = lines.last { !$0.hasPrefix("MEEDYA_") && !$0.trimmingCharacters(in: .whitespaces).isEmpty && $0.first != " " }
+        var words = "Could not read metadata. The tags could not be read."
+        if let last {
+            var detail = last.trimmingCharacters(in: .whitespaces)
+            if detail.count > longest { detail = String(detail.prefix(longest)) + "..." }
+            if let end = detail.last, !".!?".contains(end) { detail += "." }
+            words += " " + detail
+        }
+        return words
     }
 }
 

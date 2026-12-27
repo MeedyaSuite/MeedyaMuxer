@@ -23,7 +23,7 @@ class JoinReviewProgram(unittest.TestCase):
     # Scenario: every fixed case passes.
     def test_the_fixed_cases_pass(self):
         # Build the check against the rules and run it.
-        harness.build_and_run(self, ['JoinReview.swift', 'LossNotice.swift', 'JoinAudioChoice.swift', 'JoinSoundDrift.swift', 'SettingsStore.swift'], 'join_review_check.swift')
+        harness.build_and_run(self, ['JoinReview.swift', 'JoinReviewLayout.swift', 'LossNotice.swift', 'JoinAudioChoice.swift', 'JoinSoundDrift.swift', 'SettingsStore.swift'], 'join_review_check.swift')
 
 
 if __name__ == '__main__':

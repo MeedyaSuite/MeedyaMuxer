@@ -8,7 +8,7 @@
 **Rules out:** Removing any question; approving a lost detail or drift without its own tick; a chain of separate pop-ups.
 **Where:** Not yet implemented; see the issue named below.
 **Supersedes:** none.
-**Refined by:** [D-566](566-everything-that-stops-a-join-is-listed-at-once-by-the-same-code-in-check-clips-the-review-window-and-the-start-of-the-job.md) (everything that stops a join is listed at once, by one function).
+**Refined by:** [D-562](562-the-join-review-window-shows-numbered-cards-with-the-clips-side-by-side-when-they-fit-and-the-agree-tick-in-the-footer.md), [D-563](563-rows-with-nothing-to-decide-are-folded-into-looks-right-with-a-show-button.md); [D-566](566-everything-that-stops-a-join-is-listed-at-once-by-the-same-code-in-check-clips-the-review-window-and-the-start-of-the-job.md) (everything that stops a join is listed at once, by one function).
 **Related:** D-016, D-017, D-113, D-487, D-497.
 
 **Issue:** [#685](https://github.com/MeedyaSuite/MeedyaMuxer/issues/685)

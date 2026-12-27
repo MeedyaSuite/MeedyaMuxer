@@ -50,10 +50,27 @@ enum JoinReviewBuilder {
                 let place = cell.choices.firstIndex { $0.index == cell.selected } ?? 0
                 made.append(ReviewQuestion(id: pairingID(row: row, clip: clip), prompt: "Clip \(clip + 1): \(name)",
                                            options: cell.choices.map { ReviewOption(label: $0.label, reference: $0.index) },
-                                           recommended: place, preselected: place, group: heading))
+                                           recommended: place, preselected: place, group: heading, row: row, clip: clip))
             }
         }
         return made
+    }
+
+    /// The cards of the window: one for each output track, with the facts the worker gave and the ones worked out from the rest.
+    /// - Parameter pairing: the worker's suggested pairing.
+    static func rows(_ pairing: JoinCheck.Pairing) -> [ReviewRow] {
+        // The video is output track 1, so the first track in the pairing is number 2 (the worker's own numbers win when it sends them).
+        let count = pairing.rows.count + 1
+        return pairing.rows.enumerated().map { number, track in
+            // "<language> · <format> · <title> · <roles>": the track number was taken off by the worker.
+            let words = track.label.components(separatedBy: " · ")
+            return ReviewRow(id: number, type: track.type, outputNumber: track.outputNumber ?? number + 2, outputCount: track.outputCount ?? count,
+                             languageCode: words.first ?? "", languageName: track.languageName, detail: words.count > 1 ? words[1] : "",
+                             title: track.title ?? "", isDefault: track.isDefault ?? false, isForced: track.isForced ?? false,
+                             sourceClip: track.template.first ?? 0, sourceTrack: track.sourceTrack ?? ((track.template.count > 1 ? track.template[1] : 0) + 1),
+                             subtitleCount: track.subtitleCount, clipNames: pairing.clips,
+                             cells: track.cells.map { cell in ReviewCell(suggested: cell.selected, choices: cell.choices.map { ReviewChoice(index: $0.index, label: $0.label) }) })
+        }
     }
 
     /// The question about clips with different speaker layouts.
@@ -118,6 +135,7 @@ enum JoinReviewBuilder {
         let found = review.check
         var made = JoinReviewCheck()
         made.pairing = pairing.map(pairingQuestions) ?? []
+        made.rows = pairing.map(rows) ?? []
         made.speakers = found.askSpeakers == true ? [speakerQuestion(matrix: found.matrixStereo ?? [])] : []
         made.sound = soundQuestions(review, setting: context.setting)
         made.allLosses = found.losses?.value ?? []

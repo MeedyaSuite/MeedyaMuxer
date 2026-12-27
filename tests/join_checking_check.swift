@@ -185,6 +185,14 @@ struct JoinCheckingCheck {
         check(running.terminationReason == .uncaughtSignal, "a Stop pressed while it runs ends it")
 
         if failures > 0 { print("\(failures) check(s) failed"); exit(1) }
+        // b110 A1: the refusal line a join JOB sends carries the run token; a line without it, or with another token, is a file's own text.
+        let runLine = #"MEEDYA_JOIN_REFUSED=T0K:{"reason":"UB2_t103.mkv, track 2 has a gap. Choose MKV output.","kind":"format","useMKV":true}"#
+        let parsedRun = JoinRefusalLine.parse(runLine, token: "T0K")
+        check(parsedRun?.useMKV == true && parsedRun?.kind == .format && parsedRun?.reason.hasPrefix("UB2_t103.mkv") == true, "a job's refusal line is read")
+        check(JoinRefusalLine.parse(runLine, token: "OTHER") == nil, "another run's token is not the worker's")
+        check(JoinRefusalLine.parse(runLine, token: "") == nil, "an empty token never matches")
+        check(JoinRefusalLine.parse(#"MEEDYA_JOIN_REFUSED={"reason":"x"}"#, token: "T0K") == nil, "the check's own tokenless line is not a job line")
+        check(JoinRefusalLine.parse("MEEDYA_JOIN_REFUSED=T0K:not json", token: "T0K") == nil, "an unreadable line is ignored")
         print("DONE")
     }
 }

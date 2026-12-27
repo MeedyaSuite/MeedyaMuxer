@@ -61,7 +61,7 @@ struct JoinReviewCheck_ {
         var lost = JoinReviewCheck(); lost.allLosses = [loss("chapters")]
         state = JoinReviewState(first: lost)
         check(state.sections == [.lostDetails] && state.requiredTicks == [.lostDetails], "lost details alone")
-        check(!state.joinEnabled && state.joinBlocker == "Tick the box to agree before joining.", "Join is off until the tick")
+        check(!state.joinEnabled && state.joinBlocker == "Tick the box to turn on Join.", "Join is off until the tick")
         check(state.approval == nil, "no approval until Join is on")
         check(!state.returnApproves, "Return needs no tick to be missing")
         state.setTick(.lostDetails, on: true)

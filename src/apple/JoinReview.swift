@@ -102,12 +102,17 @@ struct ReviewQuestion: Equatable, Identifiable {
     var group = ""
     /// A plain sentence shown under the question (why some answers are not offered, what upmixing cannot do); empty when there is none.
     var note = ""
+    /// For a pairing question: the output track (the card) and the clip it belongs to, both counted from 0. Nil for the other questions.
+    var row: Int? = nil
+    var clip: Int? = nil
 }
 
 /// What one run of the join check says, in plain values (the wiring step builds it from the worker's report).
 struct JoinReviewCheck: Equatable {
     /// Track pairing questions.
     var pairing: [ReviewQuestion] = []
+    /// The output tracks the pairing questions belong to, one card each (empty without a pairing).
+    var rows: [ReviewRow] = []
     /// Speaker layout questions.
     var speakers: [ReviewQuestion] = []
     /// Sound format questions.
@@ -337,7 +342,7 @@ struct JoinReviewState: Equatable {
         if isChecking { return "Checking the clips…" }
         if !neverAgreeable.isEmpty { return LossNotice.notAgreeable }
         let missing = requiredTicks.filter { !ticks.contains($0) }
-        if !missing.isEmpty { return missing.count == 1 ? "Tick the box to agree before joining." : "Tick each box to agree before joining." }
+        if !missing.isEmpty { return missing.count == 1 ? "Tick the box to turn on Join." : "Tick each box to turn on Join." }
         return nil
     }
 

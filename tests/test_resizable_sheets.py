@@ -71,7 +71,9 @@ EXCEPTIONS = {
 }
 # Scenes that are already resizable windows of their own (their frames have flexible minimum sizes); the value is the file that declares each.
 RESIZABLE_WINDOWS = {'Window(InstanceSlots.windowTitle(appTitle, number: ThisCopy.number), id: "main")': 'MacRemuxHelperApp.swift',
-                     'Window("MeedyaMuxer Guide", id: GuideSelection.window)': 'MacRemuxHelperApp.swift'}
+                     'Window("MeedyaMuxer Guide", id: GuideSelection.window)': 'MacRemuxHelperApp.swift',
+                     # The Run Log window (b110, D-560): a minimum size only, so it grows and shrinks freely.
+                     'Window("Run Log", id: RunLogDockRules.windowID)': 'MacRemuxHelperApp.swift'}
 
 
 # Reads one Swift source file from src/ as text. Input: the file name. Raises FileNotFoundError if it is missing.
@@ -296,8 +298,8 @@ class Inventory(unittest.TestCase):
         # All popovers across the source.
         popovers = sum(text.count('.popover(') for text in sources.values())
         # Two are in EXCEPTIONS (chapter editor, Properties); the third is the information popover of a Settings note (SettingsLayout.swift);
-        # the fourth is the information popover of an option's explanation (OptionControls.swift, the "More about this option" note); a popover cannot be resized.
-        self.assertEqual(popovers, 4, 'a new popover: add it to EXCEPTIONS with its reason')
+        # the fourth is the information popover of an option's explanation (OptionControls.swift, the "More about this option" note); the fifth is the list of details not kept (LossNotice.swift, AgreedDetailsLine, b110); a popover cannot be resized.
+        self.assertEqual(popovers, 5, 'a new popover: add it to EXCEPTIONS with its reason')
         # All system alert constructions.
         alerts = sum(len(re.findall(r'\bNSAlert\(\)', text)) for text in sources.values())
         # At least one exists (the test only notes them; their count is not pinned).

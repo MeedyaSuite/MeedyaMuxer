@@ -110,6 +110,22 @@ struct QueueProgressCheck {
         expect(saved.revealTarget(exists: { _ in false }) == nil, "nothing is revealed when both are gone")
         let stopped = FinishedJob(name: "d.mkv", state: .stopped, note: "Stopped.", savedPath: "/Out/d.mkv", logPath: "/Logs/d.log")
         expect(!stopped.canShowInFinder && !stopped.canShowLog, "a stopped job offers neither")
+        // b110 A1: the status line of a failed job on its own gives the plain reason, not only "See the Run Log".
+        let gap = FailureReason.sentence(fromLine: "The join failed: ValueError: UB2_t103.mkv, track 2 (English DTS) has a gap of 0.038 seconds at 11:08. Choose MKV output.")
+        expect(FailureReason.statusLine(what: "Joining", sentence: gap).hasPrefix("Joining failed. UB2_t103.mkv, track 2"), "the join status says the reason")
+        expect(!FailureReason.statusLine(what: "Joining", sentence: gap).hasSuffix("See the Run Log."), "no empty pointer after a real reason")
+        expect(FailureReason.statusLine(what: "Joining", sentence: FailureReason.fallback) == "Joining failed. See the Run Log.", "no reason: the older words")
+        expect(FailureReason.statusLine(what: "Remux", sentence: FailureReason.sentence(fromLine: "Remux failed: OSError: No space left on device")) == "Remux failed. No space left on device.", "a remux says its reason too")
+        expect(FailureReason.statusLine(what: "Joining", sentence: FailureReason.sentence(fromLine: "x failed: KeyError: 'streams'")).contains("unexpected problem"), "a helper fault is said plainly")
+        // Put Back as MKV is offered only when the reason says MKV would work.
+        expect(FailureReason.suggestsMKV(gap), "a hole in the sound offers MKV")
+        expect(FailureReason.suggestsMKV("Failed. These clips cannot be joined in MP4."), "a format refusal offers MKV")
+        expect(!FailureReason.suggestsMKV("Failed. No space left on device."), "a full drive does not offer MKV")
+        expect(!FailureReason.suggestsMKV("Failed. Use one or more clips that have MKV."), "the worker's own exception is kept")
+        // Metadata read during a queue says the reason itself.
+        expect(FailureReason.metadataReadWords(lines: []) == "Could not read metadata. The tags could not be read.", "no lines: no pointer to an empty log")
+        expect(FailureReason.metadataReadWords(lines: ["MEEDYA_X=1", "The file is not a media file"]).hasSuffix("The file is not a media file."), "the last plain line is the reason")
+        expect(!FailureReason.metadataReadWords(lines: ["bad"]).contains("Run Log"), "never points at the Run Log")
         // Print OK or the number of failures.
         print(failures == 0 ? "OK" : "\(failures) failure(s)")
         // Exit status 0 only when nothing failed.
