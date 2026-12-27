@@ -10,4 +10,7 @@
 **Refines:** D-566.
 **Supersedes:** none.
 
+**Refined by:** [D-576](576-the-choices-and-the-per-track-menu-of-a-trimmed-clip-are-built-from-its-kept-section.md) (the choices and the per-track menu of a trimmed clip are built from its kept section).
+**Refined by:** [D-577](577-a-sound-gap-counts-in-the-early-lossless-check-only-when-it-lies-wholly-inside-the-kept-section.md) (a sound gap counts in the early lossless check only when it lies wholly inside the kept section).
+
 **Issue:** [#725](https://github.com/MeedyaSuite/MeedyaMuxer/issues/725), [#727](https://github.com/MeedyaSuite/MeedyaMuxer/issues/727), [#722](https://github.com/MeedyaSuite/MeedyaMuxer/issues/722)

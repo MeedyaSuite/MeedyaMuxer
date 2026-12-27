@@ -29455,9 +29455,9 @@ def join_lossless_gap_line(path, source, track, target, window=None):
             except (OSError, ValueError, subprocess.SubprocessError):
                 # Nothing found.
                 CONTIGUOUS_SEEN[('holes',) + key] = []
-        # A hole that overlaps the kept section. A hole before the start is not counted: the start may move back to a keyframe and take it in,
-        # and that is the job's to refuse, never an early refusal of a join that works.
-        inside = [hole for hole in CONTIGUOUS_SEEN[('holes',) + key] if hole[1] > window[0] and hole[0] < window[1]]
+        # A hole wholly inside the kept section (D-577). A hole the kept part starts or ends inside is not counted: the cut copy holds no gap, and
+        # a hole before the start is not counted either: the start may move back to a keyframe and take it in, and that is the job's to refuse.
+        inside = [hole for hole in CONTIGUOUS_SEEN[('holes',) + key] if hole[0] >= window[0] and hole[1] <= window[1]]
         # None inside the kept part.
         if not inside:
             # Nothing to refuse.
@@ -30487,8 +30487,8 @@ def check_join_clips(sources, movies, durations, speakers='keep', container='.mk
         flac, alac = kind == 'flac', kind == 'alac'
         # Plan every differing track (just the one being judged, for the per-track menu).
         plans, blocked = plan_lossless_audio(sources, movies, majority, speakers, flac, container,
-                                             only=None if peers is None else {peers[majority]['index']}, alac=alac)
-        # With a drift limit (D-496) the lossless answer is forecast too.
+                                             only=None if peers is None else {peers[majority]['index']}, alac=alac, trims=trims)
+        # A hole in a trimmed clip counts only inside its kept section (D-576). With a drift limit (D-496) the lossless answer is forecast too.
         forecast = predict_join_drift(sources, movies, trims, plans, container, limit) if limit > 0 and any(plans) and not blocked else None
         # Over what is ever allowed (or the person's limit, with Refuse).
         if forecast and forecast['over']:
