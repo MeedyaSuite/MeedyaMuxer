@@ -58,6 +58,16 @@ Written 27 December 2026, evening. "Reported" means an earlier session said so a
 2. The Run Log on each tab (fold, Open in Window), and the new review window with "Looks right (N)".
 3. Earlier build-109 items, still untried: a single chapter that starts late (D-558), and plain `folder.jpg` only (D-559).
 
+## Owner's new requests, 26-27 December 2026 (not yet built; planning in progress)
+
+Plan being written by an Opus agent: `docs/plans/b110-runlog-and-join-review.md` on branch `b110-plan` (read it first; owner questions come from it).
+
+1. **Run Log placement.** The owner says the Run Log is only on the Remux tab (the Joining tab's own screenshot shows one too; the plan checks every tab). Asked: put the log at the bottom of every activity tab, or make a tab that holds only the Run Log? Needs a recommendation, then the owner's choice.
+2. **Run Log content review.** Review everything the log says for remux, join, queue, Properties, Metadata and Look Up & Tag; add what would help (the join log has no version line, no track lists and no result path; the same lines repeat three or four times; a failure shows a Python traceback line).
+3. **Join review window ("Review before joining").** The owner finds it less friendly than the old one-line-per-track form. Labels are not aligned, headings blur into rows, two output tracks can have the same heading ("Subtitles: eng · dvd_subtitle" twice: from the log this is two different English subtitle tracks of clip 3, tracks 6 and 7, not two tracks from each file, so a labelling weakness; the plan checks the code), the agreement box scrolls out of view. Wants a clearer layout.
+4. **Join failure seen on 27 Dec** (Lion King clips TB1_t02, UB2_t04, UB2_t103): the output was MOV, not the MKV the owner meant, and the join stopped after 6 seconds: clip 3's DTS sound has a 0.038 s hole at 668.240 s, which MP4/MOV cannot hold ("Choose MKV output"). The plan looks at why MOV was selected, running this check earlier (Check Clips or on choosing the format) with a one-click switch to MKV, and showing the reason in the status line instead of only the log.
+5. **Dolby Vision profile 5 question.** Answer: D-551 (issue #711): MeedyaMuxer leaves profile 5 unchanged with a one-line reason; converting it needs a re-encode with colour conversion (libplacebo), left to MeedyaConverter; libplacebo is to be bundled in the Plus FFmpeg and FFmpeg-complete. The plan adds what HandBrake does and whether that changes anything (it only reopens D-551 if a measured fact makes it unworkable).
+
 ## Where the work is
 
 | What | Where |
