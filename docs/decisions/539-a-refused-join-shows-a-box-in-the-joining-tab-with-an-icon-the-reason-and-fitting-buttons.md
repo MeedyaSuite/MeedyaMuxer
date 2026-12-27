@@ -8,6 +8,7 @@
 **Rules out:** Reasons only as small caption text; buttons that do not fit the reason.
 **Where:** Not yet implemented; see the issue named below.
 **Supersedes:** none.
+**Refined by:** [D-566](566-everything-that-stops-a-join-is-listed-at-once-by-the-same-code-in-check-clips-the-review-window-and-the-start-of-the-job.md) (everything that stops a join is listed at once, by one function).
 **Refined by:** [D-564](564-a-hole-in-the-sound-is-looked-for-in-the-join-check-only-in-tracks-that-are-used-and-a-join-that-fails-later-sends-the-same-refusal-line.md) (the box also appears when a join fails when it runs)
 **Related:** D-512, D-523.
 

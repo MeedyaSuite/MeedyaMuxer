@@ -113,11 +113,11 @@ class CheckTests(unittest.TestCase):
         self.assertIn("room type 1 (large room) becomes a.mkv's room type 2", note)
         self.assertIn("a.mkv's copyright flag on is added", note)
 
-    def test_a_dialogue_level_only_the_matched_file_states_still_blocks_even_for_a_shorter_clip(self):
-        # It would change how loud the clip plays, so it is not an agreeable loss.
+    def test_a_dialogue_level_only_the_matched_file_states_is_given_to_a_shorter_clip_and_listed(self):
+        # The owner decided on 27 December 2026 (D-567): the converted clip carries the film's number, and the person is told.
         table = {'a.mkv': {'acmod': 7, 'dialnorm': -27}, 'b.mkv': {'acmod': 7, 'dialnorm': -31}}
         result = check_by_file(AC3_5_1, audio('eac3', '5.1(side)', 6), table)
-        self.assertNotIn(0, [option['reference'] for option in result['options']])
+        self.assertIn(0, [option['reference'] for option in result['options']])
 
     def test_shorter_clip_numbers(self):
         durations = [Fraction(5000), Fraction(35), Fraction(0), Fraction(5000)]

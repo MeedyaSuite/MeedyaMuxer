@@ -29375,6 +29375,62 @@ def join_alac_is_made_form(track, target):
     return made == own
 
 
+# CONTIGUOUS_SEEN: what join_lossless_gap_line has read, by file as it stands (name, size, change time) and track number, so a check that
+# weighs several lossless answers reads each track once. The value is None (no gap) or the position text of the first gap.
+CONTIGUOUS_SEEN = {}
+
+
+# join_lossless_gap_line: the reason a track cannot be converted to a lossless format because its sound has a gap or overlap, or None.
+# This is the read the job makes (verify_contiguous_audio), so the check and the job cannot differ (D-566). Inputs: the file that holds the
+# track (a temporary copy in the job), the clip's own path (for its name), the track as the clip's probe describes it, and the target
+# track. Output: the sentence or None. Side effects: runs ffprobe (read only), remembered while the file is unchanged. A made-up (silent)
+# track and a file that does not exist have nothing to read.
+def join_lossless_gap_line(path, source, track, target):
+    # Silence that the join makes has no packets; a file that is not there (a made-up probe) cannot be read.
+    if track.get('generated') or not Path(path).is_file():
+        # Nothing to find.
+        return None
+    # The track's number in the file: a track placed in an output row is read by its own number there.
+    number = predict_source_track(track)
+    # Remember by file as it stands and track.
+    status = Path(path).stat()
+    key = (str(path), number, status.st_size, status.st_mtime_ns)
+    # Not read yet.
+    if key not in CONTIGUOUS_SEEN:
+        # Read it as the job does.
+        try:
+            # Raises ValueError on a gap or overlap.
+            verify_contiguous_audio(path, dict(track, index=number))
+            # Unbroken.
+            CONTIGUOUS_SEEN[key] = None
+        # A gap, an overlap, or a timeline that cannot be read.
+        except ValueError:
+            # Where the first hole is, when the packets say (compressed sound only).
+            where = ''
+            # Only formats with fixed frames can be located from their packets.
+            if str(track.get('codec_name', '')) in FIXED_FRAME_SOUND:
+                # Look; a failure here only means no position is given.
+                try:
+                    # The first hole, if any.
+                    hole = packet_sound_hole(Path(path), dict(track, index=number))
+                    # Its start as minutes and seconds.
+                    where = f' at {clip_time_label(hole[0])}' if hole else ''
+                except (OSError, ValueError, subprocess.SubprocessError):
+                    # No position.
+                    where = ''
+            # The sentence, ready to show.
+            CONTIGUOUS_SEEN[key] = where or ' '
+    # Unbroken.
+    if CONTIGUOUS_SEEN[key] is None:
+        # Nothing to refuse.
+        return None
+    # The format's name as people say it.
+    name = {'flac': 'FLAC', 'alac': 'ALAC'}.get(target.get('codec_name'), 'PCM')
+    # The sentence.
+    return (f'{Path(source).name}: audio track {number + 1} has a gap or overlap in its sound{CONTIGUOUS_SEEN[key].rstrip()}, so it cannot be '
+            f'converted to {name} without moving later sound. Choose another format for this track.')
+
+
 # Plan one lossless PCM format for every audio track that differs between clips.
 # plan_lossless_audio: plans one PCM format for every audio track that differs between clips. Inputs: sources, probe
 # dicts, reference clip number, speaker mode, and flac=True to plan FLAC instead of PCM (#661), or alac=True to plan ALAC (D-494).
@@ -29500,6 +29556,14 @@ def plan_lossless_audio(sources, movies, reference, speakers='keep', flac=False,
         # The central gate also refuses spatial sound such as IAMF or DTS-UHD, which the checks above do not name (D-486).
         if lines := [f'{sources[i].name}: {reason}' for i, track in changing
                      for reason in join_gate((files or sources)[i], track, target, movie=movies[i], speakers=speakers)['reasons']]:
+            # Report them all.
+            blocking.extend(lines)
+            # Skip this track.
+            continue
+        # A track with a gap or overlap in its sound cannot be made lossless without moving later sound; the job would stop on it after it
+        # had started, so it is found now by the same read (D-566).
+        if lines := [line for i, track in changing
+                     if (line := join_lossless_gap_line((files or sources)[i], sources[i], track, target))]:
             # Report them all.
             blocking.extend(lines)
             # Skip this track.
@@ -35074,63 +35138,162 @@ def refuse_join_clip(position, source, tracks, loss):
                      f'cannot use such a file yet: {loss}. {advice}')
 
 
+# check_join_clip_input: refuses one clip that cannot be part of a join, with a plain message. Inputs: the clip's number from 1, its path,
+# its probe dict and whether the job is a trim of one clip (only the wording of the two-view refusal changes). Output: nothing.
+# Errors: ValueError for the first problem found in this clip.
+def check_join_clip_input(position, source, movie, trimming=False):
+    # This clip's tracks.
+    tracks = movie['streams']
+    # Refuse a clip the library check does not allow.
+    library.refuse_apac(movie)
+    # DTS:X Profile 2 (DTS-UHD) cannot be copied safely either (D-310).
+    library.refuse_dts_uhd(movie)
+    # The picture edits (edit lists) of the clip.
+    pictures = picture_edits(source)
+    # Edits that hide part of the media; players skip it, so the joined file would show it again.
+    if hiding := [track for track in pictures or () if mp4_edits.hides(track)]:
+        # Refuse: the join does not carry that edit list.
+        refuse_join_clip(position, source, hiding, 'what players skip would come back')
+    # Edits that would not be kept by the join.
+    if uneven := [track for track in uneven_edits(source) if track['kind'] != 'other']:
+        # Refuse: the joined file would not play like this clip.
+        refuse_join_clip(position, source, uneven, 'it would not keep that, so the joined file would not play as '
+                         'this clip does')
+    # Spatial video holds two views, one for each eye; FFmpeg copies only the first.
+    if layered := [track for track in tracks if has_second_view(track)]:
+        # Refuse with a plain message instead of silently losing one eye.
+        raise ValueError(
+            f'Clip {position} ({source.name}) is spatial video with two views (one for each eye). '
+            + ('Trimming cannot carry the second view yet, so the trimmed file would show one eye only and nothing was trimmed. '
+               if trimming else 'Joining cannot carry the second view yet, so the joined file would show one eye only and '
+               'nothing was joined. ')
+            # MP4 and MOV clips can be copied whole; for any other container the original is the way to keep both views (#479 b).
+            + ('To keep this clip as it is in another container, remux it to MP4 or MOV.'
+               if source.suffix.lower() in ('.mp4', '.m4v', '.mov') else 'To keep both views, keep the original file.'))
+    # Attached files such as fonts or cover pictures.
+    if any(track['codec_type'] == 'attachment' or track.get('disposition', {}).get('attached_pic')
+           for track in tracks):
+        # Refuse with a plain message and what to do.
+        raise ValueError(f'{source.name} has attached files. Clips with attached files such as fonts '
+                         'cannot be joined yet; remove the attachments or use one clip.')
+    # Needs a motion video track and only video, audio and subtitle tracks (no attached pictures).
+    if not any(is_motion_video(track) for track in tracks) or any(
+            track['codec_type'] not in {'video', 'audio', 'subtitle'}
+            or track.get('disposition', {}).get('attached_pic') for track in tracks):
+        # Refuse with a plain message.
+        raise ValueError(f'{source.name} needs a video track and can only contain video, audio and subtitle tracks.')
+
+
+# join_blocker: one thing that stops a join, in the form the refusal line and the app read (D-566). Inputs: the reason (text or an
+# error), the output extension, and optionally the clip number and track number from 1, the kind, the one-click fixes and the error
+# (for its kind). Output: {'reason', 'kind', 'clip', 'track', 'fixes'}. 'fixes' holds ids from JOIN_FIX_IDS; 'useMKV' is added when
+# the reason's own advice names MKV and the output is not MKV.
+def join_blocker(reason, extension, clip=None, track=None, kind=None, fixes=None, error=None):
+    # The plain message, cleaned like any other line the engine prints.
+    message = defang(str(reason)).strip() or type(error or reason).__name__
+    # The fixes, with MKV first when the advice names it.
+    chosen = list(fixes or [])
+    # Only a non-MKV output can be told to use MKV.
+    if join_advice_names_mkv(message, extension) and 'useMKV' not in chosen:
+        # The first fix.
+        chosen.insert(0, 'useMKV')
+    # Not enough room has its own fix.
+    if isinstance(error, NoRoom) and 'chooseFolder' not in chosen:
+        # Offer another folder.
+        chosen.append('chooseFolder')
+    # The item.
+    return {'reason': message, 'kind': kind or join_refusal_kind(error if error is not None else ValueError(message), message),
+            'clip': clip, 'track': track, 'fixes': chosen}
+
+
+# JOIN_FIX_IDS: the one-click fixes a blocker can offer; the app (step J5) shows one button for each. useMKV: make an MKV instead.
+# chooseFolder: pick a folder with room. useWholeClip: stop trimming the clip. leaveOutTrack: leave the track out of the join.
+# removeClip: take the clip out of the list.
+JOIN_FIX_IDS = ('useMKV', 'chooseFolder', 'useWholeClip', 'leaveOutTrack', 'removeClip')
+
+
+# join_advice_names_mkv: whether a message's own advice tells the person to use MKV, and the output is not MKV. Inputs: the message and
+# the output extension. Output: True or False.
+def join_advice_names_mkv(message, extension):
+    # Only a non-MKV output can be told to use MKV.
+    return extension != '.mkv' and bool(re.search(
+        r'(?i)\b(use|choose|switch to)\b(?! one or more)[^.]{0,30}\bMKV\b|cannot be joined in MP4|MKV as the output', message))
+
+
+# JoinBlocked: a join that is stopped by one or more blockers (D-566). `blockers` is the list from join_blocker; the message is the
+# one reason when there is one, otherwise a numbered list, so a caller that only prints the message still names every problem.
+class JoinBlocked(ValueError):
+    # Inputs: the blockers (at least one).
+    def __init__(self, blockers):
+        # The list for the refusal line.
+        self.blockers = blockers
+        # One reason is the message itself; several are numbered.
+        super().__init__(blockers[0]['reason'] if len(blockers) == 1 else
+                         f'{len(blockers)} things stop this join: ' + ' '.join(f'{number}. {item["reason"]}' for number, item in enumerate(blockers, 1)))
+
+
 # Probe the inputs and refuse anything that cannot be part of a join.
 # Probe all inputs and refuse any that cannot be joined.
-# Input: the source paths, and whether the job is a trim of one clip (only the wording of the two-view refusal changes). Output: the probe results in order. Errors: ValueError with a plain message for the first
-# problem; nothing is written. Side effects: shows each clip name as progress.
-def read_join_inputs(sources, trimming=False):
+# Input: the source paths, whether the job is a trim of one clip (only the wording of the two-view refusal changes), and problems: None to
+# refuse at the first problem, or a list that every problem is added to as a join_blocker item while the rest is still checked (D-566, needs
+# the output extension in `extension`). Output: the probe results in order, or None when problems were collected and a file could not be read.
+# Errors: ValueError for the first problem when problems is None; nothing is written. Side effects: shows each clip name as progress.
+def read_join_inputs(sources, trimming=False, problems=None, extension='.mkv'):
+    # Collecting: add the problem and carry on; otherwise raise it as before.
+    def meet(action, clip=None):
+        # Not collecting.
+        if problems is None:
+            # Raises at the first problem.
+            return action()
+        # Collecting.
+        try:
+            # The check.
+            return action()
+        # A refusal.
+        except ValueError as error:
+            # Add it.
+            problems.append(join_blocker(error, extension, clip=clip, error=error, fixes=['removeClip'] if clip else None))
+            # Nothing found.
+            return None
+
+    # Reads one clip; a file that cannot be read is named in plain words (the tool's own text goes to the log) and the others are still read.
+    def read(number, source):
+        # Not collecting: the error is the caller's, as it always was.
+        if problems is None:
+            # Probe it.
+            return join_probe(source)
+        # Collecting.
+        try:
+            # Probe it.
+            return join_probe(source)
+        # An unreadable or damaged file.
+        except (ValueError, RuntimeError, OSError) as error:
+            # The tool's own text, for support.
+            LOG.warning('Clip %s could not be read: %s', source, error)
+            # Plain words with the way out.
+            problems.append(join_blocker(f'Clip {number} ({source.name}) could not be read. It is not a media file this app can open, or it is damaged.',
+                                         extension, clip=number, kind='clips', fixes=['removeClip']))
+            # Nothing read.
+            return None
+
     # Describe every clip so the checks below can compare them.
-    movies = [join_probe(source) for source in sources]
+    movies = [read(number, source) for number, source in enumerate(sources, 1)]
+    # A file could not be read: the clips cannot be compared.
+    if any(movie is None for movie in movies):
+        # Every unreadable file is named above.
+        return None
     # Go through each clip with its number counted from 1, as the user sees it.
     for position, (source, movie) in enumerate(zip(sources, movies), 1):
         # Show the user which clip is being checked.
         progress(f'{position}. {source.name}')
-        # This clip's tracks.
-        tracks = movie['streams']
-        # Refuse a clip the library check does not allow.
-        library.refuse_apac(movie)
-        # DTS:X Profile 2 (DTS-UHD) cannot be copied safely either (D-310).
-        library.refuse_dts_uhd(movie)
-        # The picture edits (edit lists) of the clip.
-        pictures = picture_edits(source)
-        # Edits that hide part of the media; players skip it, so the joined file would show it again.
-        if hiding := [track for track in pictures or () if mp4_edits.hides(track)]:
-            # Refuse: the join does not carry that edit list.
-            refuse_join_clip(position, source, hiding, 'what players skip would come back')
-        # Edits that would not be kept by the join.
-        if uneven := [track for track in uneven_edits(source) if track['kind'] != 'other']:
-            # Refuse: the joined file would not play like this clip.
-            refuse_join_clip(position, source, uneven, 'it would not keep that, so the joined file would not play as '
-                             'this clip does')
-        # Spatial video holds two views, one for each eye; FFmpeg copies only the first.
-        if layered := [track for track in tracks if has_second_view(track)]:
-            # Refuse with a plain message instead of silently losing one eye.
-            raise ValueError(
-                f'Clip {position} ({source.name}) is spatial video with two views (one for each eye). '
-                + ('Trimming cannot carry the second view yet, so the trimmed file would show one eye only and nothing was trimmed. '
-                   if trimming else 'Joining cannot carry the second view yet, so the joined file would show one eye only and '
-                   'nothing was joined. ')
-                # MP4 and MOV clips can be copied whole; for any other container the original is the way to keep both views (#479 b).
-                + ('To keep this clip as it is in another container, remux it to MP4 or MOV.'
-                   if source.suffix.lower() in ('.mp4', '.m4v', '.mov') else 'To keep both views, keep the original file.'))
-        # Attached files such as fonts or cover pictures.
-        if any(track['codec_type'] == 'attachment' or track.get('disposition', {}).get('attached_pic')
-               for track in tracks):
-            # Refuse with a plain message and what to do.
-            raise ValueError(f'{source.name} has attached files. Clips with attached files such as fonts '
-                             'cannot be joined yet; remove the attachments or use one clip.')
-        # Needs a motion video track and only video, audio and subtitle tracks (no attached pictures).
-        if not any(is_motion_video(track) for track in tracks) or any(
-                track['codec_type'] not in {'video', 'audio', 'subtitle'}
-                or track.get('disposition', {}).get('attached_pic') for track in tracks):
-            # Refuse with a plain message.
-            raise ValueError(f'{source.name} needs a video track and can only contain video, audio and subtitle tracks.')
+        # This clip's own problems.
+        meet(lambda: check_join_clip_input(position, source, movie, trimming), position)
     # All clips must have the same Dolby Vision setting.
-    refuse_mixed_dolby_vision(sources, movies)
+    meet(lambda: refuse_mixed_dolby_vision(sources, movies))
     # All clips must have the same placement.
-    refuse_mixed_placement(sources, movies)
+    meet(lambda: refuse_mixed_placement(sources, movies))
     # All clips must have the same 3D layout (or all be flat).
-    refuse_mixed_stereo(sources, movies)
+    meet(lambda: refuse_mixed_stereo(sources, movies))
     # A clip whose wrapper contradicts its own video is treated as its video says, and the person is told (D-512).
     if len(sources) > 1:
         # Each note is shown once, in the run log.
@@ -35138,6 +35301,204 @@ def read_join_inputs(sources, trimming=False):
             # Say it plainly.
             progress(note)
     # The probe results, in order, for the later steps.
+    return movies
+
+
+# join_section_durations: the length in seconds of each clip's chosen section, which pairing suggestions need. Inputs: the probe dicts and
+# each clip's (start, end). Output: a list of Fractions, 0 when unknown. Frame numbers are estimated from the frame rate here; the join reads
+# exact times. No side effects.
+def join_section_durations(movies, trims):
+    # One length per clip.
+    durations = []
+    # Go through each clip with its trim.
+    for movie, (start, end) in zip(movies, trims):
+        # Clip length as an exact Fraction, 0 when unknown.
+        length = Fraction(movie['format'].get('duration') or 0)
+        # Frame numbers are estimated here from the frame rate. The join itself reads exact times.
+        rate = next((Fraction(t['avg_frame_rate']) for t in movie['streams']
+                     # Frame rate for converting frame numbers into seconds; 25 when unknown.
+                     if is_motion_video(t) and t.get('avg_frame_rate') not in (None, '0/0')), Fraction(25))
+        # Convert frame numbers to seconds, leave times and None alone.
+        start, end = (Fraction(int(v)) / rate if isinstance(v, FrameNumber) else v for v in (start, end))
+        # Seconds kept: the end (or the length), limited to the length, minus the start; never below 0.
+        durations.append(max(Fraction(0), min(end if end is not None else length, length) - (start or 0)))
+    # The lengths.
+    return durations
+
+
+# join_trim_blockers: what stops a clip's chosen section from being cut, found from the probe alone, before the job writes anything (D-566).
+# These are the refusals trim_join_clip would make after the job had started: more than one video track, picture subtitles that cannot be
+# cut, and Opus sound cut partway through a clip without MKVToolNix. Inputs: the sources, their probe dicts, the (start, end) of each
+# clip and the output extension. Output: a list of join_blocker items. No side effects.
+def join_trim_blockers(sources, movies, trims, extension):
+    # What is found.
+    found = []
+    # Each clip with its trim, numbered from 1 as the person sees it.
+    for number, (source, movie, (start, end)) in enumerate(zip(sources, movies, trims), 1):
+        # A clip used whole is not cut.
+        if start is None and end is None:
+            # Next clip.
+            continue
+        # The clip's tracks.
+        tracks = movie['streams']
+        # Cutting needs exactly one moving-picture track.
+        if sum(map(is_motion_video, tracks)) != 1:
+            # Said as the cut itself would say it, with the way out.
+            found.append(join_blocker(f'Clip {number} ({source.name}) has more than one video track, so a section cannot be cut from it.',
+                                      extension, clip=number, fixes=['useWholeClip']))
+        # Picture subtitles: only PGS from one MKV into an MKV can be cut.
+        pictures = [track for track in tracks if track.get('codec_name') in BITMAP_SUBTITLE_CODECS]
+        # Anything else is refused by the cut.
+        if pictures and (len(sources) > 1 or extension in QUICKTIME_EXTENSIONS
+                         or any(track.get('codec_name') != 'hdmv_pgs_subtitle' for track in pictures)):
+            # Say which clip and track, with the two ways out.
+            found.append(join_blocker(f'Clip {number} ({source.name}) is trimmed and has picture subtitles (track {pictures[0]["index"] + 1}), '
+                                      'which cannot be cut yet. Only PGS pictures can be cut, from one MKV into an MKV.',
+                                      extension, clip=number, track=pictures[0]['index'] + 1, fixes=['useWholeClip', 'leaveOutTrack']))
+        # Opus sound cut partway through a clip needs MKVToolNix to keep it clean at the cut.
+        if start is not None and not mkv_tool_path('mkvmerge') and any(
+                track.get('codec_type') == 'audio' and track.get('codec_name') == 'opus' for track in tracks):
+            # The same words the join would use.
+            found.append(join_blocker(NO_MKVTOOLNIX_FOR_OPUS, extension, clip=number, fixes=['useWholeClip']))
+    # Everything found.
+    return found
+
+
+# join_lossless_blockers: what stops the chosen lossless sound answer (PCM, FLAC or ALAC for the whole join), found before the job starts
+# (D-566): a differing track whose sound has a gap or overlap, and every other reason plan_lossless_audio gives. Inputs: the job, the
+# sources, their probe dicts and the output extension. Output: a list of join_blocker items; empty when another answer was chosen. Side
+# effects: runs ffprobe (read only).
+def join_lossless_blockers(job, sources, movies, extension):
+    # The chosen answer; a job that names tracks one by one is judged by the job itself.
+    try:
+        # The whole-join answer.
+        whole, tracks = join_audio_request(job)
+    # An answer that cannot be read is the job's to refuse.
+    except ValueError:
+        # Nothing here.
+        return []
+    # Only a lossless whole-join answer is judged here.
+    if tracks is not None or whole not in LOSSLESS_CHOICES or len(sources) < 2:
+        # Nothing to find.
+        return []
+    # Describe each clip as the pairing will, so the track numbers match what will be converted.
+    if job.get('layout') is not None:
+        # Decode the layout against the probes.
+        rows = read_layout(job['layout'], movies)
+        # Each clip as it will look.
+        described = [planned_clip(movies, rows, i) for i in range(len(movies))]
+    # No pairing chosen: the clips as they are.
+    else:
+        # The same descriptions.
+        described = movies
+    # The longest clip is the pattern.
+    longest = clips_by_longest(movies, [Fraction((movie.get('format') or {}).get('duration') or 0) for movie in movies])[0]
+    # Plan it as the job will.
+    _, blocked = plan_lossless_audio(sources, described, longest, job.get('speakers') or 'keep', whole == LOSSLESS_FLAC, extension,
+                                     alac=whole == LOSSLESS_ALAC)
+    # Each reason is a blocker; the answer to change is the sound answer.
+    return [join_blocker(line, extension, kind='format') for line in blocked]
+
+
+# join_blockers: EVERYTHING that stops this join, listed at once, in plain words, each with its one-click fixes (D-566). The same function
+# serves Check Clips, the review window's data (both through run_join_check) and the start of the job, so they cannot disagree. Inputs: the
+# job, the sources (television recordings already copied), each clip's (start, end), the output extension and whether the job trims one
+# clip, and facts_out: None or a dict that receives 'soundHoleFacts' (what was read about holes, for the app to carry back). Output: (list of join_blocker items, the probe dicts or None when a file could not be read). It stops early only when a file cannot
+# be read, and still names every unreadable file. Side effects: runs ffprobe (read only) and shows each clip name as progress.
+def join_blockers(job, sources, trims, extension, trimming=False, facts_out=None):
+    # What is found, in order.
+    problems = []
+    # Each clip's own problems, the differences between clips, and unreadable files.
+    movies = read_join_inputs(sources, trimming=trimming, problems=problems, extension=extension)
+    # Files that cannot be read stop the rest: nothing can be compared.
+    if movies is None:
+        # Every unreadable file is already named.
+        return problems, None
+
+    # Collects one refusal and carries on.
+    def meet(action):
+        # The check.
+        try:
+            # Raises ValueError for a problem.
+            action()
+        # A refusal.
+        except ValueError as error:
+            # Add it.
+            problems.append(join_blocker(error, extension, error=error))
+
+    # MP2 sound cannot go into MP4.
+    meet(lambda: refuse_sound_mp4_cannot_hold(sources, movies, extension, job))
+    # Clips whose HDR kinds conflict (D-097).
+    meet(lambda: check_join_hdr(sources, movies))
+    # Clips that differ only in picture shape need the shape-join path, which only some outputs allow.
+    if shape_only_differences(movies):
+        # That path is allowed for some output formats.
+        meet(lambda: refuse_shape_join_for(extension))
+        # A clip that states its shape only in its container wrapper.
+        meet(lambda: refuse_container_only_shapes(sources, movies))
+    # Holes in the sound that MP4 and MOV cannot keep, in the tracks that go into the joined file (D-564), one blocker for each clip.
+    if extension in QUICKTIME_EXTENSIONS and len(sources) > 1:
+        # Which tracks are used depends on the pairing: the chosen one, the suggested one while matching is still needed, else every track.
+        try:
+            # The pairing that decides which tracks are used.
+            if job.get('layout') is not None:
+                # The person's pairing.
+                rows = read_layout(job['layout'], movies)
+            elif needs_pairing(movies):
+                # The same suggestion the window will show.
+                check_video_counts(sources, movies)
+                rows = suggest_layout(movies, join_section_durations(movies, trims))
+            else:
+                # Every track is used.
+                rows = None
+            # Which tracks of each clip are used.
+            used = join_used_sound_tracks(movies, rows)
+        # Clips that cannot be paired are named by the checks that pair them.
+        except (ValueError, KeyError, IndexError, StopIteration) as error:
+            # Said once, in the same words the check gives.
+            problems.append(join_blocker(error, extension, error=error))
+            # The look cannot be made.
+            used = None
+        # Each clip on its own, so every hole is named and one clip's hole hides no other.
+        facts = []
+        # Only when the tracks are known.
+        for source, movie, wanted in zip(sources, movies, used or ()):
+            # Look.
+            try:
+                # The results for this clip travel back with the others.
+                facts.extend(check_join_sound_holes([source], [movie], [wanted], job.get('soundHoleFacts'), progress))
+            # A hole.
+            except ValueError as error:
+                # Named with its clip, and offered MKV by its own words.
+                problems.append(join_blocker(error, extension, clip=sources.index(source) + 1, error=error))
+        # For the app to send back with the next check of this window.
+        if facts_out is not None and used is not None:
+            # The results.
+            facts_out['soundHoleFacts'] = facts
+    # What the cut of a trimmed clip would stop on.
+    problems.extend(join_trim_blockers(sources, movies, trims, extension))
+    # What the chosen lossless sound answer would stop on (slow reads come last); clips that cannot be described together are already named.
+    try:
+        # The reasons.
+        problems.extend(join_lossless_blockers(job, sources, movies, extension))
+    # A pairing or description that cannot be made is the job's own refusal to give.
+    except (ValueError, KeyError, IndexError, StopIteration):
+        # Nothing more to say here.
+        pass
+    # Everything found.
+    return problems, movies
+
+
+# require_joinable: probes the clips and refuses with ALL the blockers at once (D-566). Inputs: as join_blockers. Output: the probe dicts.
+# Errors: JoinBlocked carrying every blocker (its message is the one reason when there is one). Side effects: as join_blockers.
+def require_joinable(job, sources, trims, extension, trimming=False, facts_out=None):
+    # Find everything.
+    problems, movies = join_blockers(job, sources, trims, extension, trimming, facts_out)
+    # Anything: refuse with the list.
+    if problems:
+        # One error that holds them all.
+        raise JoinBlocked(problems)
+    # The probes for the later steps.
     return movies
 
 
@@ -36806,17 +37167,18 @@ def join_refusal_kind(error, message):
 
 
 # join_refusal_line: the one machine-readable line the app reads when a join check fails (J1). Inputs: the error and the output
-# extension (such as '.mp4'). Output: 'MEEDYA_JOIN_REFUSED=' plus a one-line JSON {reason, kind, useMKV}. useMKV is true when the
-# output is not MKV and the engine's own advice names MKV, so the app can offer a one-click switch. A join run (not a check) passes the run token,
+# extension (such as '.mp4'). Output: 'MEEDYA_JOIN_REFUSED=' plus a one-line JSON {reason, kind, useMKV, blockers}. useMKV is true when the
+# output is not MKV and the engine's own advice names MKV, so the app can offer a one-click switch. blockers lists every thing that stops
+# the join, each {reason, kind, clip, track, fixes} (D-566); a refusal with one cause has one item. A join run (not a check) passes the run token,
 # which goes in front of the JSON as it does on the other protocol lines (#719, D-564).
 def join_refusal_line(error, extension, token=None):
+    # Every blocker: the ones the error carries, or the error itself as the only one (D-566).
+    blockers = getattr(error, 'blockers', None) or [join_blocker(error, extension, error=error)]
     # The plain message, cleaned like any other line the engine prints.
     message = defang(str(error)).strip() or type(error).__name__
-    # Only a non-MKV output can be told to use MKV.
-    use_mkv = extension != '.mkv' and bool(re.search(
-        r'(?i)\b(use|choose|switch to)\b(?! one or more)[^.]{0,30}\bMKV\b|cannot be joined in MP4|MKV as the output', message))
-    # The line, JSON on a single line (json.dumps never writes a newline).
-    return 'MEEDYA_JOIN_REFUSED=' + (f'{token}:' if token else '') + json.dumps({'reason': message, 'kind': join_refusal_kind(error, message), 'useMKV': use_mkv})
+    # The line, JSON on a single line (json.dumps never writes a newline); the old fields stay so an older app still works.
+    return 'MEEDYA_JOIN_REFUSED=' + (f'{token}:' if token else '') + json.dumps({
+        'reason': message, 'kind': blockers[0]['kind'], 'useMKV': any('useMKV' in item['fixes'] for item in blockers), 'blockers': blockers})
 
 
 # SECRET_OPTION_WORDS: option names that may hold a key, a token, a PIN or a password; their values are never written to a log line (D-561).
@@ -37012,12 +37374,11 @@ def run_join_check(job):
         trims = join_job_trims(job, len(sources))
         # How far the sound may drift in an MP4 or MOV join (D-496); 0 for every other output, and for a job that does not say.
         limit = join_drift_policy(job, Path(job.get('destination') or 'x.mkv').suffix.lower())
-        # Probe every clip with ffprobe and refuse anything unreadable.
-        movies = read_join_inputs(sources, trimming=len(sources) == 1)
-        # Refuse MP2 sound going into MP4 now rather than at the join's last check (#203).
-        refuse_sound_mp4_cannot_hold(sources, movies, Path(job.get('destination') or 'x.mkv').suffix.lower(), job)
-        # Refuse clips whose HDR kinds conflict (D-097).
-        check_join_hdr(sources, movies)
+        # Everything that stops the join is found at once, including MP2 sound going into MP4 (#203) and clips whose HDR kinds conflict (D-097) (D-566).
+        # The holes found while looking, for the app to carry back (D-564).
+        holes = {}
+        movies = require_joinable(job, sources, trims, Path(job.get('destination') or 'x.mkv').suffix.lower(), trimming=len(sources) == 1,
+                                  facts_out=holes)
         # Clips that differ only in picture shape need the shape-join path.
         if shape_only_differences(movies):
             # That path is only allowed for some output formats; this raises when the chosen one is not.
@@ -37048,37 +37409,9 @@ def run_join_check(job):
         # Add notices for sound that runs longer than the first clip's.
         notices += join_longer_sound_notices(sources, movies, Path(job.get('destination') or 'x.mkv').suffix.lower())
         # Length of each clip's chosen section in seconds, needed to suggest a track pairing.
-        durations = []
-        # Go through each clip with its trim.
-        for movie, (start, end) in zip(movies, trims):
-            # Clip length as an exact Fraction, 0 when unknown.
-            length = Fraction(movie['format'].get('duration') or 0)
-            # Frame numbers are estimated here from the frame rate. The join itself reads exact times.
-            rate = next((Fraction(t['avg_frame_rate']) for t in movie['streams']
-                         # Frame rate for converting frame numbers into seconds; 25 when unknown.
-                         if is_motion_video(t) and t.get('avg_frame_rate') not in (None, '0/0')), Fraction(25))
-            # Convert frame numbers to seconds, leave times and None alone.
-            start, end = (Fraction(int(v)) / rate if isinstance(v, FrameNumber) else v for v in (start, end))
-            # Seconds kept: the end (or the length), limited to the length, minus the start; never below 0.
-            durations.append(max(Fraction(0), min(end if end is not None else length, length) - (start or 0)))
-        # Holes in the sound that MP4 and MOV cannot keep are looked for now, so the refusal (with Use MKV) comes before anything is agreed (D-564).
-        if Path(job.get('destination') or 'x.mkv').suffix.lower() in QUICKTIME_EXTENSIONS and len(sources) > 1:
-            # The pairing that decides which tracks are used: the chosen one, the suggested one when matching is still needed, else none.
-            if job.get('layout') is not None:
-                # The person's pairing.
-                hole_rows = read_layout(job['layout'], movies)
-            elif needs_pairing(movies):
-                # The same suggestion the window will show.
-                check_video_counts(sources, movies)
-                hole_rows = suggest_layout(movies, durations)
-            else:
-                # Every track is used.
-                hole_rows = None
-            # Look; the results travel back for the later checks of this window.
-            hole_facts = check_join_sound_holes(sources, movies, join_used_sound_tracks(movies, hole_rows), job.get('soundHoleFacts'), progress)
-        else:
-            # Nothing looked at.
-            hole_facts = None
+        durations = join_section_durations(movies, trims)
+        # Holes in the sound that MP4 and MOV cannot keep were looked for with the other blockers (D-564, D-566); the results travel back.
+        hole_facts = holes.get('soundHoleFacts')
         # Read from the clips as they are, before pairing describes them differently.
         # One slot per clip for the start method chosen by forecast_starts.
         choices = [None] * len(sources)
@@ -38364,8 +38697,10 @@ def run_join_job(job, nested=False, staged=False, batch=False):
         if note := trimmed_detail_note(sources[0], trims[0][0]):
             # Write the note to the log only, not to the user.
             LOG.info(note)
-        # Probe every clip and run the basic join refusals.
-        movies = read_join_inputs(sources, trimming=len(sources) == 1)
+        # Everything that stops the join is found now, before any working copy exists, by the same code as Check Clips (D-566).
+        # What was read about holes in the sound, so the look inside the working folder reads only what changed.
+        read_holes = {}
+        movies = require_joinable(job, sources, trims, extension, trimming=len(sources) == 1, facts_out=read_holes)
         # What each clip is, in the pane and the file (D-561).
         for line in ['Clips:', *join_clip_fact_lines(sources, movies)]:
             # To the pane and the file.
@@ -38493,7 +38828,8 @@ def run_join_job(job, nested=False, staged=False, batch=False):
                 at('Checking each clip\'s sound for holes')
                 # Only the tracks that go into the joined file count (D-564); the real join always looks for itself, as the last guard.
                 check_join_sound_holes(sources, original_movies,
-                                       join_used_sound_tracks(original_movies, read_layout(layout, original_movies) if layout is not None else None))
+                                       join_used_sound_tracks(original_movies, read_layout(layout, original_movies) if layout is not None else None),
+                                       read_holes.get('soundHoleFacts'))
             # Record the step name for a failure report.
             at('Checking the free space')
             # Estimate the free space needed: total bytes, the busiest single stage, the finished file size and the total if every start were on a keyframe.
