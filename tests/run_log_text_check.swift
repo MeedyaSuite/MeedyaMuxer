@@ -94,6 +94,17 @@ struct RunLogTextCheck {
         check(noBanner == hdr + "Checked\n", "a log with no banner is copied whole")
         check(RunLogText.supportText(transcript: "", home: home, bannerRule: rule, titleStart: JobBanner.titleStart) == "", "an empty log copies nothing")
 
+        // #733: with times shown, the newest job is still found; a trimmed log still gets its header.
+        let t1 = "09:00:00  ", t2 = "09:05:00  "
+        let timedLog = hdr + t1 + rule + "\n" + t1 + "Job 1 of 2: a.mkv\n" + t1 + rule + "\n" + t1 + "old line\n" + t2 + rule + "\n" + t2 + "Job 2 of 2: b.mkv\n" + t2 + rule + "\n" + t2 + "Failed\n"
+        let timedSupport = RunLogText.supportText(transcript: timedLog, home: home, bannerRule: rule, titleStart: JobBanner.titleStart)
+        check(timedSupport.contains("Job 2 of 2: b.mkv") && !timedSupport.contains("old line") && !timedSupport.contains("a.mkv"), "timed log: only the newest job")
+        check(timedSupport.hasPrefix("MeedyaMuxer v1\nstamp\n\n" + t2 + rule), "timed log: header, then the newest job from its rule")
+        let trimmed = t2 + rule + "\n" + t2 + "Job 2 of 2: b.mkv\n" + t2 + rule + "\nlate\n"
+        let kept = RunLogText.supportText(transcript: trimmed, home: home, bannerRule: rule, titleStart: JobBanner.titleStart, header: hdr)
+        check(kept.hasPrefix(hdr + t2 + rule) && kept.contains("late"), "a trimmed log gets the kept header")
+        check(RunLogText.supportText(transcript: "", home: home, bannerRule: rule, titleStart: JobBanner.titleStart, header: hdr) == "", "empty log with a kept header copies nothing")
+
         print(failures == 0 ? "DONE" : "FAILURES: \(failures)")
         exit(failures == 0 ? 0 : 1)
     }

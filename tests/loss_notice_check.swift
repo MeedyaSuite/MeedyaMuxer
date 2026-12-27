@@ -251,6 +251,8 @@ struct LossNoticeCheck {
         expect(LossNotice.agreedItems(inArguments: ["--join", "not json"]).isEmpty, "bad JSON reads as empty")
         expect(LossNotice.keptLine(0) == "" && LossNotice.keptLine(1) == "1 detail was not kept"
                && LossNotice.keptLine(12) == "12 details were not kept", "the line's words")
+        expect(LossNotice.waitingLine(0) == "" && LossNotice.waitingLine(1) == "1 detail will not be kept"
+               && LossNotice.waitingLine(12) == "12 details will not be kept" && !LossNotice.waitingLine(3).contains("were not kept"), "a waiting job's words (#729)")
 
         // A join (D-313) keeps its agreed losses under its own keys, and the earlier ones stay.
         let joined = LossNotice.jobAdding([cosmetic, playback], to: ["--join", "{\"acceptedLosses\":[\"name\"],\"sources\":[]}"])

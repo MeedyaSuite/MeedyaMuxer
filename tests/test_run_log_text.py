@@ -53,6 +53,23 @@ class RunLogTextWiring(unittest.TestCase):
     def test_copy_for_support(self):
         self.assertIn('RunLogText.supportText(transcript: transcript', APP)
 
+    # #733: the header is built once for each log (not on every line), kept apart, and handed to Copy for Support.
+    def test_the_header_is_built_once_and_kept(self):
+        body = APP[APP.index('@Published private(set) var transcript = ""'):APP.index('fileprivate func appendToTranscript')]
+        self.assertIn('if oldValue.isEmpty { logHeader = Self.runLogHeader() }', body)
+        self.assertNotIn('header: Self.runLogHeader()', body)
+        self.assertIn('titleStart: JobBanner.titleStart, header: logHeader)', APP)
+
+    # #729: Remove Clip with one clip left starts no check or join; a waiting Queue row never says "were not kept".
+    def test_remove_clip_with_one_left_and_waiting_row_words(self):
+        body = APP[APP.index('func removeClipForJoin(clip number: Int) {'):APP.index('private func rerunJoinCheck()')]
+        self.assertIn('joinList.count < 2', body)
+        self.assertLess(body.index('joinList.count < 2'), body.index('rerunJoinCheck()'))
+        queue = (swift_source.APPLE / 'QueuePane.swift').read_text(encoding='utf-8')
+        self.assertIn('name: job.name, waiting: true)', queue)
+        loss = (swift_source.APPLE / 'LossNotice.swift').read_text(encoding='utf-8')
+        self.assertIn('waiting ? LossNotice.waitingLine(', loss)
+
 
 if __name__ == '__main__':
     unittest.main()

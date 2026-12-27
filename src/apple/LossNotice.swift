@@ -684,6 +684,11 @@ enum LossNotice {
         count == 0 ? "" : (count == 1 ? "1 detail was not kept" : "\(count) details were not kept")
     }
 
+    /// The line for a job that has not run yet: what will be left out, never "were not kept" (#729).
+    static func waitingLine(_ count: Int) -> String {
+        count == 0 ? "" : (count == 1 ? "1 detail will not be kept" : "\(count) details will not be kept")
+    }
+
     /// The items a person may agree to lose: the ones the worker will accept an agreement to.
     ///
     /// Keep only items the worker will accept an agreement to.
@@ -1024,13 +1029,15 @@ struct AgreedDetailsLine: View {
     let items: [LossItem]
     /// The job's name, for the spoken label.
     let name: String
+    /// True for a job still waiting to run, which says what will be left out, not what was.
+    var waiting = false
     /// Whether the list is open.
     @State private var showing = false
 
     var body: some View {
         if !items.isEmpty {
             HStack(spacing: 6) {
-                Text(LossNotice.keptLine(LossNotice.ids(items).count)).font(.caption).foregroundStyle(.secondary)
+                Text(waiting ? LossNotice.waitingLine(LossNotice.ids(items).count) : LossNotice.keptLine(LossNotice.ids(items).count)).font(.caption).foregroundStyle(.secondary)
                 Button("Show") { showing.toggle() }
                     .buttonStyle(.link).font(.caption)
                     .help("Show which details were agreed to be left out.")
