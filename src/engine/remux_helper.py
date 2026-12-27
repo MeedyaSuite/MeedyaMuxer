@@ -25399,6 +25399,39 @@ def join_audio_setup_hash(path, track, padded=False):
             else alac_setup_hash(setup))
 
 
+# probe_staged_clip: reads a temporary copy of a clip the way join_probe does, then puts back the picture shape the clip was
+# corrected to (J1, D-512, D-516). The copy's wrapper states the clip's old, wrong shape again, so without this the clip
+# would differ from its own first reading and from the other clips. Only a copy that states the old wrapper shape or the
+# corrected shape is put right; any other shape is a real change and is left as read, so it is still refused.
+# Inputs: path (the copy), movie (the clip's description that carries the correction). Output: the copy's probe dict.
+# Side effects: runs ffprobe like join_probe.
+def probe_staged_clip(path, movie):
+    # Read the copy as the join always does.
+    result = join_probe(path)
+    # The motion video tracks of the clip and of its copy, in order.
+    old_videos = [track for track in movie.get('streams', []) if is_motion_video(track)]
+    new_videos = [track for track in result['streams'] if is_motion_video(track)]
+    # Pair them by position; a copy never reorders its video tracks.
+    for old, new in zip(old_videos, new_videos):
+        # Only a track that was corrected has anything to put back.
+        shape = old.get('own_shape')
+        if not shape:
+            # Next track.
+            continue
+        # The two shapes a copy may legitimately state: the old wrapper's and the corrected one.
+        allowed = [picture_shapes.ratio(shape.get('wrapper')), picture_shapes.ratio(shape.get('video'))]
+        # What the copy states now.
+        stated = picture_shapes.ratio(new.get('display_aspect_ratio'))
+        # The same shape both times, or no display shape stated: the copy carries the old wrapper's word or already agrees.
+        if stated is None or stated in allowed:
+            # Put the corrected shape and its mark back.
+            new['sample_aspect_ratio'] = old.get('sample_aspect_ratio')
+            new['display_aspect_ratio'] = old.get('display_aspect_ratio')
+            new['own_shape'] = shape
+    # The copy, with the correction kept.
+    return result
+
+
 # Probe a clip for joining. MPEG-2 clips that repeat their sequence header inside the video
 # may differ in declared bit rate, because the decoder reads each clip's own header.
 # join_probe: probes one clip and prepares it for joining. Input: file path. Output: the probe dict with
@@ -26695,7 +26728,7 @@ def trim_join_clip(source, movie, start, end, folder, packets=None, quicktime=Fa
         made = exact_sections.assemble_section(host, mkvmerge, source, movie, packets, planned, folder, chapters)
         # A section with other track parameters is refused further down in any case. Say so now, from its header, and
         # not after the long comparison of its pictures and packets (#519).
-        if [join_track_signature(t) for t in join_probe(made['output'])['streams']] != [
+        if [join_track_signature(t) for t in probe_staged_clip(made['output'], movie)['streams']] != [
                 join_track_signature(t) for t in tracks]:
             raise ValueError(f'{source.name}: the chosen section has different track parameters.')
     # Every other method is cut with one ffmpeg stream copy, prepared below.
@@ -26889,7 +26922,7 @@ def trim_join_clip(source, movie, start, end, folder, packets=None, quicktime=Fa
             progress(f'{source.name}: track {index + 1}: sound starts {float(late):.0f} ms after the first picture '
                      f'at this cut ({codecs[index]}).')
     # Probe the finished section.
-    result = join_probe(output)
+    result = probe_staged_clip(output, movie)
     # Its tracks must have the same signatures as the source's.
     if [join_track_signature(t) for t in result['streams']] != [join_track_signature(t) for t in tracks]:
         # Refuse: the section must keep the same kinds of track so it can be joined.
@@ -28810,7 +28843,7 @@ def arrange_join_clip(number, sources, staged, movies, rows, folder):
         # Compare the source packets with the written ones; raises ValueError on any difference.
         verify_staged_packets({cell: before[cell] for cell in chosen}, output, chosen, after)
     # Probe the result and number its tracks.
-    result = mark_slots(join_probe(output))
+    result = mark_slots(probe_staged_clip(output, movie))
     # The number of tracks must equal the plan.
     if len(result['streams']) != len(planned['streams']):
         # Refuse.
@@ -28921,7 +28954,9 @@ def join_shorter_clips(durations, reference):
 # compare_join_clip: compares one clip with the reference. Inputs: source, probe dict, reference probe dict, speaker mode.
 # Output: (pairs of tracks to convert, list of blocking differences in plain English). No side effects here. `only` is None for the
 # whole join, or the set of reference track numbers the per-track menu is judging (D-494); other tracks are left alone.
-def compare_join_clip(source, movie, reference, speakers='keep', reference_source=None, container='.mkv', only=None, limit=0, shorter=False):
+# `files` is None, or (this clip's file, the matched clip's file) when the probe dicts describe temporary copies whose tracks are
+# numbered differently from the originals: the sound labels are then read from those copies, and `source` only names the clip (J2).
+def compare_join_clip(source, movie, reference, speakers='keep', reference_source=None, container='.mkv', only=None, limit=0, shorter=False, files=None):
     # Conversions, blocking messages and the numbers of tracks already matched.
     conversions, blocking, used = [], [], set()
     # This clip's tracks and the reference's.
@@ -29047,7 +29082,8 @@ def compare_join_clip(source, movie, reference, speakers='keep', reference_sourc
             # Block, naming the clip.
             blocking.append(f'{source.name}: {reason}')
         # The central gate refuses spatial sound and any label the target cannot carry (D-485, D-486), with its plain reason.
-        elif not (gate := join_gate(source, track, expected, reference_source, expected, movie, speakers, shorter))['allowed']:
+        elif not (gate := join_gate(files[0] if files else source, track, expected, files[1] if files else reference_source, expected,
+                                    movie, speakers, shorter))['allowed']:
             # Block with each reason, naming the clip.
             blocking.extend(f'{source.name}: {reason}' for reason in gate['reasons'])
         # Everything checks out.
@@ -29122,8 +29158,9 @@ def join_alac_is_made_form(track, target):
 # plan_lossless_audio: plans one PCM format for every audio track that differs between clips. Inputs: sources, probe
 # dicts, reference clip number, speaker mode, and flac=True to plan FLAC instead of PCM (#661), or alac=True to plan ALAC (D-494).
 # `only` is None for every audio track, or the set of the reference clip's track numbers the per-track menu is judging.
-# Output: (per clip list of (track, target), blocking messages).
-def plan_lossless_audio(sources, movies, reference, speakers='keep', flac=False, container='.mkv', only=None, alac=False):
+# Output: (per clip list of (track, target), blocking messages). `files` is None, or each clip's temporary copy when the probe dicts
+# describe those copies: the sound labels are read from them, and `sources` only names the clips (J2).
+def plan_lossless_audio(sources, movies, reference, speakers='keep', flac=False, container='.mkv', only=None, alac=False, files=None):
     # One empty plan per clip.
     plans = [[] for _ in movies]
     # Blocking messages.
@@ -29241,7 +29278,7 @@ def plan_lossless_audio(sources, movies, reference, speakers='keep', flac=False,
             continue
         # The central gate also refuses spatial sound such as IAMF or DTS-UHD, which the checks above do not name (D-486).
         if lines := [f'{sources[i].name}: {reason}' for i, track in changing
-                     for reason in join_gate(sources[i], track, target, movie=movies[i], speakers=speakers)['reasons']]:
+                     for reason in join_gate((files or sources)[i], track, target, movie=movies[i], speakers=speakers)['reasons']]:
             # Report them all.
             blocking.extend(lines)
             # Skip this track.
@@ -29792,7 +29829,7 @@ def plan_join_tracks(sources, movies, staged, tracks, speakers, container, limit
         if answer in LOSSLESS_CHOICES:
             # Plan just this track as the whole join would.
             found, lines = plan_lossless_audio(sources, movies, longest, speakers, answer == LOSSLESS_FLAC, container,
-                                               only={peers[longest]['index']}, alac=answer == LOSSLESS_ALAC)
+                                               only={peers[longest]['index']}, alac=answer == LOSSLESS_ALAC, files=staged)
             # The file lossless sound is shaped from (its Dolby settings are not copied).
             path = staged[longest]
         # A clip's format.
@@ -29801,7 +29838,8 @@ def plan_join_tracks(sources, movies, staged, tracks, speakers, container, limit
             # Only clips strictly shorter than the matched one may lose labels the person agreed to (D-515).
             shorter = join_shorter_clips([Fraction((m.get('format') or {}).get('duration') or 0) for m in movies], answer)
             compared = [compare_join_clip(sources[i], movie, movies[answer], speakers, sources[answer], container,
-                                          only={peers[answer]['index']}, limit=limit, shorter=i in shorter)
+                                          only={peers[answer]['index']}, limit=limit, shorter=i in shorter,
+                                          files=(staged[i], staged[answer]))
                         for i, movie in enumerate(movies)]
             # Conversions and refusals.
             found, lines = [c for c, _ in compared], [line for _, found_lines in compared for line in found_lines]
@@ -30687,7 +30725,7 @@ def convert_join_audio(source, movie, conversions, reference_path, folder, speak
     # Packets of the new file.
     after = read_clip_packets(output)
     # Probe the new file.
-    result = join_probe(output)
+    result = probe_staged_clip(output, movie)
     # Check each converted track.
     for index, target in targets.items():
         # Source and written packets, and the written track.
@@ -32720,7 +32758,7 @@ def stage_for_append(sources, staged, movies, scratch, release_cuts=False, quiet
             # Other sources get setup data through add_inband_setup instead.
             output = add_inband_setup(part, scratch / f'setup-{number}', video['index'])
         # Probe the staged copy with the join probe, which reads the facts the join compares.
-        result = join_probe(output)
+        result = probe_staged_clip(output, movie)
         # The copy's tracks must still match the original ones by signature.
         if [join_track_signature(t) for t in result['streams']] != [join_track_signature(t) for t in tracks]:
             # Refuse: the copy changed the track parameters.
@@ -36998,7 +37036,7 @@ def trial_append_failure(sources, parts, movies, mkvmerge, place, recorded):
                 cut = folder / side / parts[clip].name
                 run(tool('ffmpeg'), '-v', 'error', '-nostdin', '-n', *before, '-i', str(parts[clip]), '-map', '0',
                     '-c', 'copy', '-map_chapters', '-1', *after, str(cut))
-                movie = join_probe(cut)
+                movie = probe_staged_clip(cut, movies[clip])
                 movie['chapters'] = []
                 for old, new in zip(movies[clip]['streams'], movie['streams']):
                     new.update({key: old[key] for key in ('slot', 'generated', *AURO_FACTS) if key in old})
@@ -37205,7 +37243,7 @@ def build_join(sources, movies, trims, methods, attempt_folder, plan, early):
                     movies, [Fraction(movie['format'].get('duration') or 0) for movie in movies])[0]
                 # Plan the PCM conversions and the differences that block the join.
                 plans, blocked = plan_lossless_audio(sources, movies, majority, speakers, reference == LOSSLESS_FLAC, extension,
-                                                     alac=reference == LOSSLESS_ALAC)
+                                                     alac=reference == LOSSLESS_ALAC, files=staged)
                 # Reference file the others are made to match.
                 reference_path = staged[majority]
             else:
@@ -37217,7 +37255,7 @@ def build_join(sources, movies, trims, methods, attempt_folder, plan, early):
                 # Only clips strictly shorter than the matched one may lose labels the person agreed to (D-515).
                 shorter = join_shorter_clips([Fraction(m['format'].get('duration') or 0) for m in movies], reference)
                 compared = [compare_join_clip(sources[i], movie, movies[reference], speakers, sources[reference], extension,
-                                              shorter=i in shorter)
+                                              shorter=i in shorter, files=(staged[i], staged[reference]))
                             for i, movie in enumerate(movies)]
                 # The conversions each clip needs.
                 plans = [conversions for conversions, _ in compared]
