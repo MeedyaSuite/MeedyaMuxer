@@ -243,6 +243,15 @@ struct LossNoticeCheck {
         // Arguments that are not a job (another option) are left alone, signalled by nil.
         expect(LossNotice.jobAdding([cosmetic], to: ["--auro-tracks", "x"]) == nil, "not a job")
 
+        // b110 A6: the agreed details are read back from a job's arguments, for "N details were not kept".
+        let keptJoin = LossNotice.jobAdding([cosmetic, playback], to: ["--join", "{\"sources\":[]}"]) ?? []
+        expect(LossNotice.agreedItems(inArguments: keptJoin).count == 2, "a join's agreed details read back")
+        expect(LossNotice.agreedItems(inArguments: ["--job", "{\"aac\":true}"]).isEmpty, "none agreed reads as empty")
+        expect(LossNotice.agreedItems(inArguments: ["--auro-tracks", "x"]).isEmpty, "not a job reads as empty")
+        expect(LossNotice.agreedItems(inArguments: ["--join", "not json"]).isEmpty, "bad JSON reads as empty")
+        expect(LossNotice.keptLine(0) == "" && LossNotice.keptLine(1) == "1 detail was not kept"
+               && LossNotice.keptLine(12) == "12 details were not kept", "the line's words")
+
         // A join (D-313) keeps its agreed losses under its own keys, and the earlier ones stay.
         let joined = LossNotice.jobAdding([cosmetic, playback], to: ["--join", "{\"acceptedLosses\":[\"name\"],\"sources\":[]}"])
         let joinJob = (try? JSONSerialization.jsonObject(with: Data((joined?[1] ?? "").utf8))) as? [String: Any]

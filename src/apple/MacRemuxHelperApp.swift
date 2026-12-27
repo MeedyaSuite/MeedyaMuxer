@@ -2691,6 +2691,8 @@ final class Workflow: ObservableObject, ListUndoSource {
     private var auroWorker: Process?
     // Result of the last join.
     @Published fileprivate var joinedFile: URL?
+    /// The details the finished join was agreed to leave out (b110 A6); empty when none.
+    @Published fileprivate var joinedAgreed: [LossItem] = []
     // The name typed for the joined file, or nil for the default; and the name of the join now running.
     @Published fileprivate var joinTypedName: String? = nil
     @Published fileprivate var joiningName: String? = nil
@@ -5266,6 +5268,7 @@ final class Workflow: ObservableObject, ListUndoSource {
         joinTypedName = setup.typedName
         joinSelection = setup.clips.first?.id
         joinedFile = nil
+        joinedAgreed = []
         joinInformation = []
         // As when clips are added: the Auro-3D menus and checks.
         let files = setup.clips.map(\.url)
@@ -8392,6 +8395,7 @@ final class Workflow: ObservableObject, ListUndoSource {
             joining = true
             // Forget any earlier joined file so the "show in Finder" button does not point at stale output.
             joinedFile = nil
+            joinedAgreed = []
             // Clear information lines from the previous join.
             joinInformation = []
             // Clear the warning flag the worker callback sets when a start is not frame-exact.
@@ -9297,9 +9301,12 @@ final class Workflow: ObservableObject, ListUndoSource {
                     finishedJobs.append(FinishedJob(name: job.name, state: .done, note: "Saved as " + savedName
                         + (job.jobKind == .join && joinWarned ? ". A start is not exact; see the Run Log." : "")
                         + (discSaved?.note.map { ". " + $0 } ?? ""),
-                        savedPath: savedPath, logPath: workerLogPath))
+                        savedPath: savedPath, logPath: workerLogPath, agreedItems: LossNotice.agreedItems(inArguments: job.arguments)))
                     // The Joining tab offers its own result.
-                    if aloneJoin { joinedFile = job.folder.appendingPathComponent(job.outputName) }
+                    if aloneJoin {
+                        joinedFile = job.folder.appendingPathComponent(job.outputName)
+                        joinedAgreed = LossNotice.agreedItems(inArguments: job.arguments)
+                    }
                     outcome = .done
                 // The user stopped it.
                 } else if lastRunStopped, job.jobKind == .metadataSave || job.jobKind == .lookupTag, let savedPath = savedByWorker {
@@ -12626,6 +12633,8 @@ struct MacRemuxHelperApp: App {
                 // Small grey wrapping text.
                 Text(line).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
+            // The details a finished join did not keep, with Show (b110 A6).
+            if workflow.joinedFile != nil { AgreedDetailsLine(items: workflow.joinedAgreed, name: workflow.joinedFile?.lastPathComponent ?? "the join") }
             // Status row.
             HStack {
                 // Status text.

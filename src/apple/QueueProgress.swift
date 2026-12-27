@@ -40,6 +40,8 @@ struct FinishedJob: Identifiable, Equatable {
     var savedPath: String? = nil
     /// The run log the worker wrote for the job, for "Show Log" (D-527). Nil when there is none; kept with a failed row that can be put back.
     var logPath: String? = nil
+    /// The details the person agreed this job may leave out, for "N details were not kept" and Show (b110 A6). Empty for none; not saved with the row.
+    var agreedItems: [LossItem] = []
 
     /// Whether the row offers "Show in Finder": a finished job that knows where it saved.
     var canShowInFinder: Bool { state == .done && savedPath != nil }

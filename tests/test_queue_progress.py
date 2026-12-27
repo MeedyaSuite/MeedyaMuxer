@@ -54,7 +54,7 @@ class QueueProgressProgram(unittest.TestCase):
                 # -parse-as-library lets the check file hold top-level types; warnings are hidden to keep output short.
                 ['/usr/bin/xcrun', 'swiftc', '-parse-as-library', '-swift-version', '5', '-suppress-warnings',
                  # A private module cache keeps the compile away from the user's real cache.
-                 '-module-cache-path', str(folder / 'cache'), str(ROOT / 'src' / 'apple' / 'QueueProgress.swift'),
+                 '-module-cache-path', str(folder / 'cache'), str(ROOT / 'src' / 'apple' / 'QueueProgress.swift'), str(ROOT / 'src' / 'apple' / 'LossNotice.swift'), str(ROOT / 'src' / 'apple' / 'SettingsStore.swift'),
                  # The check program and the output path complete the swiftc command line.
                  str(ROOT / 'tests' / 'queue_progress_check.swift'), '-o', str(program)],
                 # Ten minutes is generous because the first Swift compile on a cold machine can be slow.

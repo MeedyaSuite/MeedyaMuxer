@@ -133,5 +133,18 @@ class CardsAndFooter(unittest.TestCase):
 
 
 
+class DetailsNotKeptLine(unittest.TestCase):
+    """b110 A6: "N details were not kept" with Show on the finished join, the finished row and the waiting row."""
+
+    def test_the_line_is_on_all_three_places(self):
+        app = (APPLE / 'MacRemuxHelperApp.swift').read_text(encoding='utf-8')
+        pane = (APPLE / 'QueuePane.swift').read_text(encoding='utf-8')
+        self.assertIn('AgreedDetailsLine(items: workflow.joinedAgreed', app)
+        self.assertIn('AgreedDetailsLine(items: finished.agreedItems', pane)
+        self.assertIn('AgreedDetailsLine(items: LossNotice.agreedItems(inArguments: job.arguments)', pane)
+        # The finished row is given the list from the job's own arguments, which are what a saved queue keeps.
+        self.assertIn('agreedItems: LossNotice.agreedItems(inArguments: job.arguments)', app)
+
+
 if __name__ == '__main__':
     unittest.main()
