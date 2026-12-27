@@ -29204,6 +29204,16 @@ def same_slot(track, expected):
 # speaker_blocker: a plain-English refusal when the speaker change cannot be done, else None. Inputs: source file,
 # track, target, mode.
 def speaker_blocker(source, track, target, mode):
+    # A PCM, FLAC or ALAC target of the same size but with different speakers (3.0 against 2.1 or 3.0(back), 7.1 against 7.1(wide)): the channels would be
+    # relabelled and play from the wrong speakers, and the lossless check would then refuse the finished sound (D-587). Dolby and DTS targets are not judged here.
+    if str(target.get('codec_name', '')).startswith('pcm_') or target.get('codec_name') in ('flac', 'alac'):
+        # The two layout names (None when a track states none and the count gives no guess).
+        old, new = speaker_layout(track), speaker_layout(target)
+        # Same channel count, both layouts known, and not the same speakers under two names.
+        if track.get('channels') == target.get('channels') and old and new and not join_same_speakers(old, new):
+            # Say so in plain words.
+            return (f'{source.name}: its {old} sound and the {new} sound it has to match have the same number of channels but different speakers, '
+                    f'so converting one to the other would play some channels from the wrong speakers.')
     # Try to build the filter; only the error matters.
     try:
         # Build it.
@@ -29681,9 +29691,14 @@ def plan_lossless_audio(sources, movies, reference, speakers='keep', flac=False,
         # layouts it would guess wrongly (the dialogue could go silent in stereo), and FLAC is the answer to choose instead (D-582).
         if (not flac and not alac and str(container).lower() == '.mkv' and target['channel_layout'] not in (None, 'unknown')
                 and not join_target_layout_is_guessed_right(target, container)):
-            # Block, once. FLAC is advised only where this join can make it (the same gate as above).
+            # FLAC as this join would make it: the same target in FLAC, kept only where the container holds it and no track would change speakers (D-587).
+            flac_target = dict(target, codec_name='flac', bits_per_raw_sample='24' if deep else '16', profile=None, bit_rate=None)
+            # True when FLAC would be allowed for every track.
+            flac_works = not join_flac_reason(flac_target, container) and not any(
+                speaker_blocker(sources[i], t, flac_target, speakers) for i, t in enumerate(found))
+            # Block, once. FLAC is advised only where this join can make it.
             blocking.append('This track does not say which speaker each channel is for, so PCM could play from the wrong speakers. '
-                            'Choose FLAC to keep it.')
+                            + ('Choose FLAC to keep it.' if flac_works else 'Choose MOV or MP4 as the output, which keep it.'))
             # Next track.
             continue
         # A new FLAC has no setup data of its own to compare: the join compares sample rate, channels and bit depth only.
@@ -30426,6 +30441,9 @@ def check_join_clips(sources, movies, durations, speakers='keep', container='.mk
             continue
         # What each Dolby conversion cannot carry (#515) and the speaker layouts the encoder cannot hold (#516).
         phrases, refusals = [], []
+        # A matched PCM track that could not be written as it is (unstated 3 or 4 channels, or a layout MKV cannot state) is not offered (D-587).
+        refusals.extend(dict.fromkeys(f'{sources[reference].name}: {reason}' for _, _, target in changes
+                                      if (reason := join_match_pcm_reason(target, container))))
         # Each change whose target is Dolby.
         for i, track, target in changes:
             # PCM and FLAC targets keep every speaker but cannot hold labels: list each one as a loss to agree to (D-489).
@@ -35735,6 +35753,27 @@ def join_lossless_blockers(job, sources, movies, extension, trims=None, plan_out
         plan_out.update(described=described, plans=plans, blocked=blocked)
     # Each reason is a blocker; the answer to change is the sound answer.
     return [join_blocker(line, extension, kind='format') for line in blocked]
+
+
+# join_match_pcm_reason: why a clip's PCM track cannot be the one the others are matched to, or None (D-587). Offering it would end in a refusal after the
+# sound had been converted: PCM that states no layout at 3 or 4 channels would be written under a guessed layout, and PCM whose layout MKV cannot state
+# would lose it in an MKV. Inputs: the track to match (probe dict) and the output extension. Output: a plain sentence or None. No side effects.
+def join_match_pcm_reason(target, container):
+    # Only PCM is judged here.
+    if not str(target.get('codec_name', '')).startswith('pcm_'):
+        # Nothing.
+        return None
+    # Unstated 3 or 4 channel PCM.
+    if reason := join_unstated_pcm_reason(target):
+        # The same words as everywhere else.
+        return reason
+    # An MKV (or WebM) cannot state a layout that is not the usual one for its channel count.
+    if str(container).lower() in ('.mkv', '.webm') and plain_copy.layout_would_be_lost(target):
+        # Say what is lost and the way out.
+        return (f'Its PCM sound is laid out as {target["channel_layout"]}. MKV records only how many channels PCM has, not where the speakers are, so '
+                'this layout would be lost. Choose MOV or MP4 as the output, which keep it.')
+    # Fine.
+    return None
 
 
 # join_mkv_pcm_label_lines: the plain reasons for PCM sound whose speaker layout Matroska would lose, in a join whose output is MKV (D-584). PCM in

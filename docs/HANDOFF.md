@@ -33,6 +33,7 @@ Written 27 December 2026, evening. "Reported" means an earlier session said so a
 - Step 1 (D-584, #741): a join into MKV refuses PCM whose speaker layout MKV cannot state, early and in the job. Done on the branch.
 - Step 2 (D-585, #740a): the stated PCM layout is put back after temporary copies, for every output, in `stage_for_append` and `trim_join_clip`.
 - Step 3 (D-586, #736): PCM tracks naming the same speakers differently agree in a join (unstated or stated 5.0/5.1/7.1; 5.1 with 5.1(side); 5.0 with 5.0(side)); an exact match is taken first.
+- Step 4 (D-587, #740 b/c, #737): choices that always failed are no longer offered (same-size different speakers for PCM/FLAC/ALAC; a matched PCM clip MKV cannot label or with unstated 3/4 channels); PCM refusal names FLAC only where FLAC works. Left: unstated 5.1 PCM matched to a stated 5.1(side) clip is still offered then refused.
 
 ## What each review round found and fixed (Opus, same company's AI)
 

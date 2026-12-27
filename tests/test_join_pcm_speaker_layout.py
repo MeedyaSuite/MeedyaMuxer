@@ -642,5 +642,105 @@ class PcmFilmMeetsDolbyClipTests(unittest.TestCase):
                     self.assertTrue(out.exists(), pick(lines, 'MEEDYA_JOIN_REFUSED='))
 
 
+@unittest.skipUnless(per_track.READY, 'FFmpeg with the needed encoders and mkvmerge are required')
+class OfferedChoicesAreMadeTests(unittest.TestCase):
+    """D-587 (#740 b, c; #737): a choice the check offers is made by the job; the choices that always failed are no longer offered."""
+
+    @classmethod
+    def setUpClass(cls):
+        folder = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(folder.cleanup)
+        cls.folder = Path(folder.name)
+
+    def offers(self, name, specs, extension):
+        """Check then run every offered answer of a join of clips made from `specs` ((file name, tracks, seconds)); {option label: (made, reason)}.
+
+        A join that is ready (nothing to choose) gives {'ready': (True, None)}; one refused by the check gives {'refused': (False, reason)}."""
+        clips = [make_tracks_clip(self.folder / f'{name}-{file}', tracks, seconds) for file, tracks, seconds in specs]
+        job = {'sources': [str(c) for c in clips], 'destination': str(self.folder / f'{name}{extension}'), 'trims': [{} for _ in clips],
+               'acceptDetailLoss': True}
+        lines = printed_lines(worker.run_join_check, dict(job), self.folder)
+        checked = pick(lines, 'MEEDYA_JOIN_CHECK=')
+        self.last_check = checked
+        if not checked:
+            return {'refused': (False, str(pick(lines, 'MEEDYA_JOIN_REFUSED=')))}
+        if checked['ready']:
+            return {'ready': (True, None)}
+        found = {}
+        for option in checked['options']:
+            run = dict(job, convertAudioTo=option['reference'], destination=str(self.folder / f'{name}-{option["reference"]}{extension}'))
+            run['acceptedLosses'] = sorted({i['id'] for i in checked['losses']} | {i['id'] for i in option['losses']})
+            done = printed_lines(worker.run_join_job, run, self.folder)
+            found[option['label']] = (Path(run['destination']).exists(), (pick(done, 'MEEDYA_JOIN_REFUSED=') or {}).get('reason'))
+        return found
+
+    def assert_all_made(self, found):
+        """Every offered choice was made."""
+        for label, (made, reason) in found.items():
+            self.assertTrue(made, f'{label}: {reason}')
+
+    def test_different_speakers_of_the_same_size_are_not_offered_as_lossless(self):
+        for name, other in (('b1', '3.0(back)'), ('b2', '2.1')):
+            with self.subTest(other=other):
+                found = self.offers(name, [('a.mov', [('ac3', '3.0', 3)], 4), ('b.mov', [('pcm_s24le', other, 3)], 5)], '.mkv')
+                self.assert_all_made(found)
+                self.assertNotIn('Convert to lossless FLAC', found)
+                self.assertNotIn('Convert to lossless PCM', found)
+
+    def test_wide_seven_one_against_unstated_seven_one_offers_nothing_that_fails(self):
+        for extension in ('.mkv', '.mov'):
+            with self.subTest(extension=extension):
+                found = self.offers('c-wide' + extension.strip('.'), [('a.mkv', [('pcm_s24le', '7.1', 8)], 4), ('b.mov', [('pcm_s24le', '7.1(wide)', 8)], 4)], extension)
+                self.assert_all_made(found)
+                self.assertFalse(any('FLAC' in label for label in found), found)
+
+    def test_match_is_not_offered_for_pcm_an_mkv_cannot_label(self):
+        found = self.offers('c1', [('a.mov', [('ac3', '3.0', 3)], 4), ('b.mov', [('pcm_s24le', '3.0', 3)], 5)], '.mkv')
+        self.assert_all_made(found)
+        self.assertFalse(any(label.startswith('Match b') for label in found), found)
+        self.assertIn('Convert to lossless FLAC', found)
+
+    def test_match_is_not_offered_for_unstated_three_channel_pcm(self):
+        found = self.offers('c2', [('a.mkv', [('pcm_s24le', '3.0', 3)], 5), ('b.mov', [('ac3', '3.0', 3)], 4)], '.mkv')
+        self.assert_all_made(found)
+        self.assertFalse(any(label.startswith('Match a') for label in found), found)
+
+    def test_choices_that_work_are_still_offered_and_made(self):
+        """5.1 PCM with Dolby 5.1, and 5.0 PCM with Dolby 5.0 (the same speakers under two names), keep every choice they had."""
+        for extension in ('.mkv', '.mov'):
+            for layout, channels, codec in (('5.1', 6, 'ac3'), ('5.0', 5, 'ac3')):
+                with self.subTest(extension=extension, layout=layout):
+                    found = self.offers(f'ok-{layout}{extension.strip(".")}', [('a.mov', [('pcm_s24le', layout, channels)], 4), ('b.mov', [(codec, layout, channels)], 5)], extension)
+                    self.assert_all_made(found)
+                    self.assertIn('Convert to lossless PCM', found)
+                    self.assertTrue(any(label.startswith('Match') for label in found), found)
+
+    def test_the_pcm_refusal_names_flac_only_where_flac_works(self):
+        """The 3.0 advice says 'Choose FLAC' for MKV; where FLAC is refused too the advice names MOV or MP4."""
+        found = self.offers('adv', [('a.mov', [('ac3', '3.0', 3)], 4), ('b.mkv', [('flac', '3.0', 3)], 5)], '.mkv')
+        self.assert_all_made(found)
+        self.assertIn('Convert to lossless FLAC', found)
+        self.assertNotIn('Convert to lossless PCM', found)
+        self.assertTrue(any('Choose FLAC to keep it' in line for line in self.last_check['differences']), self.last_check['differences'])
+        # FLAC refused too (different speakers of the same size): the advice names MOV or MP4 and never FLAC.
+        found = self.offers('adv2', [('a.mov', [('ac3', '3.0', 3)], 4), ('b.mov', [('pcm_s24le', '3.0(back)', 3)], 5)], '.mkv')
+        self.assertNotIn('Convert to lossless FLAC', found)
+        lines = [line for line in self.last_check['differences'] if 'does not say which speaker' in line]
+        self.assertTrue(lines and all('Choose MOV or MP4' in line and 'Choose FLAC' not in line for line in lines), self.last_check['differences'])
+
+    def test_speaker_blocker_rule(self):
+        """The new rule for PCM, FLAC and ALAC targets only: same count, different speakers; the same speakers under two names pass; Dolby targets are not judged."""
+        def track(layout, channels, codec='ac3'):
+            return {'codec_type': 'audio', 'codec_name': codec, 'channels': channels, 'channel_layout': layout, 'sample_rate': '48000'}
+        source = Path('x.mov')
+        blocker = worker.speaker_blocker
+        for layout, other, channels in (('3.0', '2.1', 3), ('3.0', '3.0(back)', 3), ('7.1', '7.1(wide)', 8)):
+            for codec in ('pcm_s24le', 'flac', 'alac'):
+                self.assertTrue(blocker(source, track(layout, channels), track(other, channels, codec), 'keep'), (layout, other, codec))
+            self.assertIsNone(blocker(source, track(layout, channels), track(other, channels, 'ac3'), 'keep'), (layout, other))
+        for layout, other, channels in (('5.1', '5.1(side)', 6), ('5.0', '5.0(side)', 5), ('quad', 'quad(side)', 4), ('3.0', '3.0', 3)):
+            self.assertIsNone(blocker(source, track(layout, channels), track(other, channels, 'pcm_s24le'), 'keep'), (layout, other))
+
+
 if __name__ == '__main__':
     unittest.main()
