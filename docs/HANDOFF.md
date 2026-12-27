@@ -1,42 +1,65 @@
 # Handoff (current state only; overwritten, not appended)
 
-Written 26 December 2026, 09:55. "Reported" means an earlier session said so and it was not checked again for this page.
+Written 27 December 2026, evening. "Reported" means an earlier session said so and it was not checked again for this page.
 
 ## Summary
 
-- **Newest internal test build: 109** (version 0.38.0), normal app and private Plus copy, in the main checkout's `build/test/` (git ignores it). Both are signed and notarised (Apple has checked and approved them): `spctl`, `stapler` and `codesign` all accepted them on 26 December. **What the app does in build 109 is NOT YET VERIFIED.**
-- **Its code:** `b102-build` at `ca329a57`. The build itself is branch `b109-test-build`, commit `8d9636c5`, which adds only the build number.
-- **Newest published build: 88** (0.36.1), an alpha pre-release. Nothing after 88 has been published, tagged or merged into a protected branch.
-- **Test suite on `ca329a57`:** 5459 tests OK, 5 skipped, no failures (worktree `.claude/worktrees/b109-suite`).
-- **Next:** the owner tries build 109; then an Opus review.
-- **Waiting on the owner:** the questions below, and any publishing.
+- **Build 110 has NOT been made yet.** The notarisation profile `MWBMPartners-Notary` was missing when it was tried. The owner must re-create it themselves (see "Resume here").
+- **Code for build 110:** branch `b110-int` at `cddbbee8` or later (this page was added on top of it). It holds the worker work W1-W5, the join fixes J1 to J6, the app work A1 to A6 and three rounds of review fixes (D-560 to D-582).
+- **Build branch:** `b110-test-build` at `45cdecf4` has `app_build=110` and an older recipe, but is based on the OLDER `053cce66`. It must be rebuilt on the current `b110-int` head before the build.
+- **Newest published build: 88** (0.36.1), an alpha pre-release. Nothing later has been published, tagged or merged into a protected branch.
+- **Test suite on the final code (`cddbbee8`):** was still running at the time of writing (log `/private/tmp/claude-501/s/905453578315/scratchpad/fix-tests/full18.log`, may be cleared). Result UNKNOWN until read.
+- **Waiting on the owner:** the notary profile, the questions below, and any publishing.
 - **Main AI tool:** Claude Code. **WIP branch:** `wip`.
 
-## Resume here (written 26 December 2026; the weekly usage limit resets at 15:00 that day)
+## Resume here
 
-If the session stops, a fresh session picks up from this list, in order:
+1. **Read the suite result** in `full18.log` (look for `Ran N tests` and `OK` or `FAILED`). If the log is gone, run `tools/run-all-tests.zsh` from a worktree on the `b110-int` head. Fix nothing until it is read.
+2. **Owner re-creates the notary profile** (never read, ask for or type the password): `xcrun notarytool store-credentials MWBMPartners-Notary --apple-id <their Apple ID> --team-id Y5XK559SV9`. The only allowed test is `xcrun notarytool history --keychain-profile MWBMPartners-Notary`.
+3. **Re-base the build branch:** make a new branch from the `b110-int` head and re-apply the one-line `app_build=110` change in `BuildApp.command` (from `45cdecf4`), or merge `b110-test-build`. The tool-input recipe (see "Building: traps") is on this page.
+4. **Make build 110** with `tools/make_test_build.zsh` (normal app and private Plus copy, notarised). The scripts `run110.zsh` and `realtypecheck110.zsh` in the session scratch folder may be gone; the recipe in "Building: traps" replaces them. Check `spctl`, `stapler` and `CFBundleVersion` yourself.
+5. **Then:** an Opus review is already done three times (below); the Codex cross-review (rule A6) has still never been done.
 
-1. **Build 109 test suite: DONE 26 Dec, 5459 tests OK, 5 skipped, no failures** (`ca329a57`, log `/private/tmp/claude-501/s/905453578315/scratchpad/fix-tests/full16.log`, worktree `.claude/worktrees/b109-suite`). Nothing more to do. The 5 skips are the same as for build 108 (no Apple decode check installed; the FFmpeg has zscale so two HDR tests do not apply; two need MEEDYA_3D_SAMPLE). Run it with `tools/run-all-tests.zsh` from a worktree. The scratch folder `/var/folders/ck/c5mdw9x57jn_73h0djsq7crc0000gn/T/meedya-all-tests.5woLCU` is for the owner to remove.
-2. **Sibling-project posting (D-306): DONE 26 Dec.** Each of MeedyaConverter (#578), MeedyaSuite-core (#160), MeedyaPlayer (#48), MeedyaManager (#309), NetPLAYERapp (#243), MeedyaDL (#1639) and MeedyaSubtitler (#28) has a new issue and a `learnings-from-muxer` branch with `docs/notes/learnings-from-meedyamuxer.md`; 15 existing issues got a comment (list at the end of `docs/notes/learnings-for-the-meedyasuite.md`). Nothing merged or reviewed. MeedyaSubtitler #28 overlaps its earlier #26 (OCR only); delete #28 if the owner wants one. Nothing more to do unless the owner asks.
-3. **Owner's two findings from build 108 (26 Dec), both fixed and in build 109, not yet tried by the owner:**
-   - A one-chapter file whose chapter starts late failed the chapter check (D-558, branch `b109-chapterfix`, issue #721).
-   - The package made `<name>-folder.jpg` and `<name>.jpg`; the owner chose plain `folder.jpg` only (D-559, branch `b109-foldername`, issue #568). Old copies in folders already published are cleaned only when that title's earlier manifest lists them.
-4. **Not yet done:** an Opus review of the last fixes (D-557, D-558, D-559); the Codex cross-review (A6) has never been done; real windows and real HDR/Dolby Vision files have not been tried; `README.md` still says build 70 is newest.
-5. **Notary:** if a build stops at "profile not found", the owner re-creates the profile themselves (see "Building: traps"). Never touch credentials.
-6. **Branches:** this page lives on `b109-handoff`; it is merged into `b102-build` so a session reading `b102-build` sees it. `wip` in the main checkout is far behind (see below).
+## Owner's decisions of 27 December (recorded in `docs/decisions/`)
+
+- **Run Log** sits at the bottom of each tab, can be folded, and has "Open in Window" (D-560).
+- **The review window** folds the group "Looks right (N)" (D-563).
+- **Converted clip's dialogue level:** a converted clip carries the dialogue-level number of the LONGEST input file (the film). If that file has none, the clip is marked "play as it is" (D-567).
+- **Review round 3:** the owner chose a one-condition fix for the PCM speaker layout, then build (D-582).
+
+## What each review round found and fixed (Opus, same company's AI)
+
+- **Round 1:** three serious problems (S1 to S3), fixed.
+- **Round 2:** gaps and lengths in joins, holes in MP4 sound, PCM 5.1; fixed.
+- **Round 3 and the final check (`cddbbee8`):** PCM speaker layout. An unstated layout is allowed only for 5.0, 5.1 and 7.1; the early check steers to FLAC (D-582).
+- **Left as smaller issues** (not fixed, each ends in a refusal with nothing saved): #728 to #733, and the new #734 (MOV/MP4 unusual layouts still offered PCM), #735 (5.0 PCM in MOV), #736 (PCM 5.1 film plus Dolby Digital 5.1 clip: the likeliest one a real user meets), #737 (PCM film in MKV with no stated layout), #738 (decision records still say "Not yet implemented"; owner to decide).
+
+## Not verified for build 110
+
+- No real window has been opened; nobody has clicked through the Run Log or the review window.
+- No real Lion King join has been run through the app.
+- No listening test of converted loudness or of PCM.
+- No Codex (different AI tool) cross-review of any of this.
+- The final suite result (above).
+
+## What the owner should try after build 110
+
+1. **Lion King join as MOV:** it must refuse at Check Clips, with a "Use MKV" button. Then the same join as MKV.
+2. The Run Log on each tab (fold, Open in Window), and the new review window with "Looks right (N)".
+3. Earlier build-109 items, still untried: a single chapter that starts late (D-558), and plain `folder.jpg` only (D-559).
 
 ## Where the work is
 
 | What | Where |
 |---|---|
-| WIP branch | `wip`, checked out in the main checkout, at `583af1ce`. It is far behind: 362 commits of `b102-build` are not in it |
-| Integration branch (all current work) | `b102-build` at `ca329a57`, pushed |
-| This page and the suite notes | `b109-handoff`, cut from `ca329a57` |
-| Older test builds | `build/test/build97` to `build100`, `build102` to `build105`, `build107`, `build108` |
+| WIP branch | `wip`, checked out in the main checkout, at `583af1ce`. It is far behind `b110-int` |
+| Integration branch (all current work) | `b110-int` (head `cddbbee8`, plus this page), pushed |
+| Build branch | `b110-test-build` at `45cdecf4`, based on the older `053cce66`: re-base before use |
+| This page | `b110-handoff`, fast-forwarded into `b110-int` |
+| Older test builds | `build/test/build97` to `build100`, `build102` to `build105`, `build107` to `build109` |
 
-- `wip` has two commits that `b102-build` lacks: `7adea2b1` (an old handoff) and `583af1ce`, which added a 235 KB sound file, `o.m4a`, at the top of the repository. It looks like a stray; nobody has confirmed that.
-- Missing build numbers: 94 was never made; 101 was replaced in place by the script as it was then; 106 stopped before notarisation and was never placed.
-- Build 105 is broken: `subtitle_files.py` was not copied into the app, so its worker (the Python program that does the media work) could not load. Do not test with it.
+- `wip` has two commits that `b110-int` lacks: `7adea2b1` (an old handoff) and `583af1ce`, which added a 235 KB sound file, `o.m4a`, at the top of the repository (looks like a stray).
+- Build 105 is broken (a Python file was not copied into the app). Do not test with it.
 
 ## Done since the earlier handoff
 
@@ -111,6 +134,11 @@ Pull request #573 (security automation for `alpha`) is open. 450 issues are open
 
 ## Building: traps that cost time
 
+- **Tool inputs for a test build (recipe, checked 27 Dec 2026).** All paths are in the main checkout's `build/tool-builds/` unless stated. Scratch folders may be cleared by a restart, so check each input exists first.
+  - `MEEDYA_MEDIAINFO_BUILD` = `mi79`; `MEEDYA_IAMFDEC_BUILD` = `iamfdec-out`.
+  - `MEEDYA_FFMPEG_LGPL_BUILD` = `b90-inputs-20261217/ffmpeg-lgpl-9.1-macos-arm64` (the app's own LGPL FFmpeg; `tools/check_ffmpeg_lgpl.zsh` must pass).
+  - `MEEDYA_ANALYSIS_HELPER_BUILD` = `b90-inputs-20261217/meedya-analysis-block`; `MEEDYA_ANALYSIS_HELPER_NOTICES` = `b90-inputs-20261217/helper-notices`.
+  - `MEEDYA_FDK_BUILD` = a folder holding `ffmpeg-fdk`, `ffprobe-fdk` and `FDK Licenses` of the FULL private Plus FFmpeg 9.1 (every component, zscale, libfdk_aac). NOT `fdk/` (old, ffmpeg only) and NOT `b90-inputs-20261217/fdk-new` (older FDK-only pair). If the full pair is gone from scratch, recover it by copying (never moving) `ffmpeg-fdk`, `ffprobe-fdk` (in `Contents/MacOS`) and `FDK Licenses` (in `Contents/Resources`) out of the previous test build's Plus app, `build/test/MeedyaMuxerPlus.app`. For build 110 the folder was `fdkenv110` in the session scratch folder; its two programs have the same sha256 as the installed Plus app's (`ffmpeg-fdk` 0f7142f6..., `ffprobe-fdk` d3c7456f...). Check with `-encoders | grep fdk` and `-filters | grep zscale`.
 - **Making a test build:** run `tools/make_test_build.zsh` from a clean worktree. It moves the previous apps to `build/test/build<N>/`.
 - **The FFmpeg trap (#676):** the script defaults to an old FFmpeg with few components. Set `MEEDYA_FDK_BUILD` to a folder holding `ffmpeg-fdk`, `ffprobe-fdk` and `FDK Licenses` directly inside it. The full build keeps the two programs in `bin/`, so copy them up one level first.
 - **The full FFmpeg exists only inside worktrees**, for example `.claude/worktrees/b97-test/build/tool-builds/plus-ffmpeg-full`. It is not in the main checkout. Copy it there before anybody removes a worktree, or it must be rebuilt with `tools/build-plus-ffmpeg.zsh`.
@@ -120,22 +148,19 @@ Pull request #573 (security automation for `alpha`) is open. 450 issues are open
 - **A new Swift file** must be added to the compile list in `BuildApp.command` and to `APP_FILES` in `tests/swift_source.py`.
 - **Never run Python from inside a signed app without `python3 -B`** (or `PYTHONDONTWRITEBYTECODE=1`). It leaves a `__pycache__` folder, which breaks the signature. This happened to build 109 and was put right (reported); no such folder is there now.
 - **Check a builder's report yourself:** run `spctl`, `stapler` and read `CFBundleVersion` on the finished apps.
-- **No automatic checks run on `b102-build`.** The GitHub workflows are only on `main`.
+- **No automatic checks run on `b110-int`.** The GitHub workflows are only on `main`.
 
 ## Next steps
 
-1. Read the build 109 suite result. The log is `/private/tmp/claude-501/s/905453578315/scratchpad/fix-tests/full16.log`, which a restart may remove; if so, run `tools/run-all-tests.zsh` again on `ca329a57`.
-2. The owner tries build 109: a library package, a late chapter, a join of clips that differ, and Look Up & Tag.
-3. Get the Codex review of `b102-build`, starting with D-553 to D-559 because they move and replace files.
-4. Bring `b102-build` into `wip`, once question 9 is answered.
+1. Read the suite result, then follow "Resume here".
+2. The owner tries build 110, then answers the questions above.
+3. Get the Codex review of `b110-int`, starting with the join and PCM changes (D-560 to D-582).
+4. Bring `b110-int` into `wip`, once question 9 is answered.
 5. Publish only when the owner asks for that build.
-6. Pass the lessons on to the other products: `docs/notes/learnings-for-the-meedyasuite.md` (D-306).
-7. Correct the "State" paragraph of `README.md`, which still names build 70 as the newest.
-8. The owner removes leftover scratch folders by hand. The worktrees take 16 GB; the disk has 138 GB free.
 
 ## Rules and standards
 
-- Decisions: `docs/decisions/README.md` (highest is D-559). Search it before asking anything.
+- Decisions: `docs/decisions/README.md` (highest is D-582). Search it before asking anything.
 - Project rules: `.claude/CLAUDE.md`. File map: `docs/LAYOUT.md`. Plans: `docs/plans/`. Tracker: GitHub issues on MeedyaSuite/MeedyaMuxer.
 - The repository has no `.llm-rules/` copy of the shared rules yet (rule A13.6).
 - **Standards that apply:** B1 comments, B2 testing, B4 security, B5 privacy, B6 accessibility, B9 Swift and Apple, B11 automated checks, B12 releases, B14 licences. The worker is Python, which has no standard of its own.
