@@ -12,5 +12,6 @@
 **Refined by:** [D-575](575-a-fault-inside-the-helper-is-sent-to-the-app-with-a-plain-reason-not-the-errors-own-text.md) (a fault inside the helper is sent to the app with a plain reason, not the error's own text).
 **Refined by:** [D-574](574-the-join-job-ignores-sound-hole-results-carried-in-the-job-and-reads-the-sound-itself.md) (the join job ignores sound-hole results carried in the job and reads the sound itself).
 **Refined by:** [D-566](566-everything-that-stops-a-join-is-listed-at-once-by-the-same-code-in-check-clips-the-review-window-and-the-start-of-the-job.md) (everything that stops a join is listed at once, by one function).
+**Refined by:** [D-579](579-the-mp4-and-mov-sound-hole-check-reads-the-part-of-a-trimmed-clip-that-the-cut-copy-holds-and-carries-every-hole.md) (the MP4 and MOV sound-hole check looks at the part of a trimmed clip that the cut copy holds, and every hole is carried).
 
 **Issue:** [#723](https://github.com/MeedyaSuite/MeedyaMuxer/issues/723)

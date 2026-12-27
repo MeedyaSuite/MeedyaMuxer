@@ -99,8 +99,8 @@ class SoundHoleCheckTests(unittest.TestCase):
         movies = [worker.join_probe(path) for path in sources]
         first = worker.check_join_sound_holes(sources, movies, [None, None])
         reads = []
-        real = worker.packet_sound_holes
-        with patch.object(worker, 'packet_sound_holes', lambda *a: reads.append(a) or real(*a)):
+        real = worker.packet_all_sound_holes
+        with patch.object(worker, 'packet_all_sound_holes', lambda *a: reads.append(a) or real(*a)):
             worker.check_join_sound_holes(sources, movies, [None, None], first)
             self.assertEqual(reads, [])
             changed = [dict(first[0], size=first[0]['size'] + 1), first[1]]

@@ -3400,6 +3400,14 @@ def sound_hole_sentence(path, stream, hole):
 # track costs about four times as much, D-564). Inputs: the path and the wanted track numbers. Output: {track number: (where, how long) or None}.
 # Side effect: runs ffprobe (read only).
 def packet_sound_holes(path, wanted):
+    # The first of each track's holes, as (where it ends, how long).
+    return {number: next(((end, length) for _, end, length in holes), None) for number, holes in packet_all_sound_holes(path, wanted).items()}
+
+
+# packet_all_sound_holes: EVERY hole of every wanted compressed sound track of one clip, from ONE read of the file's sound packets, so a trimmed clip can
+# be asked which of them lie inside the part that is kept (D-579). Inputs: the path and the wanted track numbers. Output: {track number: [(start, end,
+# how long beyond one frame), ...]}, earliest first, [] for none. Side effect: runs ffprobe (read only).
+def packet_all_sound_holes(path, wanted):
     # Nothing wanted, nothing read.
     if not wanted:
         # No tracks.
@@ -3419,8 +3427,8 @@ def packet_sound_holes(path, wanted):
             length = fields.get('duration_time')
             # Keep the time and length as exact fractions.
             found[int(fields['stream_index'])].append((Fraction(fields['pts_time']), Fraction(length) if length not in (None, 'N/A', '') else None))
-    # The first hole of each.
-    return {number: sound_hole_in_packets(packets) for number, packets in found.items()}
+    # Every hole of each.
+    return {number: sound_holes_in_packets(packets) for number, packets in found.items()}
 
 
 # join_used_sound_tracks: which sound tracks of each clip go into the joined file, so a hole in a track that is left out does not refuse the join
@@ -3443,12 +3451,56 @@ def sound_hole_facts_of(path):
     return {'size': status.st_size, 'mtimeNs': status.st_mtime_ns}
 
 
+# previous_keyframe_time: where the picture's last keyframe at or before a time lies, because a section of an MP4 or MOV join starts there (a start
+# moves back to a keyframe), so sound between that keyframe and the chosen start is in the cut copy too (D-579). Inputs: the clip's path, its probe dict
+# and the chosen start (a Fraction, seconds). Output: the keyframe's time, or the start itself when none can be read. Side effect: runs ffprobe (read only).
+def previous_keyframe_time(path, movie, start):
+    # The clip's first moving-picture track.
+    video = next((track for track in movie['streams'] if is_motion_video(track)), None)
+    # No picture: nothing moves.
+    if video is None:
+        # The start as chosen.
+        return start
+    # Look; a failure only means the start is taken as it is.
+    try:
+        # Every packet of the picture from the start of the file to just after the chosen start, with its flags.
+        text = run(tool('ffprobe'), '-v', 'error', '-select_streams', str(video['index']), '-read_intervals', f'%{float(start) + 0.1:.3f}',
+                   '-show_entries', 'packet=pts_time,flags', '-of', 'compact=p=0', str(path))
+    # Not readable here: the job decides.
+    except (OSError, ValueError, subprocess.SubprocessError):
+        # The start as chosen.
+        return start
+    # The times of the keyframes (flag K) that are not after the start.
+    keys = [Fraction(f['pts_time']) for f in map(packet_fields, text.splitlines())
+            if 'K' in str(f.get('flags', '')) and f.get('pts_time') not in (None, 'N/A', '') and Fraction(f['pts_time']) <= start]
+    # The last of them, else the start.
+    return max(keys) if keys else start
+
+
+# sound_holes_in_kept_part: which of a track's holes the cut copy of a clip in an MP4 or MOV join would hold (D-579). Inputs: the holes (start, end,
+# length), the clip's kept section (start, end) or None for a clip used whole, and the time the copy really starts at (the keyframe the start moves back
+# to) or None. Output: the holes that end after the copy starts and by the time the kept part ends. A hole the kept part ends inside is not in the copy
+# (the join was made), but one the copy starts inside, or that lies between its keyframe and the chosen start, is (the join fails with a timing
+# error). Pure.
+def sound_holes_in_kept_part(holes, window, begins=None):
+    # A clip used whole holds all of them.
+    if window is None:
+        # Every hole.
+        return list(holes)
+    # The copy starts at the keyframe, never later than the chosen start.
+    first = window[0] if begins is None else min(begins, window[0])
+    # Holes that end after the copy starts and no later than the kept part's end.
+    return [hole for hole in holes if first < hole[1] <= window[1]]
+
+
 # check_join_sound_holes: refuses a join whose sound has a hole MP4 or MOV cannot keep, in the join check as well as in the join (D-564), so the
 # refusal with Use MKV appears before anything is agreed. Compressed tracks are read once for each clip; PCM is checked as before. Tracks the
 # pairing leaves out are not looked at. Inputs: sources, probe dicts, the used tracks (join_used_sound_tracks), the carried results (a list of
-# {'path', 'size', 'mtimeNs', 'holes': {track: [where, length] or None}} from an earlier check of the same window, or None) and a progress
-# function. Output: the results to carry, in the same shape, one per clip. Raises ValueError with the plain refusal. Side effect: reads the files.
-def check_join_sound_holes(sources, movies, used, carried=None, say=None):
+# {'path', 'size', 'mtimeNs', 'holes': {track: [[start, end, length], ...] or None}} from an earlier check, or None) and a progress function.
+# `windows` is None, or each clip's kept section (start, end) with None for a clip used whole: only holes the cut copy would hold count (D-579), so
+# every hole of the file is carried and an early one outside the kept part hides no later one inside it. Output: the results to carry, in the same
+# shape, one per clip. Raises ValueError with the plain refusal. Side effect: reads the files.
+def check_join_sound_holes(sources, movies, used, carried=None, say=None, windows=None):
     # What the carried results hold for each file as it stands now (a changed file is read again).
     remembered = {}
     # Each carried result.
@@ -3459,8 +3511,8 @@ def check_join_sound_holes(sources, movies, used, carried=None, say=None):
             # The same size and time.
             if now['size'] == item['size'] and now['mtimeNs'] == item['mtimeNs']:
                 # Remember its tracks.
-                remembered[item['path']] = {int(number): (None if hole is None else (Fraction(hole[0]), Fraction(hole[1])))
-                                            for number, hole in item['holes'].items()}
+                remembered[item['path']] = {int(number): [] if holes is None else [(Fraction(a), Fraction(b), Fraction(c)) for a, b, c in holes]
+                                            for number, holes in item['holes'].items()}
         # A carried result that is not understood is left unused.
         except (OSError, KeyError, TypeError, ValueError, ZeroDivisionError):
             # Next result.
@@ -3468,7 +3520,11 @@ def check_join_sound_holes(sources, movies, used, carried=None, say=None):
     # The results of this check.
     made = []
     # Each clip.
-    for source, movie, wanted in zip(sources, movies, used):
+    for position, (source, movie, wanted) in enumerate(zip(sources, movies, used)):
+        # The clip's kept section, None for a clip used whole.
+        window = windows[position] if windows else None
+        # The keyframe a trimmed start moves back to (an MP4 or MOV section starts there), read once when a hole could lie between it and the start.
+        begins = previous_keyframe_time(source, movie, window[0]) if window is not None and window[0] > 0 else None
         # The clip's sound tracks that are used.
         tracks = [stream for stream in movie['streams'] if stream.get('codec_type') == 'audio' and (wanted is None or stream['index'] in wanted)]
         # Those that are compressed with fixed frames.
@@ -3484,20 +3540,22 @@ def check_join_sound_holes(sources, movies, used, carried=None, say=None):
                 # The step.
                 say('Looking for gaps in the sound\u2026')
             # One read.
-            known.update(packet_sound_holes(source, missing))
+            known.update(packet_all_sound_holes(source, missing))
         # Each used track, in order.
         for stream in tracks:
+            # The holes of a compressed track that the cut copy would hold.
+            counted = sound_holes_in_kept_part(known.get(stream['index']) or [], window, begins) if stream['index'] in coded else []
             # A hole in a compressed track.
-            if stream['index'] in coded and known.get(stream['index']):
-                # Refuse in words that offer MKV.
-                raise ValueError(sound_hole_sentence(source, stream, known[stream['index']]))
+            if counted:
+                # Refuse in words that offer MKV, naming the first hole.
+                raise ValueError(sound_hole_sentence(source, stream, (counted[0][1], counted[0][2])))
             # PCM is checked as before.
             if stream['index'] not in coded:
                 # May raise.
                 require_unbroken_join_sound(source, movie, stream)
         # What to carry: the tracks read or known, tied to the file as it stands.
         made.append(dict(sound_hole_facts_of(source), path=str(source),
-                         holes={str(number): None if known[number] is None else [str(known[number][0]), str(known[number][1])] for number in sorted(known)}))
+                         holes={str(number): [[str(value) for value in hole] for hole in known[number]] or None for number in sorted(known)}))
     # Hand the results back.
     return made
 
@@ -35549,15 +35607,16 @@ def join_blockers(job, sources, trims, extension, trimming=False, facts_out=None
         # Each clip on its own, so every hole is named and one clip's hole hides no other.
         facts = []
         # Only when the tracks are known.
-        for source, movie, wanted in zip(sources, movies, used or ()):
+        for position, (source, movie, wanted) in enumerate(zip(sources, movies, used or ())):
             # Look.
             try:
-                # The results for this clip travel back with the others.
-                facts.extend(check_join_sound_holes([source], [movie], [wanted], job.get('soundHoleFacts') if use_carried else None, progress))
+                # The results for this clip travel back with the others; only holes in the kept section of a trimmed clip count (D-579).
+                facts.extend(check_join_sound_holes([source], [movie], [wanted], job.get('soundHoleFacts') if use_carried else None, progress,
+                                                    [join_trim_window(movie, trims[position]) if trims else None]))
             # A hole.
             except ValueError as error:
                 # Named with its clip, and offered MKV by its own words.
-                problems.append(join_blocker(error, extension, clip=sources.index(source) + 1, error=error))
+                problems.append(join_blocker(error, extension, clip=position + 1, error=error))
         # For the app to send back with the next check of this window.
         if facts_out is not None and used is not None:
             # The results.
@@ -38930,7 +38989,8 @@ def run_join_job(job, nested=False, staged=False, batch=False):
                 # Only the tracks that go into the joined file count (D-564); the real join always looks for itself, as the last guard.
                 check_join_sound_holes(sources, original_movies,
                                        join_used_sound_tracks(original_movies, read_layout(layout, original_movies) if layout is not None else None),
-                                       read_holes.get('soundHoleFacts'))
+                                       read_holes.get('soundHoleFacts'), None,
+                                       [join_trim_window(movie, trim) for movie, trim in zip(original_movies, trims)])
             # Record the step name for a failure report.
             at('Checking the free space')
             # Estimate the free space needed: total bytes, the busiest single stage, the finished file size and the total if every start were on a keyframe.
