@@ -9,6 +9,7 @@ Written 27 December 2026, evening. "Reported" means an earlier session said so a
 - **Build branch:** `b110-test-build` at `45cdecf4` has `app_build=110` and an older recipe, but is based on the OLDER `053cce66`. It must be rebuilt on the current `b110-int` head before the build.
 - **Newest published build: 88** (0.36.1), an alpha pre-release. Nothing later has been published, tagged or merged into a protected branch.
 - **Test suite on the final code (`cddbbee8`):** was still running at the time of writing (log `/private/tmp/claude-501/s/905453578315/scratchpad/fix-tests/full18.log`, may be cleared). Result UNKNOWN until read.
+- **Branch `b110-fix4app` (app fixes, not yet reviewed):** #733 Copy for Support finds the newest job when times are shown and always keeps the header (built once per log); #729(4) Remove Clip with one clip left starts no join; #729(6) a waiting Queue row says "will not be kept". Not yet merged into `b110-int`.
 - **Waiting on the owner:** the notary profile, the questions below, and any publishing.
 - **Main AI tool:** Claude Code. **WIP branch:** `wip`.
 

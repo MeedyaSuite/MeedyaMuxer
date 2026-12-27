@@ -247,16 +247,42 @@ enum RunLogText {
     ///   - home: the home folder.
     ///   - bannerRule: the line above and below a job's title (`JobBanner.rule`).
     ///   - titleStart: the words a job title starts with (`JobBanner.titleStart`).
-    static func supportText(transcript: String, home: String, bannerRule: String, titleStart: String) -> String {
+    ///   - header: the header kept apart from the log (b110, #733). When the log no longer starts with a header (trimming cut it off), this one goes in front.
+    static func supportText(transcript: String, home: String, bannerRule: String, titleStart: String, header: String = "") -> String {
         var head = ""
         var body = transcript
         if startsWithHeader(transcript), let blank = transcript.range(of: "\n\n") {
             head = String(transcript[transcript.startIndex..<blank.upperBound])
             body = String(transcript[blank.upperBound...])
-        }
-        // The newest job: the last place where the rule is followed by a title line.
-        let marker = bannerRule + "\n" + titleStart
-        if let last = body.range(of: marker, options: .backwards) { body = String(body[last.lowerBound...]) }
+        } else if !transcript.isEmpty { head = header }
+        // The newest job: the last place where the rule is followed by a title line, with or without the time written before each line.
+        if let start = lastBannerStart(in: body, rule: bannerRule, titleStart: titleStart) { body = String(body[start...]) }
         return tilde(head + body, home: home)
+    }
+
+    /// Where the newest job's opening rule line starts. A line may carry "HH:mm:ss  " in front (the Run Log's times setting), on the rule and
+    /// on the title alike. Nil when there is no banner.
+    static func lastBannerStart(in text: String, rule: String, titleStart: String) -> String.Index? {
+        var searchEnd = text.endIndex
+        while let hit = text.range(of: titleStart, options: .backwards, range: text.startIndex..<searchEnd) {
+            searchEnd = hit.lowerBound
+            // The title must begin its line, after at most a time stamp.
+            let titleLine = text[..<hit.lowerBound].lastIndex(of: "\n").map { text.index(after: $0) } ?? text.startIndex
+            guard titleLine > text.startIndex, isStamp(text[titleLine..<hit.lowerBound]) else { continue }
+            // The line above must be the rule, after at most a time stamp.
+            let ruleEnd = text.index(before: titleLine)
+            let ruleLine = text[..<ruleEnd].lastIndex(of: "\n").map { text.index(after: $0) } ?? text.startIndex
+            let line = text[ruleLine..<ruleEnd]
+            if line.hasSuffix(rule), isStamp(line.dropLast(rule.count)) { return ruleLine }
+        }
+        return nil
+    }
+
+    /// Whether the text is empty or a time stamp written by the times setting ("HH:mm:ss" and two spaces).
+    private static func isStamp(_ text: Substring) -> Bool {
+        if text.isEmpty { return true }
+        let chars = Array(text)
+        guard chars.count == 10, chars[8] == " ", chars[9] == " ", chars[2] == ":", chars[5] == ":" else { return false }
+        return [0, 1, 3, 4, 6, 7].allSatisfy { chars[$0].isNumber }
     }
 }

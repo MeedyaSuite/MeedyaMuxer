@@ -2864,12 +2864,16 @@ final class Workflow: ObservableObject, ListUndoSource {
             // An emptied log starts a new join attempt, so a line is shown once for each attempt (D-561).
             if transcript.isEmpty { logRepeats.startAttempt(); return }
             // The header goes in front of the first text of a new log, and the home folder is written as "~" in what was added (D-561).
-            var text = RunLogText.tidied(old: oldValue, new: transcript, header: Self.runLogHeader(), home: NSHomeDirectory())
+            // The header is built once for each log (when its first text goes in), and kept apart so trimming never loses it (#733).
+            if oldValue.isEmpty { logHeader = Self.runLogHeader() }
+            var text = RunLogText.tidied(old: oldValue, new: transcript, header: logHeader, home: NSHomeDirectory())
             // If the log grew past its limit, replace it with the shortened version.
             if (text ?? transcript).utf8.count > BoundedLog.limit { text = BoundedLog.shortened(text ?? transcript) }
             if let text { transcript = text }
         }
     }
+    /// The header of the current log, kept apart from the text (#733).
+    fileprivate var logHeader = ""
     /// Which lines of the current join attempt were shown already (D-561); a line shows once for each attempt.
     fileprivate var logRepeats = RunLogText.Repeats()
     /// The header of a new Run Log, made when the first text goes in (D-561). It never holds a computer name or a user name.
@@ -3525,7 +3529,7 @@ final class Workflow: ObservableObject, ListUndoSource {
     func copyForSupport() {
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(RunLogText.supportText(transcript: transcript, home: NSHomeDirectory(),
-                                                              bannerRule: JobBanner.rule, titleStart: JobBanner.titleStart), forType: .string)
+                                                              bannerRule: JobBanner.rule, titleStart: JobBanner.titleStart, header: logHeader), forType: .string)
     }
 
     /// Whether a failed Queue row offers "Put Back as MKV": a join set up as MP4 or MOV whose reason says MKV would work, and whose set-up
@@ -8672,6 +8676,8 @@ final class Workflow: ObservableObject, ListUndoSource {
         guard !joinTabLocked, joinList.indices.contains(number - 1) else { return }
         removeJoinClip(clip: joinList[number - 1].id)
         if joinList.isEmpty { joinRefusalBox = nil; status = "The clip was removed. Add clips to join."; return }
+        // One clip left: nothing to join, so no check or join is started (#729).
+        if joinList.count < 2 { joinRefusalBox = nil; status = "The clip was removed. A join needs at least two clips. Add another clip to join."; return }
         rerunJoinCheck()
     }
 
