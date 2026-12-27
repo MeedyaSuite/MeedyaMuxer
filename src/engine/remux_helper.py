@@ -3523,8 +3523,6 @@ def check_join_sound_holes(sources, movies, used, carried=None, say=None, window
     for position, (source, movie, wanted) in enumerate(zip(sources, movies, used)):
         # The clip's kept section, None for a clip used whole.
         window = windows[position] if windows else None
-        # The keyframe a trimmed start moves back to (an MP4 or MOV section starts there), read once when a hole could lie between it and the start.
-        begins = previous_keyframe_time(source, movie, window[0]) if window is not None and window[0] > 0 else None
         # The clip's sound tracks that are used.
         tracks = [stream for stream in movie['streams'] if stream.get('codec_type') == 'audio' and (wanted is None or stream['index'] in wanted)]
         # Those that are compressed with fixed frames.
@@ -3541,6 +3539,10 @@ def check_join_sound_holes(sources, movies, used, carried=None, say=None, window
                 say('Looking for gaps in the sound\u2026')
             # One read.
             known.update(packet_all_sound_holes(source, missing))
+        # The keyframe a trimmed start moves back to (an MP4 or MOV section starts there): looked up only once a hole is known, since with no hole
+        # there is nothing between that keyframe and the start to count.
+        begins = (previous_keyframe_time(source, movie, window[0])
+                  if window is not None and window[0] > 0 and any(known.get(number) for number in coded) else None)
         # Each used track, in order.
         for stream in tracks:
             # The holes of a compressed track that the cut copy would hold.
@@ -29652,6 +29654,15 @@ def plan_lossless_audio(sources, movies, reference, speakers='keep', flac=False,
                       bits_per_raw_sample=('24' if deep else '16') if flac or alac else None, bit_rate=None,
                       channel_layout=alac_layout_name(speaker_layout(shape)) if alac else speaker_layout(shape),
                       sample_rate=str(expected.get('sample_rate')))
+        # PCM in a Matroska working copy cannot say which speaker each channel is, so a player guesses from the count: refused for the
+        # layouts it would guess wrongly (the dialogue could go silent in stereo), and FLAC is the answer to choose instead (D-582).
+        if (not flac and not alac and str(container).lower() == '.mkv' and target['channel_layout'] not in (None, 'unknown')
+                and not join_target_layout_is_guessed_right(target)):
+            # Block, once.
+            blocking.append(f'Uncompressed PCM cannot keep the {target["channel_layout"]} speaker layout in this file, so a player could play '
+                            f'the sound from the wrong speakers. Choose FLAC to keep it.')
+            # Next track.
+            continue
         # A new FLAC has no setup data of its own to compare: the join compares sample rate, channels and bit depth only.
         if flac or alac:
             # Blank the reference's own setup hash so the target does not claim to be the reference's FLAC.
@@ -30959,6 +30970,19 @@ def report_label_loss(source, target, phrases, duration, report):
            'the clip being matched keeps its own.')
 
 
+# Table: channel count to the speaker layout names a player guesses correctly when a PCM track states none (D-582).
+PCM_GUESSED_RIGHT_LAYOUTS = {1: ('mono',), 2: ('stereo',), 5: ('5.0', '5.0(side)'), 6: ('5.1', '5.1(side)'), 8: ('7.1',)}
+
+
+# join_target_layout_is_guessed_right: True when a PCM track that states no speaker layout would still be played with the approved layout, because
+# a player guesses that layout from the channel count (D-582). Input: target (the approved track dict). Output: bool. No side effects.
+def join_target_layout_is_guessed_right(target):
+    # The approved layout of the track, as the join compares it.
+    layout = join_track_signature(target)['channel_layout']
+    # Right only when it is the one a player would pick for this many channels.
+    return layout in PCM_GUESSED_RIGHT_LAYOUTS.get(target.get('channels'), ())
+
+
 # Re-encode only the approved audio tracks of one clip and prove everything else was copied.
 # convert_join_audio: converts the approved audio tracks of one clip and proves everything else was copied. Inputs:
 # source, probe dict, conversions (list of (track, target)), the file whose Dolby settings to copy, work folder
@@ -31167,10 +31191,12 @@ def convert_join_audio(source, movie, conversions, reference_path, folder, speak
             raise ValueError(f'{source.name}: the converted track does not have the approved format.')
         # The speaker layout must be as approved too: a layout that was folded down is refused before it is published.
         # PCM kept in a Matroska working copy cannot state its speaker layout (FFmpeg 9.1 reads it back as unknown); the encoder was told the approved
-        # layout, and the channel count is checked above, so an unstated layout of PCM is not a fold-down (D-580).
+        # layout, and the channel count is checked above, so an unstated layout of PCM is not a fold-down, but only for the layouts a player
+        # guesses correctly from the count (D-580, refined by D-582).
         if (join_track_signature(target)['channel_layout']
                 and join_track_signature(written)['channel_layout'] != join_track_signature(target)['channel_layout']
-                and not (str(written.get('codec_name', '')).startswith('pcm_') and written.get('channel_layout') in (None, 'unknown'))):
+                and not (str(written.get('codec_name', '')).startswith('pcm_') and written.get('channel_layout') in (None, 'unknown')
+                         and join_target_layout_is_guessed_right(target))):
             # Refuse.
             raise ValueError(f'{source.name}: the converted track does not have the approved speaker layout.')
         # Encoders add up to a frame of lead-in and padding at each end.

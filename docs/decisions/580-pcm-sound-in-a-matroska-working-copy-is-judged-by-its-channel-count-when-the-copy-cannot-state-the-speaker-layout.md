@@ -9,5 +9,6 @@
 **Where:** The speaker-layout check in the conversion step of `src/engine/remux_helper.py` (message 'does not have the approved speaker layout'); `tests/test_join_pcm_speaker_layout.py`.
 **Refines:** none.
 **Supersedes:** none.
+**Refined by:** [D-582](582-pcm-with-no-stated-speaker-layout-is-allowed-only-for-layouts-a-player-guesses-right-from-the-channel-count.md) (only layouts a player guesses right from the channel count).
 
 **Issue:** [#725](https://github.com/MeedyaSuite/MeedyaMuxer/issues/725), [#727](https://github.com/MeedyaSuite/MeedyaMuxer/issues/727), [#731](https://github.com/MeedyaSuite/MeedyaMuxer/issues/731)
