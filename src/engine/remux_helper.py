@@ -29033,7 +29033,7 @@ CARRIED_CLIP_FACTS = ('kept_chapter_ids', 'trim_window', 'source_length', 'lead_
 # subtitle tracks. Inputs: clip number, source paths, staged files, probe dicts, rows, work folder. Output:
 # (output path, probe dict of the result). Raises ValueError when the result does not match the plan. Side
 # effects: creates the folder and an MKV, runs ffmpeg.
-def arrange_join_clip(number, sources, staged, movies, rows, folder):
+def arrange_join_clip(number, sources, staged, movies, rows, folder, container='.mkv'):
     # This clip's probe dict and staged file.
     movie, source = movies[number], staged[number]
     # The plan for its tracks.
@@ -29154,6 +29154,8 @@ def arrange_join_clip(number, sources, staged, movies, rows, folder):
         verify_staged_packets({cell: before[cell] for cell in chosen}, output, chosen, after)
     # Probe the result and number its tracks.
     result = mark_slots(probe_staged_clip(output, movie))
+    # A copied PCM track keeps the speaker layout its MP4 or MOV source stated (S1 of the review of D-583).
+    join_restore_pcm_layouts(result, [(next(t for t in movie['streams'] if t['index'] == cell), position) for position, cell in copied.items()], container)
     # The number of tracks must equal the plan.
     if len(result['streams']) != len(planned['streams']):
         # Refuse.
@@ -29652,6 +29654,12 @@ def plan_lossless_audio(sources, movies, reference, speakers='keep', flac=False,
                                                          found, key=lambda t: (t.get('channels') or 0)))), container)):
             # Block.
             blocking.append(reason)
+            # Next track.
+            continue
+        # A PCM track that states no layout, at a count a player guesses wrongly, would be labelled with FFmpeg's guess and pass the check against itself.
+        if reasons := list(dict.fromkeys(f'{sources[i].name}: {reason}' for i, t in enumerate(found) if (reason := join_unstated_pcm_reason(t)))):
+            # Block, naming the clip.
+            blocking.extend(reasons)
             # Next track.
             continue
         # Keeping speakers uses the largest layout, so nothing is squeezed. Mixing follows the majority.
@@ -30989,6 +30997,40 @@ QUICKTIME_PCM_LAYOUTS = {'mono': 1, 'stereo': 2, '2.1': 3, '3.0': 3, '3.0(back)'
                          '5.1.2': 8, '5.1.4': 10, '7.1.4': 12}
 
 
+# join_unstated_pcm_reason: the plain refusal for a PCM track that states no speaker layout and has a channel count a player would guess wrongly
+# (D-583): FFmpeg would label it with its own guess and the lossless check would then compare the guess with itself. Inputs: track (a probe dict).
+# Output: the reason text, or None when the track is fine. No side effects.
+def join_unstated_pcm_reason(track):
+    # Only real PCM that names no layout, at a count the guess does not get right, is refused (mono, stereo, 5.0, 5.1 and 7.1 are guessed right).
+    if (not track.get('generated') and str(track.get('codec_name', '')).startswith('pcm_') and track.get('channel_layout') in (None, 'unknown')
+            and track.get('channels') not in PCM_GUESSED_RIGHT_LAYOUTS):
+        # The reason.
+        return ('This track does not say which speaker each channel is for, so PCM could play from the wrong speakers. '
+                'Its speaker layout must be stated in the source file first.')
+    # Nothing wrong.
+    return None
+
+
+# join_restore_pcm_layouts: gives each PCM track of an MP4 or MOV clip that was copied unchanged into the working Matroska copy back the speaker layout the
+# source file stated (the working copy reads it back as unknown), so the join compares and writes the real layout and not FFmpeg's guess (D-583).
+# Inputs: result (the probe dict of the written clip, changed in place), pairs (list of (source track dict, output position)), container (the output's
+# extension). Output: none. Side effect: sets channel_layout in result['streams'].
+def join_restore_pcm_layouts(result, pairs, container):
+    # Only an MP4 or MOV output states a layout for PCM.
+    if str(container).lower() not in QUICKTIME_EXTENSIONS:
+        # Nothing to restore.
+        return
+    # Each copied track and where it landed.
+    for track, position in pairs:
+        # The written track.
+        written = result['streams'][position]
+        # A PCM track whose source named a layout of the right size, which reads back unstated.
+        if (str(track.get('codec_name', '')).startswith('pcm_') and QUICKTIME_PCM_LAYOUTS.get(track.get('channel_layout')) == track.get('channels')
+                and written.get('channel_layout') in (None, 'unknown')):
+            # Put the stated layout back.
+            written['channel_layout'] = track['channel_layout']
+
+
 # join_target_layout_is_guessed_right: True when a PCM track that states no speaker layout would still be played with the approved layout, because
 # a player guesses that layout from the channel count (D-582), or because the output file (MP4 or MOV) states the layout itself (D-583).
 # Inputs: target (the approved track dict), container (the output extension, '.mkv' when not given). Output: bool. No side effects.
@@ -31048,6 +31090,12 @@ def convert_join_audio(source, movie, conversions, reference_path, folder, speak
     command.extend(('-c', 'copy', '-map_chapters', '0'))
     # Target format by source track number.
     targets = {track['index']: target for track, target in conversions}
+    # Backstop for the plan's early refusal: a PCM track with no stated layout and a count that is guessed wrongly is never converted.
+    for track, _ in conversions:
+        # The refusal, when this track needs one.
+        if reason := join_unstated_pcm_reason(track):
+            # Refuse, naming the clip.
+            raise ValueError(f'{source.name}: {reason}')
     # Packet table of the source for the later comparison.
     before = read_clip_packets(source)
     # The video track number.
@@ -31220,6 +31268,8 @@ def convert_join_audio(source, movie, conversions, reference_path, folder, speak
     after = read_clip_packets(output)
     # Probe the new file.
     result = probe_staged_clip(output, movie)
+    # A track copied unchanged keeps the speaker layout its MP4 or MOV source stated (S1 of the review of D-583).
+    join_restore_pcm_layouts(result, [(t, positions[t['index']]) for t in tracks if t['index'] not in targets], container)
     # Check each converted track.
     for index, target in targets.items():
         # Source and written packets, and the written track.
@@ -38237,7 +38287,7 @@ def build_join(sources, movies, trims, methods, attempt_folder, plan, early):
             # Then the paired rows.
             templates += [row['template'] for row in rows]
             # Write each clip with its tracks in the output order.
-            arranged = [arrange_join_clip(i, sources, staged, movies, rows, attempt_folder / f'tracks-{i}')
+            arranged = [arrange_join_clip(i, sources, staged, movies, rows, attempt_folder / f'tracks-{i}', extension)
                         for i in range(len(sources))]
             # Split the (staged, movie) pairs into two lists.
             staged, movies = [list(part) for part in zip(*arranged)]

@@ -26,7 +26,7 @@ Written 27 December 2026, evening. "Reported" means an earlier session said so a
 - **The review window** folds the group "Looks right (N)" (D-563).
 - **Converted clip's dialogue level:** a converted clip carries the dialogue-level number of the LONGEST input file (the film). If that file has none, the clip is marked "play as it is" (D-567).
 - **Review round 3:** the owner chose a one-condition fix for the PCM speaker layout, then build (D-582).
-- **PCM speaker layouts, step 1 (D-583):** PCM is allowed for every named layout (3.0, 3.0(back), quad(side), 3.1, 7.1(wide) and so on) in MP4 and MOV, which state the layout. Built on branch `b110-pcm` (cut from `b110-int` at `b03bd894`, not yet merged, not yet reviewed). MKV is unchanged; the MKV setting (Microsoft form) is decided and is the follow-up step 2. Known gap: an MKV source whose PCM states no layout, joined with a Dolby clip, is still refused as a layout mismatch.
+- **PCM speaker layouts, step 1 (D-583):** PCM is allowed for every named layout (3.0, 3.0(back), quad(side), 3.1, 7.1(wide) and so on) in MP4 and MOV, which state the layout. Built on branch `b110-pcm` (cut from `b110-int` at `b03bd894`, not yet merged, not yet reviewed). MKV is unchanged; the MKV setting (Microsoft form) is decided and is the follow-up step 2. Review round on `aae638f5` found two serious faults, fixed on this branch (not yet re-reviewed): an untouched PCM track lost its stated label (S1), and an unstated 3 or 4 channel MKV PCM track was joined under FFmpeg's guess (S2, now refused early and by the job). Known gap: an MKV source whose PCM states no layout, joined with a Dolby clip, is still refused as a layout mismatch.
 
 ## What each review round found and fixed (Opus, same company's AI)
 
