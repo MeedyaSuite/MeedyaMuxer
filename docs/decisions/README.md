@@ -578,3 +578,4 @@ machine-detectable:
 | [D-575](575-a-fault-inside-the-helper-is-sent-to-the-app-with-a-plain-reason-not-the-errors-own-text.md) | 2026-12-27 | A fault inside the helper is sent to the app with a plain reason, not the error's own text | in force |
 | [D-576](576-the-choices-and-the-per-track-menu-of-a-trimmed-clip-are-built-from-its-kept-section.md) | 2026-12-27 | The choices and the per-track menu of a trimmed clip are built from its kept section | in force |
 | [D-577](577-a-sound-gap-counts-in-the-early-lossless-check-only-when-it-lies-wholly-inside-the-kept-section.md) | 2026-12-27 | A sound gap counts in the early lossless check only when it lies wholly inside the kept section | in force |
+| [D-578](578-the-check-and-the-job-measure-each-clip-by-the-section-the-person-chose-worked-out-once-from-the-originals.md) | 2026-12-27 | The check and the job measure each clip by the section the person chose, worked out once from the originals | in force |

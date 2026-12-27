@@ -10,4 +10,6 @@
 **Refines:** D-567.
 **Supersedes:** none.
 
+**Refined by:** [D-578](578-the-check-and-the-job-measure-each-clip-by-the-section-the-person-chose-worked-out-once-from-the-originals.md) (the check and the job measure each clip by the section the person chose, worked out once from the originals).
+
 **Issue:** [#725](https://github.com/MeedyaSuite/MeedyaMuxer/issues/725), [#727](https://github.com/MeedyaSuite/MeedyaMuxer/issues/727), [#722](https://github.com/MeedyaSuite/MeedyaMuxer/issues/722)

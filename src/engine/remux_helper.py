@@ -30155,7 +30155,7 @@ def join_audio_sizing(whole, tracks):
 # Output: (per clip list of (track, target), blocking messages). Each target carries `reference_path`, the file whose Dolby settings it
 # copies (the clip chosen for its own track), so two tracks of one clip can match different clips. Every differing track must have an
 # answer and every answer must name a differing track; nothing is guessed.
-def plan_join_tracks(sources, movies, staged, tracks, speakers, container, limit=0, trims=None):
+def plan_join_tracks(sources, movies, staged, tracks, speakers, container, limit=0, trims=None, sections=None):
     # One empty plan per clip and the blocking lines.
     plans, blocked = [[] for _ in movies], []
     # The tracks that differ, by number.
@@ -30178,8 +30178,10 @@ def plan_join_tracks(sources, movies, staged, tracks, speakers, container, limit
         blocked.extend(line for line in compare_join_clip(
             source, dict(movie, streams=[t for t in movie['streams'] if t['codec_type'] != 'audio']),
             dict(movies[0], streams=[t for t in movies[0]['streams'] if t['codec_type'] != 'audio']))[1] if line not in blocked)
+    # The length each clip keeps: worked out once from the originals and the trims, as the check does, never from the cut copies (D-578).
+    lengths = list(sections) if sections is not None else [Fraction((movie.get('format') or {}).get('duration') or 0) for movie in movies]
     # The single longest clip: the shape lossless sound is made in (D-492).
-    longest = clips_by_longest(movies, [Fraction((movie.get('format') or {}).get('duration') or 0) for movie in movies])[0]
+    longest = clips_by_longest(movies, lengths)[0]
     # Each differing track with its answer.
     for key, answer in sorted(tracks.items()):
         # Its partner in each clip.
@@ -30194,8 +30196,7 @@ def plan_join_tracks(sources, movies, staged, tracks, speakers, container, limit
         # A clip's format.
         elif answer in range(len(sources)):
             # Compare every clip with that clip, for this track only.
-            # Only clips strictly shorter than the matched one may lose labels the person agreed to (D-515).
-            lengths = [Fraction((m.get('format') or {}).get('duration') or 0) for m in movies]
+            # Only clips strictly shorter than the matched one (by the length each keeps) may lose labels the person agreed to (D-515, D-578).
             shorter = join_shorter_clips(lengths, answer)
             compared = [compare_join_clip(sources[i], movie, movies[answer], speakers, sources[answer], container,
                                           only={peers[answer]['index']}, limit=limit, shorter=i in shorter,
@@ -38091,17 +38092,19 @@ def build_join(sources, movies, trims, methods, attempt_folder, plan, early):
         if reference is not None or plan.get('tracks') is not None:
             # Name the stage now running, for the progress display and any failure report.
             at('Converting the approved audio')
+            # The length each clip keeps, worked out once from the originals and the trims, exactly as the check does; the cut copies are never
+            # measured for this, because a start moved back to a keyframe makes a copy longer than the length the person chose (D-578).
+            lengths = plan.get('sections') or [Fraction((movie.get('format') or {}).get('duration') or 0) for movie in movies]
             # Each differing track has its own answer.
             if plan.get('tracks') is not None:
                 # Plan every track's conversions, each with the file it copies Dolby settings from.
-                plans, blocked = plan_join_tracks(sources, movies, staged, plan['tracks'], speakers, extension, plan.get('limit', 0), trims)
+                plans, blocked = plan_join_tracks(sources, movies, staged, plan['tracks'], speakers, extension, plan.get('limit', 0), trims, lengths)
                 # Only used by a conversion without its own reference file.
                 reference_path = staged[0]
             # Lossless means converting to PCM, FLAC or ALAC.
             elif reference in LOSSLESS_CHOICES:
                 # The longest single clip is the reference (D-492).
-                majority = clips_by_longest(
-                    movies, [Fraction(movie['format'].get('duration') or 0) for movie in movies])[0]
+                majority = clips_by_longest(movies, lengths)[0]
                 # Plan the PCM conversions and the differences that block the join.
                 plans, blocked = plan_lossless_audio(sources, movies, majority, speakers, reference == LOSSLESS_FLAC, extension,
                                                      alac=reference == LOSSLESS_ALAC, files=staged)
@@ -38114,7 +38117,6 @@ def build_join(sources, movies, trims, methods, attempt_folder, plan, early):
                     raise ValueError('The clip chosen as the audio format to match is not in the list.')
                 # Compare every clip with the reference.
                 # Only clips strictly shorter than the matched one may lose labels the person agreed to (D-515).
-                lengths = [Fraction(m['format'].get('duration') or 0) for m in movies]
                 shorter = join_shorter_clips(lengths, reference)
                 compared = [compare_join_clip(sources[i], movie, movies[reference], speakers, sources[reference], extension,
                                               shorter=i in shorter, files=(staged[i], staged[reference]),
@@ -38970,7 +38972,8 @@ def run_join_job(job, nested=False, staged=False, batch=False):
                 check_steps.begin(progress, None, job_progress.inner)
             # Everything the build and finish steps need, in one dict (the at function lets them name the step running).
             plan = {'extension': extension, 'layout': layout, 'reference': whole_answer, 'tracks': track_answers, 'speakers': speakers,
-                    'layered': layered, 'recorded': recorded, 'choices': choices, 'at': at, 'limit': drift_limit, 'agreedDrift': agreed_drifts}
+                    'layered': layered, 'recorded': recorded, 'choices': choices, 'at': at, 'limit': drift_limit, 'agreedDrift': agreed_drifts,
+                    'sections': join_section_durations(original_movies, trims)}
             # Notes that build_join adds to, for the final report.
             early = []
             # For each time the join was made again: whether an exact start may have been at fault.
