@@ -3356,26 +3356,36 @@ def packet_sound_hole(path, stream):
 # sound_hole_in_packets: the hole finder behind packet_sound_hole, on packets already read. Input: a list of (time, duration or None) of one
 # track's packets, in any order. Output: (where the hole ends, how long beyond one frame) of the first hole, else None. Pure.
 def sound_hole_in_packets(packets):
+    # The first of all the holes, as (end, length).
+    return next(((end, length) for _, end, length in sound_holes_in_packets(packets)), None)
+
+
+# sound_holes_in_packets: EVERY hole of more than a sound frame between the packets of one track (the finder behind sound_hole_in_packets),
+# so a trimmed clip can be asked whether a hole lies inside the part that is kept (D-571). Input: a list of (time, duration or None) of one
+# track's packets, in any order. Output: a list of (where the hole starts, where it ends, how long beyond one frame), earliest first. Pure.
+def sound_holes_in_packets(packets):
     # Sort by time, because the file order may differ.
     packets = sorted(packets, key=lambda packet: packet[0])
     # The gaps between neighbouring packets, sorted.
     steps = sorted(later[0] - earlier[0] for earlier, later in zip(packets, packets[1:]))
     # Fewer than two packets: no gaps to measure.
     if not steps:
-        # Return None, meaning no hole.
-        return None
+        # No holes.
+        return []
     # The middle gap is the usual frame length.
     usual = steps[len(steps) // 2]
+    # The holes found.
+    holes = []
     # Compare pairs of neighbours after skipping the first packets (AAC start-up looks uneven).
     for earlier, later in zip(packets[SOUND_PACKETS_SKIPPED:], packets[SOUND_PACKETS_SKIPPED + 1:]):
         # A frame is its stated duration or the usual one, whichever is larger.
         frame = max(earlier[1] or 0, usual)
         # A hole is a gap larger than two frames plus the tolerance.
         if later[0] - earlier[0] - frame > frame + SOUND_HOLE_TOLERANCE:
-            # Return where the hole ends and how long it is beyond one frame.
-            return later[0], later[0] - earlier[0] - frame
-    # No hole of that size was found, so return None.
-    return None
+            # Where it starts, where it ends and how long it is beyond one frame.
+            holes.append((earlier[0] + frame, later[0], later[0] - earlier[0] - frame))
+    # Every hole, earliest first (the packets were sorted).
+    return holes
 
 
 # sound_hole_sentence: the plain refusal for a hole in a clip's sound. It says "Choose MKV output", which makes the app offer Use MKV (D-539).
@@ -29375,6 +29385,17 @@ def join_alac_is_made_form(track, target):
     return made == own
 
 
+# join_trim_window: the kept section of a clip as (start, end) seconds, or None when the clip is used whole. Inputs: the probe dict and the
+# clip's (start, end). Output: the pair or None. No side effects.
+def join_trim_window(movie, trim):
+    # A clip used whole is read whole.
+    if trim is None or (trim[0] is None and trim[1] is None):
+        # No window.
+        return None
+    # The section.
+    return join_kept_section(movie, trim)
+
+
 # CONTIGUOUS_SEEN: what join_lossless_gap_line has read, by file as it stands (name, size, change time) and track number, so a check that
 # weighs several lossless answers reads each track once. The value is None (no gap) or the position text of the first gap.
 CONTIGUOUS_SEEN = {}
@@ -29385,7 +29406,7 @@ CONTIGUOUS_SEEN = {}
 # track (a temporary copy in the job), the clip's own path (for its name), the track as the clip's probe describes it, and the target
 # track. Output: the sentence or None. Side effects: runs ffprobe (read only), remembered while the file is unchanged. A made-up (silent)
 # track and a file that does not exist have nothing to read.
-def join_lossless_gap_line(path, source, track, target):
+def join_lossless_gap_line(path, source, track, target, window=None):
     # Silence that the join makes has no packets; a file that is not there (a made-up probe) cannot be read.
     if track.get('generated') or not Path(path).is_file():
         # Nothing to find.
@@ -29395,6 +29416,40 @@ def join_lossless_gap_line(path, source, track, target):
     # Remember by file as it stands and track.
     status = Path(path).stat()
     key = (str(path), number, status.st_size, status.st_mtime_ns)
+    # A trimmed clip: the job reads its trimmed copy, so only a hole inside the kept section counts here (D-571).
+    if window is not None:
+        # Only sound in fixed frames can be placed from its packets; anything else is left to the job, which reads the real copy.
+        if str(track.get('codec_name', '')) not in FIXED_FRAME_SOUND:
+            # Nothing to say early.
+            return None
+        # Every hole of the track in the whole file, read once.
+        if ('holes',) + key not in CONTIGUOUS_SEEN:
+            # Look; a failure only means nothing is said early.
+            try:
+                # The packets of this track.
+                text = run(tool('ffprobe'), '-v', 'error', '-select_streams', str(number), '-show_entries', 'packet=pts_time,duration_time',
+                           '-of', 'compact=p=0', str(path))
+                # (time, length) of each packet that has a time.
+                packets = [(Fraction(f['pts_time']), Fraction(f['duration_time']) if f.get('duration_time') not in (None, 'N/A', '') else None)
+                           for f in map(packet_fields, text.splitlines()) if f.get('pts_time') not in (None, 'N/A', '')]
+                # Every hole.
+                CONTIGUOUS_SEEN[('holes',) + key] = sound_holes_in_packets(packets)
+            # Not readable here: the job decides.
+            except (OSError, ValueError, subprocess.SubprocessError):
+                # Nothing found.
+                CONTIGUOUS_SEEN[('holes',) + key] = []
+        # A hole that overlaps the kept section. A hole before the start is not counted: the start may move back to a keyframe and take it in,
+        # and that is the job's to refuse, never an early refusal of a join that works.
+        inside = [hole for hole in CONTIGUOUS_SEEN[('holes',) + key] if hole[1] > window[0] and hole[0] < window[1]]
+        # None inside the kept part.
+        if not inside:
+            # Nothing to refuse.
+            return None
+        # The format's name as people say it.
+        name = {'flac': 'FLAC', 'alac': 'ALAC'}.get(target.get('codec_name'), 'PCM')
+        # The sentence, with where the first hole inside the kept section is.
+        return (f'{Path(source).name}: audio track {number + 1} has a gap or overlap in its sound at {clip_time_label(inside[0][1])}, so it cannot be '
+                f'converted to {name} without moving later sound. Choose another format for this track.')
     # Not read yet.
     if key not in CONTIGUOUS_SEEN:
         # Read it as the job does.
@@ -29436,8 +29491,9 @@ def join_lossless_gap_line(path, source, track, target):
 # dicts, reference clip number, speaker mode, and flac=True to plan FLAC instead of PCM (#661), or alac=True to plan ALAC (D-494).
 # `only` is None for every audio track, or the set of the reference clip's track numbers the per-track menu is judging.
 # Output: (per clip list of (track, target), blocking messages). `files` is None, or each clip's temporary copy when the probe dicts
-# describe those copies: the sound labels are read from them, and `sources` only names the clips (J2).
-def plan_lossless_audio(sources, movies, reference, speakers='keep', flac=False, container='.mkv', only=None, alac=False, files=None):
+# describe those copies: the sound labels are read from them, and `sources` only names the clips (J2). `trims` is None, or each clip's (start, end)
+# when the files are the ORIGINALS of trimmed clips: a sound hole then counts only inside the kept section (D-571).
+def plan_lossless_audio(sources, movies, reference, speakers='keep', flac=False, container='.mkv', only=None, alac=False, files=None, trims=None):
     # One empty plan per clip.
     plans = [[] for _ in movies]
     # Blocking messages.
@@ -29563,7 +29619,8 @@ def plan_lossless_audio(sources, movies, reference, speakers='keep', flac=False,
         # A track with a gap or overlap in its sound cannot be made lossless without moving later sound; the job would stop on it after it
         # had started, so it is found now by the same read (D-566).
         if lines := [line for i, track in changing
-                     if (line := join_lossless_gap_line((files or sources)[i], sources[i], track, target))]:
+                     if (line := join_lossless_gap_line((files or sources)[i], sources[i], track, target,
+                                           join_trim_window(movies[i], trims[i]) if trims and files is None else None))]:
             # Report them all.
             blocking.extend(lines)
             # Skip this track.
@@ -35308,22 +35365,27 @@ def read_join_inputs(sources, trimming=False, problems=None, extension='.mkv'):
 # each clip's (start, end). Output: a list of Fractions, 0 when unknown. Frame numbers are estimated from the frame rate here; the join reads
 # exact times. No side effects.
 def join_section_durations(movies, trims):
-    # One length per clip.
-    durations = []
-    # Go through each clip with its trim.
-    for movie, (start, end) in zip(movies, trims):
-        # Clip length as an exact Fraction, 0 when unknown.
-        length = Fraction(movie['format'].get('duration') or 0)
-        # Frame numbers are estimated here from the frame rate. The join itself reads exact times.
-        rate = next((Fraction(t['avg_frame_rate']) for t in movie['streams']
-                     # Frame rate for converting frame numbers into seconds; 25 when unknown.
-                     if is_motion_video(t) and t.get('avg_frame_rate') not in (None, '0/0')), Fraction(25))
-        # Convert frame numbers to seconds, leave times and None alone.
-        start, end = (Fraction(int(v)) / rate if isinstance(v, FrameNumber) else v for v in (start, end))
-        # Seconds kept: the end (or the length), limited to the length, minus the start; never below 0.
-        durations.append(max(Fraction(0), min(end if end is not None else length, length) - (start or 0)))
-    # The lengths.
-    return durations
+    # One length per clip, from the same section the cut would keep.
+    return [max(Fraction(0), end - start) for start, end in (join_kept_section(movie, trim) for movie, trim in zip(movies, trims))]
+
+
+# join_kept_section: where a clip's chosen section starts and ends, in seconds of the clip's own timeline. Inputs: the probe dict and the clip's
+# (start, end), each None, a time or a frame number. Output: (start, end) as Fractions; a missing start is 0 and a missing end is the clip's length
+# (0 when unknown); the end is never beyond the length. Frame numbers are estimated from the frame rate; the join itself reads exact times. No side
+# effects.
+def join_kept_section(movie, trim):
+    # The two ends of the trim.
+    start, end = trim
+    # Clip length as an exact Fraction, 0 when unknown.
+    length = Fraction(movie['format'].get('duration') or 0)
+    # Frame numbers are estimated here from the frame rate. The join itself reads exact times.
+    rate = next((Fraction(t['avg_frame_rate']) for t in movie['streams']
+                 # Frame rate for converting frame numbers into seconds; 25 when unknown.
+                 if is_motion_video(t) and t.get('avg_frame_rate') not in (None, '0/0')), Fraction(25))
+    # Convert frame numbers to seconds, leave times and None alone.
+    start, end = (Fraction(int(v)) / rate if isinstance(v, FrameNumber) else v for v in (start, end))
+    # The kept section.
+    return Fraction(start or 0), Fraction(min(end if end is not None else length, length))
 
 
 # join_trim_blockers: what stops a clip's chosen section from being cut, found from the probe alone, before the job writes anything (D-566).
@@ -35366,9 +35428,10 @@ def join_trim_blockers(sources, movies, trims, extension):
 
 # join_lossless_blockers: what stops the chosen lossless sound answer (PCM, FLAC or ALAC for the whole join), found before the job starts
 # (D-566): a differing track whose sound has a gap or overlap, and every other reason plan_lossless_audio gives. Inputs: the job, the
-# sources, their probe dicts and the output extension. Output: a list of join_blocker items; empty when another answer was chosen. Side
-# effects: runs ffprobe (read only).
-def join_lossless_blockers(job, sources, movies, extension):
+# sources, their probe dicts, the output extension and each clip's (start, end) (None: all whole). Output: a list of join_blocker items; empty when
+# another answer was chosen. The longest clip is chosen by its kept length, as the job does, and a sound hole counts only inside the kept section
+# (D-571). Side effects: runs ffprobe (read only).
+def join_lossless_blockers(job, sources, movies, extension, trims=None):
     # The chosen answer; a job that names tracks one by one is judged by the job itself.
     try:
         # The whole-join answer.
@@ -35392,10 +35455,12 @@ def join_lossless_blockers(job, sources, movies, extension):
         # The same descriptions.
         described = movies
     # The longest clip is the pattern.
-    longest = clips_by_longest(movies, [Fraction((movie.get('format') or {}).get('duration') or 0) for movie in movies])[0]
-    # Plan it as the job will.
+    trims = trims or [(None, None)] * len(movies)
+    # The longest clip by the length kept, as the job picks it.
+    longest = clips_by_longest(movies, join_section_durations(movies, trims))[0]
+    # Plan it as the job will; a hole in a trimmed clip counts only inside the kept section.
     _, blocked = plan_lossless_audio(sources, described, longest, job.get('speakers') or 'keep', whole == LOSSLESS_FLAC, extension,
-                                     alac=whole == LOSSLESS_ALAC)
+                                     alac=whole == LOSSLESS_ALAC, trims=trims)
     # Each reason is a blocker; the answer to change is the sound answer.
     return [join_blocker(line, extension, kind='format') for line in blocked]
 
@@ -35480,7 +35545,7 @@ def join_blockers(job, sources, trims, extension, trimming=False, facts_out=None
     # What the chosen lossless sound answer would stop on (slow reads come last); clips that cannot be described together are already named.
     try:
         # The reasons.
-        problems.extend(join_lossless_blockers(job, sources, movies, extension))
+        problems.extend(join_lossless_blockers(job, sources, movies, extension, trims))
     # A pairing or description that cannot be made is the job's own refusal to give.
     except (ValueError, KeyError, IndexError, StopIteration):
         # Nothing more to say here.

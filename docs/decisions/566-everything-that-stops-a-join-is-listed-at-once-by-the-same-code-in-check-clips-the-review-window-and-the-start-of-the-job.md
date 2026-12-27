@@ -10,6 +10,7 @@
 **Where:** `join_blockers`, `require_joinable`, `join_blocker`, `JoinBlocked`, `join_trim_blockers`, `join_lossless_blockers`, `join_lossless_gap_line`, `read_join_inputs`, `check_join_clip_input`, `join_refusal_line`, `run_join_check`, `run_join_job` in `src/engine/remux_helper.py`; `tests/test_join_blockers.py`.
 **Refines:** D-522, D-535, D-539, D-564.
 **Supersedes:** none.
+**Refined by:** [D-571](571-the-early-sound-gap-check-for-a-lossless-answer-counts-only-gaps-inside-the-kept-section-of-a-trimmed-clip.md) (the early sound gap check for a lossless answer counts only gaps inside the kept section of a trimmed clip).
 **Refined by:** [D-570](570-the-app-reads-the-workers-lines-exactly-as-the-worker-writes-them-and-shows-every-join-blocker-with-one-button-for-each-fix.md) (the app lists every blocker with one button for each fix).
 
 **Issue:** [#725](https://github.com/MeedyaSuite/MeedyaMuxer/issues/725)
