@@ -742,5 +742,78 @@ class OfferedChoicesAreMadeTests(unittest.TestCase):
             self.assertIsNone(blocker(source, track(layout, channels), track(other, channels, 'pcm_s24le'), 'keep'), (layout, other))
 
 
+# The two FFmpeg programs the list of unsupported upmixes was measured on: the one tests use, and the LGPL build when this checkout (or the main one) has it.
+LGPL_FFMPEG_CANDIDATES = [base / 'build' / 'tool-builds' / 'b90-inputs-20261217' / 'ffmpeg-lgpl-9.1-macos-arm64' / 'bin' / 'ffmpeg-lgpl'
+                          for base in (ROOT, *ROOT.parents)]
+
+
+@unittest.skipUnless(per_track.READY, 'FFmpeg with the needed encoders and mkvmerge are required')
+class UnsupportedUpmixTests(unittest.TestCase):
+    """D-588: a Mix between speakers that FFmpeg's surround filter cannot upmix gives a plain sentence and is not offered."""
+
+    @classmethod
+    def setUpClass(cls):
+        folder = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(folder.cleanup)
+        cls.folder = Path(folder.name)
+
+    def track(self, layout):
+        """A probe-like track of `layout` with the right channel count."""
+        return {'codec_type': 'audio', 'codec_name': 'ac3', 'channels': len(worker.SPEAKERS[layout]), 'channel_layout': layout, 'sample_rate': '48000'}
+
+    def test_the_list_is_what_ffmpeg_does(self):
+        """Every upmix pair the filter is built for: the sentence is raised exactly for the pairs each FFmpeg refuses, and a supported pair gives a filter."""
+        programs = [worker.tool('ffmpeg')] + [str(path) for path in LGPL_FFMPEG_CANDIDATES if path.exists()][:1]
+        for layout, parts in worker.SPEAKERS.items():
+            for wanted, wanted_parts in worker.SPEAKERS.items():
+                if layout == 'mono' or not len(parts) < len(wanted_parts) or len(wanted_parts) <= 2:
+                    continue
+                refused = (layout, wanted) in worker.SURROUND_UNSUPPORTED_UPMIXES
+                with self.subTest(layout=layout, wanted=wanted):
+                    if refused:
+                        with self.assertRaises(ValueError) as caught:
+                            worker.speaker_filter(self.track(layout), self.track(wanted), 'mix')
+                        self.assertIn(f'Unsupported upmix {layout} to {wanted}', str(caught.exception))
+                    else:
+                        self.assertTrue(worker.speaker_filter(self.track(layout), self.track(wanted), 'mix'))
+                    for program in programs:
+                        ran = subprocess.run([program, '-v', 'error', '-nostdin', '-f', 'lavfi', '-i', f'anullsrc=cl={layout}:r=48000', '-t', '0.2', '-af',
+                                              f'surround=chl_in={layout}:chl_out={wanted}:win_size=4096', '-f', 'null', '-'], capture_output=True, text=True)
+                        self.assertEqual(ran.returncode != 0, refused, (program, ran.stderr[:200]))
+
+    def test_mono_is_judged_as_stereo(self):
+        """A mono track is made stereo first, so mono to a pair the surround filter cannot make from stereo is refused by the same rule."""
+        self.assertTrue(worker.speaker_filter(self.track('mono'), self.track('5.1'), 'mix'))
+        self.assertNotIn(('stereo', '5.1'), worker.SURROUND_UNSUPPORTED_UPMIXES)
+
+    def test_keep_mode_is_not_touched(self):
+        """Keeping the speakers places each one and needs no surround filter: 5.0 into 5.1 still works."""
+        self.assertTrue(worker.speaker_filter(self.track('5.0'), self.track('5.1'), 'keep'))
+
+    def test_dolby_five_zero_with_mix_into_mkv_is_not_offered_and_the_job_says_why(self):
+        clips = [make_tracks_clip(self.folder / 'mix-a.mkv', [('ac3', '5.0', 5)], 4), make_tracks_clip(self.folder / 'mix-b.mkv', [('ac3', '5.1', 6)], 5)]
+        job = {'sources': [str(c) for c in clips], 'destination': str(self.folder / 'mix-out.mkv'), 'trims': [{}, {}], 'speakers': 'mix', 'acceptDetailLoss': True}
+        checked = pick(printed_lines(worker.run_join_check, dict(job), self.folder), 'MEEDYA_JOIN_CHECK=')
+        offered = [option['label'] for option in checked['options']]
+        self.assertFalse(any(label.endswith('mix-b.mkv') for label in offered), offered)
+        self.assertTrue(any('Unsupported upmix 5.0(side) to 5.1' in line for line in checked['differences'] + checked.get('why', [])), checked['differences'])
+        # Forced past the check, the job refuses in plain words, with no FFmpeg error text, and writes nothing.
+        job.update(convertAudioTo=1, acceptedLosses=sorted(item['id'] for item in checked['losses']))
+        lines = printed_lines(worker.run_join_job, job, self.folder)
+        reason = (pick(lines, 'MEEDYA_JOIN_REFUSED=') or {}).get('reason', '')
+        self.assertIn('Unsupported upmix 5.0(side) to 5.1', reason)
+        self.assertNotIn('Error initializing', reason)
+        self.assertFalse(Path(job['destination']).exists())
+
+    def test_a_supported_upmix_with_mix_is_still_made(self):
+        clips = [make_tracks_clip(self.folder / 'ok-a.mkv', [('ac3', 'stereo', 2)], 4), make_tracks_clip(self.folder / 'ok-b.mkv', [('ac3', '5.1', 6)], 5)]
+        job = {'sources': [str(c) for c in clips], 'destination': str(self.folder / 'ok-out.mkv'), 'trims': [{}, {}], 'speakers': 'mix', 'acceptDetailLoss': True}
+        checked = pick(printed_lines(worker.run_join_check, dict(job), self.folder), 'MEEDYA_JOIN_CHECK=')
+        option = next(o for o in checked['options'] if o['reference'] == worker.LOSSLESS_AUDIO)
+        job.update(convertAudioTo=option['reference'], acceptedLosses=sorted({i['id'] for i in checked['losses']} | {i['id'] for i in option['losses']}))
+        lines = printed_lines(worker.run_join_job, job, self.folder)
+        self.assertTrue(Path(job['destination']).exists(), pick(lines, 'MEEDYA_JOIN_REFUSED='))
+
+
 if __name__ == '__main__':
     unittest.main()

@@ -28535,6 +28535,18 @@ SPEAKERS = {
     '6.1': ('FL', 'FR', 'FC', 'LFE', 'BC', 'SL', 'SR'),
     '7.1': ('FL', 'FR', 'FC', 'LFE', 'BL', 'BR', 'SL', 'SR'),
 }
+# The speaker pairs FFmpeg's surround filter cannot upmix, as (from, to) layout names (D-588). Found by trying every pair with
+# `surround=chl_in=FROM:chl_out=TO:win_size=4096` on 27 December 2026 on both the Plus FFmpeg 9.1 and the LGPL FFmpeg 9.1 (the same 53 pairs failed on
+# both, each with "Unsupported upmix"). A mono track is made stereo first, so mono is judged as stereo.
+SURROUND_UNSUPPORTED_UPMIXES = frozenset({
+    ('3.0(back)', '4.0'), ('3.0(back)', 'quad'), ('3.0(back)', 'quad(side)'), ('3.0(back)', '3.1'), ('3.0(back)', '5.0'), ('3.0(back)', '5.0(side)'),
+    ('3.0(back)', '4.1'), ('3.0(back)', '5.1'), ('3.0(back)', '5.1(side)'), ('3.0(back)', '6.1'), ('3.0(back)', '7.1'), ('4.0', '5.0'), ('4.0',
+    '5.0(side)'), ('4.0', '4.1'), ('4.0', '5.1'), ('4.0', '5.1(side)'), ('4.0', '6.1'), ('4.0', '7.1'), ('quad', '5.0'), ('quad', '5.0(side)'),
+    ('quad', '4.1'), ('quad', '5.1'), ('quad', '5.1(side)'), ('quad', '6.1'), ('quad', '7.1'), ('quad(side)', '5.0'), ('quad(side)', '5.0(side)'),
+    ('quad(side)', '4.1'), ('quad(side)', '5.1'), ('quad(side)', '5.1(side)'), ('quad(side)', '6.1'), ('quad(side)', '7.1'), ('3.1', '5.0'), ('3.1',
+    '5.0(side)'), ('3.1', '4.1'), ('3.1', '5.1'), ('3.1', '5.1(side)'), ('3.1', '6.1'), ('3.1', '7.1'), ('5.0', '5.1'), ('5.0', '5.1(side)'), ('5.0',
+    '6.1'), ('5.0', '7.1'), ('5.0(side)', '5.1'), ('5.0(side)', '5.1(side)'), ('5.0(side)', '6.1'), ('4.1', '5.1'), ('4.1', '5.1(side)'), ('4.1',
+    '6.1'), ('4.1', '7.1'), ('5.1', '6.1'), ('5.1(side)', '6.1'), ('6.1', '7.1')})
 # FFmpeg's upmix filter returns sound this many samples late. Padding and trimming cancels it.
 # Samples of delay the surround filter adds; padding at the start and trimming it again cancels the delay.
 SURROUND_DELAY = 2048
@@ -28638,6 +28650,10 @@ def speaker_filter(source, target, mode):
     if count == 1:
         # Do that.
         before, old = 'aresample=ochl=stereo,', 'stereo'
+    # FFmpeg's surround filter cannot upmix every pair: say so now, in plain words, so the choice is not offered and no raw FFmpeg error appears (D-588).
+    if (old, new) in SURROUND_UNSUPPORTED_UPMIXES:
+        # Refuse, naming the pair.
+        raise ValueError(f'Unsupported upmix {old} to {new}: FFmpeg cannot mix these speakers. Choose to keep the speakers as they are instead.')
     # Pad at the start, upmix with the surround filter, trim the delay, then fix the timestamps.
     return (f'{before}apad=pad_len={SURROUND_DELAY},surround=chl_in={old}:chl_out={new}:win_size=4096,'
             f'atrim=start_sample={SURROUND_DELAY},asetpts=PTS-({SURROUND_DELAY}/SR/TB)')
