@@ -69,6 +69,24 @@ class PairingHeadingTests(unittest.TestCase):
         self.assertEqual((checked[0]['kind'], checked[0]['languageName']), ('Sound', 'Hebrew'))
         self.assertEqual(checked[0]['check'], 'Clips 1 and 2 have no Hebrew sound, so their English sound is used.')
 
+    def test_every_row_and_every_real_choice_carries_its_roles(self):
+        """D-573: the app compares roles, so the worker sends them (none for the 'no track' choice)."""
+        for row in self.table:
+            self.assertIsInstance(row['roles'], list)
+            for cell in row['cells']:
+                for choice in cell['choices']:
+                    self.assertEqual('roles' in choice, choice['index'] >= 0, choice)
+
+    def test_a_clip_that_supplies_the_language_for_another_purpose_gets_the_worker_sentence_and_roles_that_show_it(self):
+        main = per_track.track('ac3', 1, 'eng', **AC3)
+        commentary = dict(per_track.track('ac3', 2, 'eng', **AC3), disposition={'comment': 1})
+        movies = [per_track.movie(main, commentary), per_track.movie(per_track.track('ac3', 1, 'eng', **AC3))]
+        rows = worker.suggest_layout(movies, [Fraction(5000), Fraction(35)])
+        table = worker.pairing_table([Path('film.mkv'), Path('trailer.mkv')], movies, rows)['rows']
+        row = next(row for row in table if row['roles'] == ['comment'])
+        self.assertEqual(row['check'], 'Clip 2 uses English sound with a different purpose (none marked).')
+        self.assertEqual(row['cells'][1]['choices'][-1]['roles'], [])
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -7,7 +7,8 @@
 // tests/join_review_layout_check.swift can run every case with no window. JoinReviewWindow.swift (step A5) draws what this decides.
 //
 // The rules (the owner's answers of 26-27 December 2026, D-562 and D-563):
-//   * A row is "Please check" (listed first, open) when a clip supplies a different language from the output track, when the person
+//   * A row is "Please check" (listed first, open) when a clip supplies a different language or role (commentary, hearing impaired, forced...)
+//     from the output track, when the person
 //     changed the answer, or when the worker recommends nothing. Every other row is "Looks right" and is folded into one line with Show.
 //   * A row the person changed stays in "Please check" until the window closes, so it does not jump away under their pointer.
 //   * Folding never removes a question or changes an answer (D-522): the folded rows keep their menus and their real track numbers.
@@ -21,6 +22,8 @@ struct ReviewChoice: Equatable {
     var index: Int
     /// The worker's words: "<track number> · <language code> · <format> · <title> · <roles>", or "Silence" / "Empty track".
     var label: String
+    /// The track's roles ("comment", "hearing_impaired", ...), or nil when the worker did not say (then only the language is compared).
+    var roles: [String]? = nil
 }
 
 /// One clip's menu of one output track.
@@ -57,6 +60,8 @@ struct ReviewRow: Equatable, Identifiable {
     var sourceTrack: Int
     /// How many subtitles the track holds when the file says so.
     var subtitleCount: Int? = nil
+    /// The output track's own roles, or nil when the worker did not say.
+    var roles: [String]? = nil
     /// The clips' names, for the VoiceOver words.
     var clipNames: [String]
     /// One menu for each clip.
@@ -165,6 +170,8 @@ enum JoinReviewLayout {
         var lacking: [(clip: Int, supplies: String)] = []
         var differing: [(clip: Int, supplies: String)] = []
         var silent: [Int] = []
+        // A clip that supplies the right language for another purpose (commentary, hearing impaired...), grouped by what it supplies (D-573).
+        var purposes: [(clip: Int, language: String, roles: [String])] = []
         for clip in row.cells.indices {
             guard let chosen = choice(row: row, clip: clip, picked: picked(clip)) else { continue }
             if chosen.index < 0 {
@@ -173,7 +180,13 @@ enum JoinReviewLayout {
                 continue
             }
             let supplied = code(of: chosen).lowercased()
-            if wanted.isEmpty || wanted == "und" || supplied == wanted { continue }
+            if wanted.isEmpty || wanted == "und" || supplied == wanted {
+                // The same language: still worth a look when the role differs and the worker said both.
+                if supplied == wanted, let rowRoles = row.roles, let roles = chosen.roles, Set(roles) != Set(rowRoles) {
+                    purposes.append((clip, languageWords(code: code(of: chosen)), roles))
+                }
+                continue
+            }
             let hasOwn = row.cells[clip].choices.contains { $0.index >= 0 && code(of: $0).lowercased() == wanted }
             let name = languageWords(code: code(of: chosen))
             if hasOwn { differing.append((clip, name)) } else { lacking.append((clip, name)) }
@@ -191,6 +204,16 @@ enum JoinReviewLayout {
         if !differing.isEmpty {
             let names = clipList(differing.map(\.clip))
             sentences.append("\(names) \(differing.count == 1 ? "uses" : "use") a different language here, not \(language).")
+        }
+        // One sentence for each different purpose, in the order of its first clip.
+        var seen: [Set<String>] = []
+        for found in purposes {
+            let key = Set(found.roles)
+            guard !seen.contains(key) else { continue }
+            seen.append(key)
+            let same = purposes.filter { Set($0.roles) == key }
+            let words = found.roles.map { $0.replacingOccurrences(of: "_", with: " ") }.joined(separator: ", ")
+            sentences.append("\(clipList(same.map(\.clip))) \(same.count == 1 ? "uses" : "use") \(found.language) \(thing) with a different purpose (\(words.isEmpty ? "none marked" : words)).")
         }
         if !silent.isEmpty {
             let names = clipList(silent)

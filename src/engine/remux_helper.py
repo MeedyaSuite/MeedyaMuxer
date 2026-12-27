@@ -28739,7 +28739,8 @@ def clip_list_words(numbers):
 # (D-562). Inputs: the probe dicts, all rows, this row's position, the row and its template track. Output: a dict of: outputNumber and outputCount
 # (the video counts as track 1, so the numbers match a player's), sourceClip and sourceTrack (counted from 1), kind ('Sound' or 'Subtitles'),
 # language (the code), languageName (in full), isDefault, isForced, title, subtitleCount (from the file's own statistics tag, or None) and
-# check (one sentence when a clip supplies a different language or role from the output track, else None).
+# check (one sentence when a clip supplies a different language or role from the output track, else None) and roles (the output track's roles,
+# such as 'comment', as a list; the app compares them with each choice's roles, D-573).
 def pairing_headings(movies, rows, position, row, template):
     # The output tracks: the pictures first, then the rows.
     videos = sum(1 for track in movies[0]['streams'] if track['codec_type'] == 'video')
@@ -28784,7 +28785,7 @@ def pairing_headings(movies, rows, position, row, template):
             'languageName': english_language_name(language), 'isDefault': bool(template.get('disposition', {}).get('default')),
             'isForced': bool(template.get('disposition', {}).get('forced')), 'title': user_tags(template).get('title', ''),
             'subtitleCount': int(counted) if row['type'] == 'subtitle' and str(counted or '').isdigit() else None,
-            'check': ' '.join(sentences) or None}
+            'check': ' '.join(sentences) or None, 'roles': list(row['purpose'][2])}
 
 
 # Describe the suggested pairing for the app's table.
@@ -28812,7 +28813,7 @@ def pairing_table(sources, movies, rows):
                        # ...and its choices: the empty choice first...
                        'choices': [{'index': -1, 'label': empty}] + [
                            # ...then every track of the same type in that clip.
-                           {'index': t['index'], 'label': track_name(t)}
+                           {'index': t['index'], 'label': track_name(t), 'roles': list(track_purpose(t)[2])}
                            for t in movie['streams'] if t['codec_type'] == row['type']]}
                       for cell, movie in zip(row['cells'], movies)]})
     # The clip file names and the rows.

@@ -9,5 +9,6 @@
 **Where:** `JoinReviewLayout.swift` (the please-check rule) and `JoinReviewWindow.swift` (steps A4 and A5 of the plan); `tests/join_review_layout_check.swift`. Not yet reviewed, and no person has opened the window.
 **Refines:** [D-522](522-when-clips-differ-a-join-asks-its-questions-in-one-review-window.md), which still stand for everything else.
 **Supersedes:** none.
+**Refined by:** [D-573](573-a-row-of-the-join-review-is-please-check-when-a-clip-supplies-a-different-language-or-a-different-role-and-the-worker-sends-the-roles.md) (a row of the join review is Please check when a clip supplies a different language or a different role, and the worker sends the roles).
 
 **Issue:** [#722](https://github.com/MeedyaSuite/MeedyaMuxer/issues/722)

@@ -63,6 +63,9 @@ struct WorkerAppContractCheck {
                 check(row.title == want["title"] as? String, "row title")
                 check(row.subtitleCount == want["subtitleCount"] as? Int, "row subtitle count")
                 check(row.check == want["check"] as? String, "row check sentence")
+                check(row.roles == want["roles"] as? [String], "row roles")
+                check(zip(row.cells, (want["cells"] as? [[String: Any]]) ?? []).allSatisfy { cell, sent in
+                    zip(cell.choices, (sent["choices"] as? [[String: Any]]) ?? []).allSatisfy { $0.roles == $1["roles"] as? [String] } }, "choice roles")
             }
             var answers = JoinAnswers(options: [:])
             answers.rememberSoundHoles(found)

@@ -59,6 +59,8 @@ struct JoinCheck: Decodable {
         struct Choice: Decodable {
             let index: Int
             let label: String
+            /// The track's roles ("comment", "hearing_impaired", ...); empty when it has none, absent for "no track" and from an older worker.
+            let roles: [String]?
         }
         struct Cell: Decodable {
             let selected: Int
@@ -90,6 +92,8 @@ struct JoinCheck: Decodable {
             let subtitleCount: Int?
             /// The worker's own sentence for a row that needs a look; the window words its own from the answers now chosen, so it moves with them.
             let check: String?
+            /// The output track's own roles ("comment", ...); each choice's roles are compared with these (D-573). Absent from an older worker.
+            let roles: [String]?
         }
 
         // Clip names across the top of the pairing table.

@@ -68,8 +68,8 @@ enum JoinReviewBuilder {
                              languageCode: words.first ?? "", languageName: track.languageName, detail: words.count > 1 ? words[1] : "",
                              title: track.title ?? "", isDefault: track.isDefault ?? false, isForced: track.isForced ?? false,
                              sourceClip: track.template.first ?? 0, sourceTrack: track.sourceTrack ?? ((track.template.count > 1 ? track.template[1] : 0) + 1),
-                             subtitleCount: track.subtitleCount, clipNames: pairing.clips,
-                             cells: track.cells.map { cell in ReviewCell(suggested: cell.selected, choices: cell.choices.map { ReviewChoice(index: $0.index, label: $0.label) }) })
+                             subtitleCount: track.subtitleCount, roles: track.roles, clipNames: pairing.clips,
+                             cells: track.cells.map { cell in ReviewCell(suggested: cell.selected, choices: cell.choices.map { ReviewChoice(index: $0.index, label: $0.label, roles: $0.roles) }) })
         }
     }
 

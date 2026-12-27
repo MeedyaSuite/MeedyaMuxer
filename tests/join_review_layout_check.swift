@@ -51,6 +51,26 @@ struct JoinReviewLayoutCheck {
         // A clip that has the language but is set to another.
         check(JoinReviewLayout.check(row: rows[2], picked: { $0 == 2 ? 1 : nil }).contains("Clip 3 uses a different language here, not Hebrew."), "a different language is said")
 
+        // D-573: a film with English main sound and English commentary, and a trailer with one English track. The commentary row is "Please check"
+        // because the trailer supplies its main sound there; the main row looks right.
+        let film = [ReviewChoice(index: -1, label: "Silence"), ReviewChoice(index: 1, label: "2 · eng · Dolby Digital 5.1", roles: []),
+                    ReviewChoice(index: 2, label: "3 · eng · Stereo · Commentary", roles: ["comment"])]
+        let trailer = [ReviewChoice(index: -1, label: "Silence"), ReviewChoice(index: 1, label: "2 · eng · Dolby Digital 5.1", roles: [])]
+        func twoClips(_ id: Int, _ roles: [String]?, _ filmPick: Int) -> ReviewRow {
+            ReviewRow(id: id, type: "audio", outputNumber: id + 2, outputCount: 3, languageCode: "eng", detail: "", sourceClip: 0, sourceTrack: filmPick + 1, roles: roles,
+                      clipNames: ["film.mkv", "trailer.mkv"],
+                      cells: [ReviewCell(suggested: filmPick, choices: film), ReviewCell(suggested: 1, choices: trailer)])
+        }
+        let sameLanguage = [twoClips(0, [], 1), twoClips(1, ["comment"], 2)]
+        let groupsRoles = JoinReviewLayout.groups(rows: sameLanguage, picked: noPick, recommends: allRecommended, touched: [])
+        check(groupsRoles.pleaseCheck == [1] && groupsRoles.looksRight == [0], "same language, different role: \(groupsRoles)")
+        check(JoinReviewLayout.check(row: sameLanguage[1], picked: { _ in nil }) == "Clip 2 uses English sound with a different purpose (none marked).",
+              "the role sentence: \(JoinReviewLayout.check(row: sameLanguage[1], picked: { _ in nil }))")
+        check(JoinReviewLayout.check(row: sameLanguage[0], picked: { _ in nil }).isEmpty, "the main row has no sentence")
+        // A worker that does not send roles is judged on language alone, as before.
+        let noRoles = [twoClips(0, nil, 1), twoClips(1, nil, 2)]
+        check(JoinReviewLayout.groups(rows: noRoles, picked: noPick, recommends: allRecommended, touched: []).pleaseCheck.isEmpty, "no roles sent: language only")
+
         // A row the person changed stays in please-check, even when it now looks right.
         let touched = JoinReviewLayout.groups(rows: rows, picked: noPick, recommends: allRecommended, touched: [0])
         check(touched.pleaseCheck == [0, 2], "a changed row stays where it is: \(touched.pleaseCheck)")
