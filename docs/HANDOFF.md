@@ -32,6 +32,7 @@ Written 27 December 2026, evening. "Reported" means an earlier session said so a
 
 - Step 1 (D-584, #741): a join into MKV refuses PCM whose speaker layout MKV cannot state, early and in the job. Done on the branch.
 - Step 2 (D-585, #740a): the stated PCM layout is put back after temporary copies, for every output, in `stage_for_append` and `trim_join_clip`.
+- Step 3 (D-586, #736): PCM tracks naming the same speakers differently agree in a join (unstated or stated 5.0/5.1/7.1; 5.1 with 5.1(side); 5.0 with 5.0(side)); an exact match is taken first.
 
 ## What each review round found and fixed (Opus, same company's AI)
 

@@ -413,14 +413,32 @@ class StatedPcmMeetsUnstatedPcmTests(unittest.TestCase):
                 self.assertFalse(out.exists())
 
     def test_signature_leniency_only_for_guessed_layouts(self):
-        """join_signatures_agree: unstated agrees with 5.1 and 7.1 (what a player guesses) but not with 7.1(wide), 5.1(side) or 3.0; only PCM."""
+        """join_signatures_agree (D-586): unstated agrees with 5.0, 5.1 and 7.1 (what a player guesses) but not with 7.1(wide), 5.0(side), 5.1(side) or 3.0;
+        two stated layouts agree when they are in the same row of PCM_GUESSED_RIGHT_LAYOUTS; only PCM."""
         base = {'codec_type': 'audio', 'codec_name': 'pcm_s24le', 'sample_rate': '48000'}
         agree = worker.join_signatures_agree
-        for layout, channels, expected in (('5.1', 6, True), ('7.1', 8, True), ('7.1(wide)', 8, False), ('3.0', 3, False), ('5.1(side)', 6, False)):
+        for layout, channels, expected in (('5.0', 5, True), ('5.1', 6, True), ('7.1', 8, True), ('7.1(wide)', 8, False), ('3.0', 3, False),
+                                           ('5.1(side)', 6, False), ('5.0(side)', 5, False), ('quad', 4, False)):
             stated = dict(base, channels=channels, channel_layout=layout)
             unstated = dict(base, channels=channels, channel_layout=None)
             self.assertEqual((agree(stated, unstated), agree(unstated, stated)), (expected, expected), layout)
+        # Two stated layouts: the same speakers under two names agree; different speakers of the same count do not; 3 and 4 channels never do.
+        for first, second, channels, expected in (('5.1', '5.1(side)', 6, True), ('5.0', '5.0(side)', 5, True), ('7.1', '7.1(wide)', 8, False),
+                                                  ('3.0', '3.0(back)', 3, False), ('3.0', '2.1', 3, False), ('quad', 'quad(side)', 4, False),
+                                                  ('5.1', '6.0', 6, False)):
+            one, two = dict(base, channels=channels, channel_layout=first), dict(base, channels=channels, channel_layout=second)
+            self.assertEqual((agree(one, two), agree(two, one)), (expected, expected), (first, second))
         self.assertFalse(agree(dict(base, codec_name='flac', channels=6, channel_layout='5.1'), dict(base, codec_name='flac', channels=6, channel_layout=None)))
+        self.assertFalse(agree(dict(base, codec_name='flac', channels=6, channel_layout='5.1'), dict(base, codec_name='flac', channels=6, channel_layout='5.1(side)')))
+
+    def test_exact_match_is_preferred_when_aligning_tracks(self):
+        """A clip with a stated 5.1 and an unstated 6-channel PCM track: each baseline track takes the track that says it exactly, not an error."""
+        def track(index, layout):
+            return {'index': index, 'codec_type': 'audio', 'codec_name': 'pcm_s24le', 'channels': 6, 'sample_rate': '48000', 'channel_layout': layout}
+        movie = {'streams': [track(0, None), track(1, '5.1')]}
+        baseline = [worker.join_track_signature(t) for t in (track(0, '5.1'), track(1, None))]
+        aligned = worker.align_join_tracks(Path('x.mov'), movie, baseline, quiet=True)
+        self.assertEqual([t['index'] for t in aligned['streams']], [1, 0])
 
 
 @unittest.skipUnless(per_track.READY, 'FFmpeg with the needed encoders and mkvmerge are required')
@@ -564,6 +582,64 @@ class TrimmedPcmKeepsItsLabelTests(unittest.TestCase):
         result = {'streams': [{'channel_layout': 'unknown'}]}
         worker.join_restore_pcm_layouts(result, [(source, 0)])
         self.assertEqual(result['streams'][0]['channel_layout'], '3.0')
+
+
+@unittest.skipUnless(per_track.READY, 'FFmpeg with the needed encoders and mkvmerge are required')
+class PcmFilmMeetsDolbyClipTests(unittest.TestCase):
+    """D-586 (#736): a film with PCM 5.1 and a clip with Dolby Digital 5.1 are joined in either order and with either one longer, in MOV and MP4."""
+
+    @classmethod
+    def setUpClass(cls):
+        folder = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(folder.cleanup)
+        cls.folder = Path(folder.name)
+
+    def run_join(self, name, clips, extension, answer):
+        """Check then run; (reason, out)."""
+        out = self.folder / f'{name}{extension}'
+        job = {'sources': [str(c) for c in clips], 'destination': str(out), 'trims': [{} for _ in clips], 'acceptDetailLoss': True}
+        lines = printed_lines(worker.run_join_check, dict(job), self.folder)
+        checked = pick(lines, 'MEEDYA_JOIN_CHECK=')
+        if not checked:
+            return str(pick(lines, 'MEEDYA_JOIN_REFUSED=')), out
+        option = next((o for o in checked['options'] if o['reference'] == answer), None)
+        if option is None:
+            return 'not offered: ' + str(checked.get('why') or checked.get('differences')), out
+        job['convertAudioTo'] = answer
+        job['acceptedLosses'] = sorted({i['id'] for i in checked['losses']} | {i['id'] for i in option['losses']})
+        done = printed_lines(worker.run_join_job, job, self.folder)
+        return (pick(done, 'MEEDYA_JOIN_REFUSED=') or {}).get('reason'), out
+
+    def test_pcm_film_and_dolby_clip_in_both_orders_and_lengths(self):
+        for extension in ('.mov', '.mp4'):
+            for film_first in (True, False):
+                for film_longer in (True, False):
+                    with self.subTest(extension=extension, film_first=film_first, film_longer=film_longer):
+                        name = f'film{extension.strip(".")}-{int(film_first)}{int(film_longer)}'
+                        film = make_tracks_clip(self.folder / f'{name}-film.mov', [('pcm_s24le', '5.1', 6)], 6 if film_longer else 4)
+                        clip = make_tracks_clip(self.folder / f'{name}-clip.mov', [('ac3', '5.1', 6)], 4 if film_longer else 6)
+                        clips = [film, clip] if film_first else [clip, film]
+                        reason, out = self.run_join(name, clips, extension, worker.LOSSLESS_AUDIO)
+                        self.assertTrue(out.exists(), reason)
+                        track = next(t for t in worker.join_probe(out)['streams'] if t['codec_type'] == 'audio')
+                        self.assertTrue(str(track['codec_name']).startswith('pcm_'))
+                        self.assertEqual(track['channels'], 6)
+
+    def test_unstated_five_zero_pcm_with_stated_five_zero_mov(self):
+        """PCM 5.0 from an MKV (no layout stated) joined with PCM 5.0 from a MOV (stated), in both orders, is made."""
+        for extension in ('.mov', '.mp4'):
+            for first_stated in (True, False):
+                with self.subTest(extension=extension, first_stated=first_stated):
+                    name = f'five{extension.strip(".")}{int(first_stated)}'
+                    stated = make_tracks_clip(self.folder / f'{name}-stated.mov', [('pcm_s24le', '5.0', 5)], 4)
+                    unstated = make_tracks_clip(self.folder / f'{name}-unstated.mkv', [('pcm_s24le', '5.0', 5)], 5)
+                    out = self.folder / f'{name}-out{extension}'
+                    clips = [stated, unstated] if first_stated else [unstated, stated]
+                    job = {'sources': [str(c) for c in clips], 'destination': str(out), 'trims': [{}, {}], 'acceptDetailLoss': True}
+                    checked = pick(printed_lines(worker.run_join_check, dict(job), self.folder), 'MEEDYA_JOIN_CHECK=')
+                    self.assertTrue(checked is not None and checked['ready'], checked)
+                    lines = printed_lines(worker.run_join_job, job, self.folder)
+                    self.assertTrue(out.exists(), pick(lines, 'MEEDYA_JOIN_REFUSED='))
 
 
 if __name__ == '__main__':

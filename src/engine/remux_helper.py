@@ -1754,10 +1754,10 @@ def verify_metadata(before, after, verify_fallbacks_separately=False, quantize_b
                 if output.get(field) == {1: 'mono', 2: 'stereo'}.get(source.get('channels')):
                     # Skip: mono or stereo named by the output is not a change.
                     continue
-                # MP4 and MOV must name surround PCM. The standard name keeps every channel in order.
+                # MP4 and MOV must name surround PCM. The standard name keeps every channel in order (5.0, 5.1 and 7.1, D-586).
                 if (str(source.get('codec_name', '')).startswith('pcm_')
-                        and output.get(field) == {6: '5.1', 8: '7.1'}.get(source.get('channels'))):
-                    # Skip: the standard name of 5.1 or 7.1 is not a change.
+                        and output.get(field) == PCM_UNSTATED_MEANS.get(source.get('channels'))):
+                    # Skip: the standard name of 5.0, 5.1 or 7.1 is not a change.
                     continue
             # A coded track (AC-3, E-AC-3, DTS) whose Matroska header names no layout: the sound itself says it, and MP4 reads it
             # back from there ("5.1(side)"). The source stated nothing, so nothing is lost while the channel count is the same.
@@ -31649,8 +31649,14 @@ def verify_decoded_sync(source, original, mix, output, position, written, folder
             f'{abs(float(Fraction(worst, rate))) * 1000:.1f} ms out (limit 2 ms).')
 
 
-# join_signatures_agree: True when two track signatures are equal, or are PCM sound equal except that one states no speaker layout and the other
-# states the plain 5.1 (6 channels) or 7.1 (8 channels) a player guesses (R1 of the review of D-583). Inputs: two signature dicts. Output: bool. No side effects.
+# The one layout a player picks for PCM that states none, by channel count (D-586): stated 5.0, 5.1 or 7.1 agrees with unstated PCM of that size.
+PCM_UNSTATED_MEANS = {5: '5.0', 6: '5.1', 8: '7.1'}
+
+
+# join_signatures_agree: True when two track signatures are equal, or are PCM sound equal except for how the speakers are named (D-586): one side states
+# no layout and the other states the layout a player guesses for that many channels (5.0, 5.1, 7.1; R1 of the review of D-583), or both state
+# layouts from the same row of PCM_GUESSED_RIGHT_LAYOUTS (5.1 and 5.1(side), 5.0 and 5.0(side): the same channels in the same order). Never 7.1(wide),
+# 5.1(side) against unstated, or 3 and 4 channel layouts. Inputs: two signature dicts. Output: bool. No side effects.
 def join_signatures_agree(actual, expected):
     # Equal signatures agree.
     if actual == expected:
@@ -31663,8 +31669,12 @@ def join_signatures_agree(actual, expected):
         return False
     # The two layouts.
     pair = (actual['channel_layout'], expected['channel_layout'])
+    # Both state a layout: the same row of the table of layouts a player gets right, so the same speakers under another name (D-586).
+    if None not in pair:
+        # Both in the one row for this channel count.
+        return all(layout in PCM_GUESSED_RIGHT_LAYOUTS.get(actual.get('channels'), ()) for layout in pair)
     # One side states nothing and the other states the layout a player guesses for this many channels (R1).
-    return any(none is None and stated in {6: ('5.1',), 8: ('7.1',)}.get(actual.get('channels'), ()) for none, stated in (pair, pair[::-1]))
+    return any(none is None and stated == PCM_UNSTATED_MEANS.get(actual.get('channels')) for none, stated in (pair, pair[::-1]))
 
 
 # Match tracks across clips even if their container order is different.
@@ -31673,8 +31683,8 @@ def align_join_tracks(source, movie, baseline, quiet=False):
     tracks = movie['streams']
     # Each track's comparable signature (see join_track_signature).
     signatures = [join_track_signature(track) for track in tracks]
-    # The clip already has the same tracks in the same order as the first clip.
-    if all(join_signatures_agree(a, b) for a, b in zip(signatures, baseline)) and len(signatures) == len(baseline):
+    # The clip already has the same tracks in the same order as the first clip, word for word (a track that only agrees may sit in another's place, D-586).
+    if signatures == baseline:
         # Nothing to rearrange: use the clip as it is.
         return movie
     # A different number of tracks can never be matched one to one.
@@ -31687,6 +31697,12 @@ def align_join_tracks(source, movie, baseline, quiet=False):
     for slot, expected in enumerate(baseline, 1):
         # Tracks of this clip whose signature equals the wanted one.
         matches = [track for track, actual in zip(tracks, signatures) if join_signatures_agree(actual, expected)]
+        # Exactly one track says it in the very words of the wanted signature: that one, before any that only agrees (D-586).
+        exact = [track for track, actual in zip(tracks, signatures) if actual == expected]
+        # One exact match settles it.
+        if len(matches) > 1 and len(exact) == 1:
+            # Take it.
+            matches = exact
         # Paired clips are already in output order, even when two tracks look alike.
         if len(matches) > 1 and join_signatures_agree(signatures[slot - 1], expected):
             # Take the track in the same position, which keeps paired tracks in the order they were paired in.
@@ -31715,6 +31731,10 @@ def align_join_tracks(source, movie, baseline, quiet=False):
     if len({track['index'] for track in aligned}) != len(tracks):
         # Refuse: the match is not one to one.
         raise ValueError(f'{source.name} does not have a one-to-one match to the first clip’s tracks.')
+    # The tracks that only agree are already in the first clip's order: nothing was rearranged, so nothing is said.
+    if all(a is b for a, b in zip(aligned, tracks)):
+        # Use the clip as it is.
+        return movie
     # Say nothing when the caller asked for quiet (for example when it is checking only).
     if not quiet:
         # Tell the user that the clip's tracks are being matched to the first clip's order.
