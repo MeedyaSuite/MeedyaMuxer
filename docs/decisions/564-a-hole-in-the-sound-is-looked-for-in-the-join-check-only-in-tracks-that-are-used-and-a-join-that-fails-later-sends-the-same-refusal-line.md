@@ -9,6 +9,8 @@
 **Where:** `packet_sound_holes`, `sound_hole_in_packets`, `check_join_sound_holes`, `join_used_sound_tracks`, `sound_hole_sentence`, `run_join_check`, `run_join_job`, `join_refusal_line` in `src/engine/remux_helper.py`; `tests/test_join_sound_hole_check.py`, `tests/test_join_job_refusal_line.py`. The app must carry `soundHoleFacts` between checks and read the run-time refusal line (build 110 app steps).
 **Refines:** [D-535](535-joining-gets-a-check-clips-button-that-runs-the-join-check-without-starting.md), [D-539](539-a-refused-join-shows-a-box-in-the-joining-tab-with-an-icon-the-reason-and-fitting-buttons.md) and [D-523](523-choose-mkv-switches-output-to-mkv-and-re-checks-at-once.md) (no new automatic checks; the box and button are reused unchanged).
 **Supersedes:** none.
+**Refined by:** [D-575](575-a-fault-inside-the-helper-is-sent-to-the-app-with-a-plain-reason-not-the-errors-own-text.md) (a fault inside the helper is sent to the app with a plain reason, not the error's own text).
+**Refined by:** [D-574](574-the-join-job-ignores-sound-hole-results-carried-in-the-job-and-reads-the-sound-itself.md) (the join job ignores sound-hole results carried in the job and reads the sound itself).
 **Refined by:** [D-566](566-everything-that-stops-a-join-is-listed-at-once-by-the-same-code-in-check-clips-the-review-window-and-the-start-of-the-job.md) (everything that stops a join is listed at once, by one function).
 
 **Issue:** [#723](https://github.com/MeedyaSuite/MeedyaMuxer/issues/723)

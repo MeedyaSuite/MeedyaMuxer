@@ -113,6 +113,24 @@ class SoundHoleCheckTests(unittest.TestCase):
         movie = worker.join_probe(pcm)
         worker.check_join_sound_holes([pcm], [movie], [None])
 
+    def test_the_job_ignores_a_stale_no_hole_fact_carried_in_the_job(self):
+        """D-574: a carried 'no hole' result for a file of the same size and time must not stop the real join from looking."""
+        sources = [self.good, self.holey]
+        stale = [dict(worker.sound_hole_facts_of(path), path=str(Path(path).resolve()), holes={'1': None, '2': None}) for path in sources]
+        # The check may use it (that is what it is for): the hole is not seen.
+        answer, refusal, text = self.check(sources, '.mov', soundHoleFacts=stale)
+        self.assertIsNone(refusal, text[-800:])
+        # The job reads the sound itself and refuses.
+        job = {'sources': [str(path) for path in sources], 'destination': str(self.folder / 'job.mov'), 'soundHoleFacts': stale}
+        with patch.object(worker, 'start_run_log', return_value=(self.folder / 'x.log', None)), patch.object(worker, 'close_run_log'), \
+                patch.object(worker, 'report_failure'), patch.object(worker, 'RUN_TOKEN', None), \
+                patch.object(worker.job_control, 'staging', side_effect=AssertionError('a working folder was made')), \
+                patch('sys.stdout', new_callable=io.StringIO) as printed:
+            with self.assertRaises(SystemExit):
+                worker.run_join_job(job)
+        line = next(l for l in printed.getvalue().splitlines() if l.startswith('MEEDYA_JOIN_REFUSED='))
+        self.assertIn('has a hole', json.loads(line.split('=', 1)[1])['reason'])
+
 
 if __name__ == '__main__':
     unittest.main()

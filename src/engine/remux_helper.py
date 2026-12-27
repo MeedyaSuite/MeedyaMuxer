@@ -35488,8 +35488,9 @@ def join_lossless_blockers(job, sources, movies, extension, trims=None):
 # serves Check Clips, the review window's data (both through run_join_check) and the start of the job, so they cannot disagree. Inputs: the
 # job, the sources (television recordings already copied), each clip's (start, end), the output extension and whether the job trims one
 # clip, and facts_out: None or a dict that receives 'soundHoleFacts' (what was read about holes, for the app to carry back). Output: (list of join_blocker items, the probe dicts or None when a file could not be read). It stops early only when a file cannot
-# be read, and still names every unreadable file. Side effects: runs ffprobe (read only) and shows each clip name as progress.
-def join_blockers(job, sources, trims, extension, trimming=False, facts_out=None):
+# be read, and still names every unreadable file. `use_carried` is False at the start of the job: hole results carried in the job are ignored and
+# the sound is read again (D-574). Side effects: runs ffprobe (read only) and shows each clip name as progress.
+def join_blockers(job, sources, trims, extension, trimming=False, facts_out=None, use_carried=True):
     # What is found, in order.
     problems = []
     # Each clip's own problems, the differences between clips, and unreadable files.
@@ -35550,7 +35551,7 @@ def join_blockers(job, sources, trims, extension, trimming=False, facts_out=None
             # Look.
             try:
                 # The results for this clip travel back with the others.
-                facts.extend(check_join_sound_holes([source], [movie], [wanted], job.get('soundHoleFacts'), progress))
+                facts.extend(check_join_sound_holes([source], [movie], [wanted], job.get('soundHoleFacts') if use_carried else None, progress))
             # A hole.
             except ValueError as error:
                 # Named with its clip, and offered MKV by its own words.
@@ -35574,10 +35575,10 @@ def join_blockers(job, sources, trims, extension, trimming=False, facts_out=None
 
 
 # require_joinable: probes the clips and refuses with ALL the blockers at once (D-566). Inputs: as join_blockers. Output: the probe dicts.
-# Errors: JoinBlocked carrying every blocker (its message is the one reason when there is one). Side effects: as join_blockers.
-def require_joinable(job, sources, trims, extension, trimming=False, facts_out=None):
+# Errors: JoinBlocked carrying every blocker (its message is the one reason when there is one). `use_carried` as in join_blockers. Side effects: as join_blockers.
+def require_joinable(job, sources, trims, extension, trimming=False, facts_out=None, use_carried=True):
     # Find everything.
-    problems, movies = join_blockers(job, sources, trims, extension, trimming, facts_out)
+    problems, movies = join_blockers(job, sources, trims, extension, trimming, facts_out, use_carried)
     # Anything: refuse with the list.
     if problems:
         # One error that holds them all.
@@ -37256,6 +37257,10 @@ def join_refusal_kind(error, message):
 # the join, each {reason, kind, clip, track, fixes} (D-566); a refusal with one cause has one item. A join run (not a check) passes the run token,
 # which goes in front of the JSON as it does on the other protocol lines (#719, D-564).
 def join_refusal_line(error, extension, token=None):
+    # A fault inside the helper (a missing key, a wrong type, a failed tool) has no plain message of its own: its text would read as "'streams'".
+    if not getattr(error, 'blockers', None) and isinstance(error, INTERNAL_FAULTS):
+        # One plain reason; the details are in the Run Log (report_failure writes them).
+        error = ValueError(INTERNAL_FAULT_REASON)
     # Every blocker: the ones the error carries, or the error itself as the only one (D-566).
     blockers = getattr(error, 'blockers', None) or [join_blocker(error, extension, error=error)]
     # The plain message, cleaned like any other line the engine prints.
@@ -37263,6 +37268,12 @@ def join_refusal_line(error, extension, token=None):
     # The line, JSON on a single line (json.dumps never writes a newline); the old fields stay so an older app still works.
     return 'MEEDYA_JOIN_REFUSED=' + (f'{token}:' if token else '') + json.dumps({
         'reason': message, 'kind': blockers[0]['kind'], 'useMKV': any('useMKV' in item['fixes'] for item in blockers), 'blockers': blockers})
+
+
+# INTERNAL_FAULTS: the kinds of error that mean the helper itself went wrong, not that the clips or the settings cannot be joined (D-575).
+# INTERNAL_FAULT_REASON: what the person is told instead of the error's own text.
+INTERNAL_FAULTS = (LookupError, TypeError, AttributeError, StopIteration, ArithmeticError, AssertionError, NameError, subprocess.SubprocessError)
+INTERNAL_FAULT_REASON = 'The helper hit an unexpected problem. See the Run Log.'
 
 
 # SECRET_OPTION_WORDS: option names that may hold a key, a token, a PIN or a password; their values are never written to a log line (D-561).
@@ -38786,7 +38797,8 @@ def run_join_job(job, nested=False, staged=False, batch=False):
         # Everything that stops the join is found now, before any working copy exists, by the same code as Check Clips (D-566).
         # What was read about holes in the sound, so the look inside the working folder reads only what changed.
         read_holes = {}
-        movies = require_joinable(job, sources, trims, extension, trimming=len(sources) == 1, facts_out=read_holes)
+        # The job is the last guard (D-564): it reads the sound itself and trusts no hole result carried in the job (D-574).
+        movies = require_joinable(job, sources, trims, extension, trimming=len(sources) == 1, facts_out=read_holes, use_carried=False)
         # What each clip is, in the pane and the file (D-561).
         for line in ['Clips:', *join_clip_fact_lines(sources, movies)]:
             # To the pane and the file.

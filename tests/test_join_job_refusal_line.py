@@ -60,6 +60,15 @@ class JobRefusalLineTests(unittest.TestCase):
         lines, _ = self.run_failing(ValueError('Choose MKV output.'), token='abc123')
         self.assertTrue(lines[0].startswith(MARK + 'abc123:'))
 
+    def test_an_internal_fault_gives_a_plain_reason_not_the_errors_own_text(self):
+        for error in (KeyError('streams'), IndexError('list index out of range'), TypeError('bad operand')):
+            lines, exited = self.run_failing(error)
+            self.assertEqual(exited, 1)
+            payload = json.loads(lines[0][len(MARK):])
+            self.assertEqual(payload['reason'], 'The helper hit an unexpected problem. See the Run Log.')
+            self.assertEqual(payload['blockers'][0]['reason'], payload['reason'])
+            self.assertNotIn('streams', lines[0])
+
     def test_a_stopped_job_sends_none(self):
         lines, exited = self.run_failing(KeyboardInterrupt())
         self.assertEqual(lines, [])
