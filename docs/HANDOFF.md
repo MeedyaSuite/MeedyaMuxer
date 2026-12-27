@@ -2,6 +2,8 @@
 
 Written 27 December 2026, evening. "Reported" means an earlier session said so and it was not checked again for this page.
 
+Note: this page is the b110 state. The older build-87 handoff text that `wip` (7adea2b1) carried was superseded and dropped in the consolidation merge (branch `consolidate-b110`).
+
 ## Summary
 
 - **Build 110 has NOT been made yet.** The notarisation profile `MWBMPartners-Notary` was missing when it was tried. The owner must re-create it themselves (see "Resume here").
