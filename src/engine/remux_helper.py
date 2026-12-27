@@ -29155,7 +29155,10 @@ def arrange_join_clip(number, sources, staged, movies, rows, folder, container='
     # Probe the result and number its tracks.
     result = mark_slots(probe_staged_clip(output, movie))
     # A copied PCM track keeps the speaker layout its MP4 or MOV source stated (S1 of the review of D-583).
-    join_restore_pcm_layouts(result, [(next(t for t in movie['streams'] if t['index'] == cell), position) for position, cell in copied.items()], container)
+    join_restore_pcm_layouts(result, [(next(t for t in movie['streams'] if t['index'] == cell), position) for position, cell in copied.items()]
+                             # Made silence has the planned layout, which the file states too (R1).
+                             + [(track, position) for position, track in enumerate(planned['streams']) if position not in copied and track['codec_type'] == 'audio'],
+                             container)
     # The number of tracks must equal the plan.
     if len(result['streams']) != len(planned['streams']):
         # Refuse.
@@ -31645,6 +31648,24 @@ def verify_decoded_sync(source, original, mix, output, position, written, folder
             f'{abs(float(Fraction(worst, rate))) * 1000:.1f} ms out (limit 2 ms).')
 
 
+# join_signatures_agree: True when two track signatures are equal, or are PCM sound equal except that one states no speaker layout and the other
+# states the plain 5.1 (6 channels) or 7.1 (8 channels) a player guesses (R1 of the review of D-583). Inputs: two signature dicts. Output: bool. No side effects.
+def join_signatures_agree(actual, expected):
+    # Equal signatures agree.
+    if actual == expected:
+        # Agree.
+        return True
+    # Only PCM sound that differs in the stated speaker layout alone can still agree.
+    if (actual.get('codec_type') != 'audio' or not str(actual.get('codec_name', '')).startswith('pcm_')
+            or {k: v for k, v in actual.items() if k != 'channel_layout'} != {k: v for k, v in expected.items() if k != 'channel_layout'}):
+        # Different.
+        return False
+    # The two layouts.
+    pair = (actual['channel_layout'], expected['channel_layout'])
+    # One side states nothing and the other states the layout a player guesses for this many channels (R1).
+    return any(none is None and stated in {6: ('5.1',), 8: ('7.1',)}.get(actual.get('channels'), ()) for none, stated in (pair, pair[::-1]))
+
+
 # Match tracks across clips even if their container order is different.
 def align_join_tracks(source, movie, baseline, quiet=False):
     # The probed tracks of this clip, in file order.
@@ -31652,7 +31673,7 @@ def align_join_tracks(source, movie, baseline, quiet=False):
     # Each track's comparable signature (see join_track_signature).
     signatures = [join_track_signature(track) for track in tracks]
     # The clip already has the same tracks in the same order as the first clip.
-    if signatures == baseline:
+    if all(join_signatures_agree(a, b) for a, b in zip(signatures, baseline)) and len(signatures) == len(baseline):
         # Nothing to rearrange: use the clip as it is.
         return movie
     # A different number of tracks can never be matched one to one.
@@ -31664,9 +31685,9 @@ def align_join_tracks(source, movie, baseline, quiet=False):
     # Go through the first clip's tracks, counting slots from 1 (the number the user sees).
     for slot, expected in enumerate(baseline, 1):
         # Tracks of this clip whose signature equals the wanted one.
-        matches = [track for track, actual in zip(tracks, signatures) if actual == expected]
+        matches = [track for track, actual in zip(tracks, signatures) if join_signatures_agree(actual, expected)]
         # Paired clips are already in output order, even when two tracks look alike.
-        if len(matches) > 1 and signatures[slot - 1] == expected:
+        if len(matches) > 1 and join_signatures_agree(signatures[slot - 1], expected):
             # Take the track in the same position, which keeps paired tracks in the order they were paired in.
             matches = [tracks[slot - 1]]
         # No track has the wanted signature: work out the closest one to explain why.
@@ -33315,8 +33336,9 @@ def stage_for_append(sources, staged, movies, scratch, release_cuts=False, quiet
         # Probe the staged copy with the join probe, which reads the facts the join compares.
         result = probe_staged_clip(output, movie)
         # The copy's tracks must still match the original ones by signature.
-        if [join_track_signature(t) for t in result['streams']] != [join_track_signature(t) for t in tracks]:
-            # Refuse: the copy changed the track parameters.
+        if (len(result['streams']) != len(tracks)
+                or not all(join_signatures_agree(join_track_signature(t), join_track_signature(o)) for t, o in zip(result['streams'], tracks))):
+            # Refuse: the copy changed the track parameters (a PCM layout the working copy cannot state still agrees, R1).
             raise ValueError(f'{source.name}: preparing the clip changed its track parameters.')
         # Pair the original and the copy's tracks.
         for old, new in zip(tracks, result['streams']):

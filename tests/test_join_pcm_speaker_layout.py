@@ -159,9 +159,9 @@ class PcmInMovAndMp4Tests(unittest.TestCase):
         lines = printed_lines(worker.run_join_job, job, self.folder)
         return (pick(lines, 'MEEDYA_JOIN_REFUSED=') or {}).get('reason'), out
 
-    def tone_order(self, path, channels):
+    def tone_order(self, path, channels, track=0):
         """For each output channel, which source channel's tone it carries (one tone per channel, 300 + 200 * n Hz)."""
-        raw = subprocess.run([worker.tool('ffmpeg'), '-v', 'error', '-i', str(path), '-t', '1', '-f', 'f32le', '-c:a', 'pcm_f32le', '-'],
+        raw = subprocess.run([worker.tool('ffmpeg'), '-v', 'error', '-i', str(path), '-map', f'0:a:{track}', '-t', '1', '-f', 'f32le', '-c:a', 'pcm_f32le', '-'],
                              capture_output=True, check=True).stdout
         import array
         import math
@@ -312,6 +312,115 @@ class UntouchedPcmKeepsItsLabelTests(unittest.TestCase):
         self.assertIsNone(worker.join_unstated_pcm_reason({'codec_name': 'pcm_s24le', 'channels': 3, 'channel_layout': '3.0'}))
         self.assertIsNone(worker.join_unstated_pcm_reason({'codec_name': 'pcm_s24le', 'channels': 6, 'channel_layout': None}))
         self.assertIsNone(worker.join_unstated_pcm_reason({'codec_name': 'ac3', 'channels': 3, 'channel_layout': None}))
+
+
+def make_tracks_clip(path, tracks, seconds=5):
+    """A clip with several sound tracks; `tracks` is a list of (codec, layout, channels). Each track's channel n carries a tone of 300 + 200 * n Hz."""
+    command = ['ffmpeg', '-v', 'error', '-nostdin', '-y', '-f', 'lavfi', '-i', f'testsrc2=s=160x120:r=25:d={seconds}']
+    for codec, layout, channels in tracks:
+        tones = '|'.join(f'0.2*sin(2*PI*{300 + 200 * n}*t)' for n in range(channels))
+        command += ['-f', 'lavfi', '-i', f'aevalsrc=exprs={tones}:s=48000:d={seconds}:c={layout}']
+    command += ['-map', '0:v'] + [part for i in range(len(tracks)) for part in ('-map', f'{i + 1}:a')]
+    command += ['-c:v', 'libx264', '-g', '25', '-pix_fmt', 'yuv420p', '-flags', '+cgop', '-color_range', 'tv', '-colorspace', 'bt709',
+                '-color_primaries', 'bt709', '-color_trc', 'bt709']
+    for i, (codec, _, _) in enumerate(tracks):
+        command += [f'-c:a:{i}', codec, f'-metadata:s:a:{i}', 'language=' + ('eng', 'fra', 'deu')[i]] + (['-b:a:%d' % i, '640k'] if codec in ('ac3', 'eac3') else [])
+    subprocess.run(command + [str(path)], check=True, capture_output=True)
+    return path
+
+
+@unittest.skipUnless(per_track.READY, 'FFmpeg with the needed encoders and mkvmerge are required')
+class StatedPcmMeetsUnstatedPcmTests(unittest.TestCase):
+    """R1: stated 5.1 and 7.1 PCM from MOV joins with silence, with unstated PCM from MKV (either order) and with PCM converted in the other clip."""
+
+    @classmethod
+    def setUpClass(cls):
+        folder = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(folder.cleanup)
+        cls.folder = Path(folder.name)
+        cls.helper = PcmInMovAndMp4Tests('test_each_layout_is_made_with_its_label_and_order')
+
+    def run_join(self, name, clips, extension, answer=None, layout=None):
+        """Join `clips` to `extension`; the (refusal reason, output path). `layout` is a plan for the sound rows, `answer` a conversion choice."""
+        out = self.folder / f'{name}{extension}'
+        job = {'sources': [str(c) for c in clips], 'destination': str(out), 'trims': [{} for _ in clips]}
+        if layout:
+            job['layout'] = layout
+        checked = pick(printed_lines(worker.run_join_check, dict(job), self.folder), 'MEEDYA_JOIN_CHECK=')
+        losses = {i['id'] for i in checked['losses']}
+        if answer is not None:
+            option = next((o for o in checked['options'] if o['reference'] == answer), None)
+            if option is None:
+                return 'not offered', out
+            job['convertAudioTo'] = answer
+            losses |= {i['id'] for i in option['losses']}
+        job['acceptedLosses'] = sorted(losses)
+        lines = printed_lines(worker.run_join_job, job, self.folder)
+        return (pick(lines, 'MEEDYA_JOIN_REFUSED=') or {}).get('reason'), out
+
+    def audio(self, out):
+        """The sound tracks of the output as (codec, channels, layout)."""
+        return [(t['codec_name'], t['channels'], t.get('channel_layout')) for t in worker.join_probe(out)['streams'] if t['codec_type'] == 'audio']
+
+    def check_made(self, reason, out, layout, channels, first=0):
+        """The file was made and its sound track `first` is PCM in `layout` with the tones in order."""
+        self.assertTrue(out.exists(), reason)
+        track = self.audio(out)[first]
+        self.assertTrue(track[0].startswith('pcm_'))
+        self.assertEqual(track[1:], (channels, layout))
+        self.assertEqual(self.helper.tone_order(out, channels, first), list(range(channels)))
+
+    def test_silence_made_for_a_clip_without_the_track(self):
+        """Clip 1 has stated PCM and a Dolby track, clip 2 only the Dolby track: the PCM track gets silence with the right label."""
+        for layout, channels in (('5.1', 6), ('7.1', 8)):
+            for extension in ('.mov', '.mp4'):
+                with self.subTest(layout=layout, extension=extension):
+                    one = make_tracks_clip(self.folder / f'a1-{layout}.mov', [('pcm_s24le', layout, channels), ('ac3', 'stereo', 2)])
+                    two = make_tracks_clip(self.folder / f'a2-{layout}.mov', [('ac3', 'stereo', 2)])
+                    reason, out = self.run_join(f'a-{layout}', [one, two], extension, layout=[{'type': 'audio', 'template': [0, 1], 'cells': [1, None]}])
+                    self.check_made(reason, out, layout, channels)
+
+    def test_paired_with_unstated_pcm_in_either_order(self):
+        """Stated PCM in a MOV clip pairs with unstated PCM of the same 5.1 or 7.1 in an MKV clip, in either order."""
+        for layout, channels in (('5.1', 6), ('7.1', 8)):
+            mov = make_tracks_clip(self.folder / f'b1-{layout}.mov', [('pcm_s24le', layout, channels), ('ac3', 'stereo', 2)])
+            mkv = make_tracks_clip(self.folder / f'b2-{layout}.mkv', [('pcm_s24le', layout, channels)])
+            for order, clips in (('mov-first', [mov, mkv]), ('mkv-first', [mkv, mov])):
+                for extension in ('.mov', '.mp4'):
+                    with self.subTest(layout=layout, order=order, extension=extension):
+                        reason, out = self.run_join(f'b-{layout}-{order}', clips, extension,
+                                                    layout=[{'type': 'audio', 'template': [0, 1], 'cells': [1, 1]}])
+                        self.check_made(reason, out, layout, channels)
+
+    def test_converted_first_track_with_copied_second_pcm_track(self):
+        """First track converted to PCM, second PCM track copied, one clip MOV (stated) and one MKV (unstated), in either order."""
+        for layout, channels in (('5.1', 6), ('7.1', 8)):
+            mov = make_tracks_clip(self.folder / f'c1-{layout}.mov', [('ac3', 'stereo', 2), ('pcm_s24le', layout, channels)], 6)
+            mkv = make_tracks_clip(self.folder / f'c2-{layout}.mkv', [('eac3', 'stereo', 2), ('pcm_s24le', layout, channels)])
+            for order, clips in (('mov-first', [mov, mkv]), ('mkv-first', [mkv, mov])):
+                for extension in ('.mov', '.mp4'):
+                    with self.subTest(layout=layout, order=order, extension=extension):
+                        reason, out = self.run_join(f'c-{layout}-{order}', clips, extension, answer=worker.LOSSLESS_AUDIO)
+                        self.check_made(reason, out, layout, channels, first=1)
+
+    def test_wide_seven_one_against_unstated_is_refused(self):
+        """7.1(wide) stated in one clip and unstated in the other would be played with the wrong speakers, so the join is refused."""
+        mov = make_tracks_clip(self.folder / 'w1.mov', [('pcm_s24le', '7.1(wide)', 8), ('ac3', 'stereo', 2)])
+        mkv = make_tracks_clip(self.folder / 'w2.mkv', [('pcm_s24le', '7.1(wide)', 8)])
+        for extension in ('.mov', '.mp4'):
+            with self.subTest(extension=extension):
+                reason, out = self.run_join('w', [mov, mkv], extension, layout=[{'type': 'audio', 'template': [0, 1], 'cells': [1, 1]}])
+                self.assertFalse(out.exists())
+
+    def test_signature_leniency_only_for_guessed_layouts(self):
+        """join_signatures_agree: unstated agrees with 5.1 and 7.1 (what a player guesses) but not with 7.1(wide), 5.1(side) or 3.0; only PCM."""
+        base = {'codec_type': 'audio', 'codec_name': 'pcm_s24le', 'sample_rate': '48000'}
+        agree = worker.join_signatures_agree
+        for layout, channels, expected in (('5.1', 6, True), ('7.1', 8, True), ('7.1(wide)', 8, False), ('3.0', 3, False), ('5.1(side)', 6, False)):
+            stated = dict(base, channels=channels, channel_layout=layout)
+            unstated = dict(base, channels=channels, channel_layout=None)
+            self.assertEqual((agree(stated, unstated), agree(unstated, stated)), (expected, expected), layout)
+        self.assertFalse(agree(dict(base, codec_name='flac', channels=6, channel_layout='5.1'), dict(base, codec_name='flac', channels=6, channel_layout=None)))
 
 
 if __name__ == '__main__':
