@@ -90,7 +90,7 @@ Rule: the pane is for a person; the log file keeps everything. Nothing is remove
 | Clip and input facts | Remux: tracks. Join: **names only** | **Add now**: size, length, format and a track list per clip | Would have shown the hole's track at once |
 | Remux option list | 23 lines, mostly `[]`, `{}` and `null`, plus a raw `Job options: {...}` line | **Add now**: only what was chosen, in words; the raw forms go to the file | Unreadable |
 | Where each choice came from | No | **Add now** where it is not the default: "(this file)", "(Batch Defaults)", "(Settings)" | D-518 |
-| Join choices | Yes (D-514) | **Change**: "Output track 6 of 9, subtitles: clip 3 track 7; clips 1 and 2 have none" | Same words as the window |
+| Join choices | Yes (D-514) | **Change**: "Output track 6 of 10, subtitles: clip 3 track 6; clips 1 and 2 have none" | Same words as the window |
 | Step start, finish, seconds, speed | Remux: yes. Join: partly | **Add now** for every join step longer than a second | Shows where time goes |
 | Time on every line | File yes, pane no | **Setting**, off by default | Useful to some, clutter to most |
 | Warnings | Scattered | **Add now**: counted and repeated in the summary | Easy to miss |
@@ -141,7 +141,7 @@ Copies the header, the newest job and its technical part, with the home folder a
 ### 4.2 Rules
 
 - **"Please check"** rows come first, open: a clip supplies a different language or role from the output track; the person changed the answer; or the worker recommends nothing.
-- **"Looks right"** rows are folded into one line with **Show**: every other row. Each keeps its real number ("Output track 6 of 9"), so moving it does not hide the order. Folding never removes a question or changes an answer (D-522). A row the person changes stays where it is until the window closes.
+- **"Looks right"** rows are folded into one line with **Show**: every other row. Each keeps its real number ("Output track 6 of 10"), so moving it does not hide the order. Folding never removes a question or changes an answer (D-522). A row the person changes stays where it is until the window closes.
 - **Using the same clip track in several rows** is said in words on the card ("Clip 1 has one sound track, so it is used in all 4 sound tracks") and does not by itself make a row "Please check".
 - **Side by side** when each clip gets at least 200 points (the `OptionGrid.columnCount` rule, with its own minimum). Otherwise stacked, all menus starting at the same place.
 - Menus show short words ("Track 2 · English · Dolby Digital 5.1"). The full words, with "(Recommended)", are in the open menu, the tooltip and the VoiceOver label.
@@ -184,7 +184,7 @@ Output numbers count the video as track 1, so they match the numbers a player an
 
 ## 5. Finding the refusal before the person agrees to anything
 
-1. `run_join_check` looks for holes when the output is MP4 or MOV, right after the clips are read and before the slow forecast. One read covers all sound tracks of a clip: 3.5 s for the 4.4 GB clip on this Mac's disk, against 14 s for one read per track. A slow network drive takes about as long as reading the file once; the status line says "Looking for gaps in the sound…" and Stop works.
+1. `run_join_check` looks for holes when the output is MP4 or MOV, right after the clips are read and before the slow forecast. One read covers all sound tracks of a clip: 3.5 s for the 4.4 GB clip on this Mac's disk, against 14 s for one read per track (part of that saving is the file already being in memory). A slow network drive takes about as long as reading the file once; the status line says "Looking for gaps in the sound…" and Stop works.
 2. A hole gives the existing refusal box with **Use MKV**. It switches and checks again at once, keeping clips, trims and name.
 3. **Only tracks that go into the joined file count.** Today a hole in a track the person left out also refuses the join. When matching is still needed, a hole counts if the suggested matching uses that track.
 4. The result travels with the later checks of the same window, tied to the file's size and dates, so files are not read again. The real join always looks for itself, as the last guard.
