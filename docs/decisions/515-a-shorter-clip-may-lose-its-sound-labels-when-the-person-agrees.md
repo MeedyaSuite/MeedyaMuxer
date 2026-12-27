@@ -8,6 +8,7 @@
 **Rules out:** any label loss on the clip being matched (the longest) or on a clip as long or longer; agreeing to marks (Dolby Surround, Headphone, Surround EX, DTS-ES), deliberate downmix levels or a downmix preference, spatial or object sound, speakers or sample rate; going ahead without the person's agreement.
 **Where:** `join_target_gate`, `AGREEABLE_LABELS` and `label_values` in `src/engine/audio_reencode.py`; `join_shorter_clips`, `join_gate`, `join_copy_label_losses`, `join_label_phrases`, `join_label_loss_note`, `report_label_loss` and `join_choices_lines` in `src/engine/remux_helper.py`; `tests/test_join_shorter_clip_labels.py`; plan `docs/plans/join-audio-match.md` 20.5; `docs/USER_GUIDE.md`.
 **Supersedes:** none.
+**Refined by:** [D-567](567-a-clip-converted-to-match-the-films-dolby-sound-carries-the-films-dialogue-level-and-a-film-with-none-leaves-it-marked-play-as-it-is.md) (a clip converted to match the film's Dolby sound carries the film's dialogue level).
 **Refined by:** D-569
 **Refines:** [D-486](486-night-mode-values-no-usable-encoder-writes-are-an-agreed-loss-and-every-other-unique-feature-blocks-a-join-conversion.md), which still stands for everything else.
 **Related:** D-113, D-489, D-491, D-492, D-498.

@@ -9,4 +9,5 @@
 **Where:** `trust_video_own_shapes` in `src/engine/remux_helper.py` (MPEG-2 test); `tests/test_join_own_shape.py` (`WrapperFixedOverH264`). `video_own_pixel_shape` and `refuse_container_only_shapes` (MP4 and MOV route) are unchanged.
 **Refines:** [D-512](512-a-join-trusts-the-video-s-own-picture-shape-when-the-mkv-wrapper-disagrees-and-says-so.md)
 **Supersedes:** none.
+**Refined by:** [D-567](567-a-clip-converted-to-match-the-films-dolby-sound-carries-the-films-dialogue-level-and-a-film-with-none-leaves-it-marked-play-as-it-is.md) (a clip converted to match the film's Dolby sound carries the film's dialogue level).
 **Refined by:** D-568

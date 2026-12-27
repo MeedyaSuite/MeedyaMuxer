@@ -9,4 +9,5 @@
 **Where:** `mpeg2_core_setup` and `join_probe` (MPEG-2 branch), `compare_join_clip` (setup wording) and `join_track_settings` in `src/engine/remux_helper.py`; `tests/test_join_own_shape.py`.
 **Extends:** [D-001](001-declared-max-bit-rate-does-not-block-a-join.md), which ignored only the declared bit rate and whose safeguard (headers repeat inside the video) is kept.
 **Supersedes:** none.
+**Refined by:** [D-567](567-a-clip-converted-to-match-the-films-dolby-sound-carries-the-films-dialogue-level-and-a-film-with-none-leaves-it-marked-play-as-it-is.md) (a clip converted to match the film's Dolby sound carries the film's dialogue level).
 **Refined by:** D-569

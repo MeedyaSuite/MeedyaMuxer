@@ -136,8 +136,8 @@ class JoinSoundTests(unittest.TestCase):
         with self.assertRaises(ValueError) as caught:
             # One conversion.
             self.convert(self.pcm51, self.ac3, 'a2')
-        # The wording names the matched file as the one that states them.
-        self.assertIn('The file being matched states its own dialogue level, which this track does not state', str(caught.exception))
+        # The dialogue level is no longer a reason: the clip is given the film's number (D-567); the other settings still refuse.
+        self.assertNotIn('states its own dialogue level', str(caught.exception))
         # Not the reversed wording.
         self.assertNotIn('would be lost', str(caught.exception))
 

@@ -255,18 +255,16 @@ class BothWaysLabelTests(unittest.TestCase):
         reference = {'acmod': 2, 'dialnorm': -31, 'dsur_mode': 2}
         self.assertEqual(worker.reencode.dolby_copy_differences({'acmod': 2, 'dialnorm': -31}, reference, 'ac3'), ['surround_mark'])
 
-    def test_a_pcm_clip_matched_to_a_dolby_file_at_minus_27_is_not_offered_that_match(self):
+    def test_a_pcm_clip_matched_to_a_dolby_file_at_minus_27_is_offered_that_match_and_given_its_number(self):
         with patch.object(worker, 'join_track_settings', side_effect=lambda path, track: {'acmod': 7, 'dialnorm': -27} if Path(path).name == 'a.mkv' else {}), \
                 patch.object(worker.reencode, 'first_settings', return_value={'acmod': 7, 'dialnorm': -27}), \
                 patch.object(worker.reencode, 'refused_settings', return_value=[]):
             result = worker.check_join_clips([Path('a.mkv'), Path('b.mkv')],
                                              [clip(audio('ac3', '5.1(side)', 6)), clip(audio('pcm_s16le', '5.1(side)', 6))],
                                              [Fraction(5000), Fraction(35)])
-        self.assertNotIn(0, [option['reference'] for option in result['options']])
-        # The matched file (a.mkv) states the level and the PCM clip does not: worded for that direction, not as a loss of the track's own.
-        self.assertTrue(any('The file being matched states its own dialogue level, which this track does not state' in line
-                            for line in result['differences']), result['differences'])
-        self.assertFalse(any('would be lost' in line and 'Not offered' in line for line in result['differences']), result['differences'])
+        self.assertIn(0, [option['reference'] for option in result['options']])
+        # The matched file (a.mkv) states the level and the PCM clip does not: the clip is given the film's number (D-567), not refused.
+        self.assertFalse(any('The file being matched states its own dialogue level' in line for line in result['differences']), result['differences'])
 
     def test_the_flac_block_range_never_states_a_size_under_16(self):
         from flac_streaminfo import stated_block_range

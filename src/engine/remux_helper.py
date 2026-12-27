@@ -27790,6 +27790,14 @@ def join_copy_label_losses(clip_settings, reference_settings, codec, feature):
     return found
 
 
+# join_is_given_dialogue_level: whether a converted track would be GIVEN the matched file's dialogue level because it states none of its
+# own (D-567). Inputs: the feature key and the clip track's frame settings. Output: True only for the dialogue level feature of a clip
+# that states none. No side effects.
+def join_is_given_dialogue_level(feature, clip_settings):
+    # Only the dialogue level, and only when the clip states no level of its own.
+    return feature == 'dialnorm' and 'dialnorm' not in reencode.unique_features(clip_settings)
+
+
 # join_gate: asks the central gate (audio_reencode.join_target_gate) whether a track may be converted to the format of the
 # track it must match. Inputs: the file, the clip's track and the target track; for a Dolby target also the matched file and
 # track, and the clip's probe dict (for IAMF). Output: the gate's answer. The speaker arrangement and sample rate are judged
@@ -27858,9 +27866,10 @@ def join_gate(source, track, target, reference_source=None, reference_track=None
                     'The converted track gets the downmix levels the matched file carries, which this track does not '
                     'state in the same way. They are the encoder\'s default values.')})
         # A shorter clip may lose a label (dialogue level, service type, mixing level, room type, copyright) when agreed (D-515).
-        # (A dialogue level the matched file states and the clip does not is never agreeable: it would change how loud the clip plays.)
-        elif shorter and feature in reencode.AGREEABLE_LABELS and not (
-                feature == 'dialnorm' and 'dialnorm' not in reencode.unique_features(join_track_settings(source, track))):
+        # A converted clip that states no dialogue level is given the dialogue level of the matched file, which is the longest input
+        # file (the film), and the loss list says so; if the film states none, the clip is marked 'play as it is' (D-567).
+        elif feature in reencode.AGREEABLE_LABELS and (shorter or join_is_given_dialogue_level(
+                feature, join_track_settings(source, track))):
             # One loss for each differing label, with its value in the heading.
             answer['losses'].extend(join_copy_label_losses(join_track_settings(source, track),
                                                             join_track_settings(reference_source, reference_track),

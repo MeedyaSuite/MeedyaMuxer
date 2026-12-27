@@ -8,6 +8,7 @@
 **Rules out:** one approval standing for a class of unlisted details in a remux; a join approving a forecast the person never saw; an approval that names details not on the list; saving a file that lost a detail nobody was shown.
 **Where:** `src/loss_items.py`; `agree_to_losses`, `UnagreedLosses`, `predicted_inventory_loss`, `loss_fields`, `join_loss_items`, `run_native_job` and `run_join_job` in `src/remux_helper.py`; `tests/test_loss_items.py`. The dialog that shows the items is P1-C.
 **Supersedes:** D-102 in part (the wording of its answer: the approval of a join is now exactly the ids shown, not a forecast made by the join).
+**Refined by:** [D-567](567-a-clip-converted-to-match-the-films-dolby-sound-carries-the-films-dialogue-level-and-a-film-with-none-leaves-it-marked-play-as-it-is.md) (a clip converted to match the film's Dolby sound carries the film's dialogue level).
 
 **Issue:** [#217](https://github.com/MeedyaSuite/MacRemuxHelper/issues/217)
 **Superseded in part by:** [D-472](472-the-old-minimum-cache-track-setting-is-dropped-without-asking-and-named-in-the-run-log.md) (the minimum cache track setting is no longer listed or approved; it is named in the Run Log).

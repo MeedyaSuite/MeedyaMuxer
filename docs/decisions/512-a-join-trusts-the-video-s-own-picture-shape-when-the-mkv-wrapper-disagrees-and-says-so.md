@@ -9,4 +9,5 @@
 **Where:** `trust_video_own_shapes`, `video_own_pixel_shape`, `JOIN_OWN_SHAPE`, `append_join_clips`, `join_refusal_words`, `check_join_clips` (`why`, `refusal`) and `join_track_menus` in `src/engine/remux_helper.py`; `JoinCheck.Refusal` in `src/apple/MacRemuxHelperApp.swift`; `tests/test_join_own_shape.py`. Applies to MKV (Matroska) clips; MP4 and MOV keep `refuse_container_only_shapes`.
 **Refines:** [D-089](089-joining-across-picture-shapes-keeps-whole-clips-in-mp4-and-mov.md), [D-049](049-picture-shape-changes-in-mkv-and-mp4.md)
 **Supersedes:** none.
+**Refined by:** [D-567](567-a-clip-converted-to-match-the-films-dolby-sound-carries-the-films-dialogue-level-and-a-film-with-none-leaves-it-marked-play-as-it-is.md) (a clip converted to match the film's Dolby sound carries the film's dialogue level).
 **Refined by:** D-516, D-568
