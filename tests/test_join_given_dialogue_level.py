@@ -116,6 +116,17 @@ class GivenDialogueLevelTests(unittest.TestCase):
         self.assertNotIn('Only the original keeps it', text)
         self.assertNotIn('Cannot be recovered', text)
 
+    def test_the_option_note_for_a_given_level_does_not_say_labels_are_not_kept(self):
+        """D-580: the note under the option agrees with the agreement item: a given label is worded as given."""
+        note = worker.join_label_loss_note(["audio track 1: dialogue level -24 dB label in clip 2 (given the matched file's dialogue level -24)"],
+                                           [Path('a.mkv'), Path('b.mkv')], [Fraction(4), Fraction(4)], 'a.mkv')
+        self.assertIn('given', note.lower())
+        self.assertNotIn('not kept', note)
+        # A label that is really lost keeps the older wording.
+        lost = worker.join_label_loss_note(["audio track 1: dialogue level -24 dB label in clip 2 (Dolby Digital cannot carry it)"],
+                                           [Path('a.mkv'), Path('b.mkv')], [Fraction(4), Fraction(3)], 'a.mkv')
+        self.assertIn('Labels not kept', lost)
+
 
 if __name__ == '__main__':
     unittest.main()

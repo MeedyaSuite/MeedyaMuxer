@@ -29238,6 +29238,13 @@ def join_label_loss_note(phrases, sources, durations, reference_name):
     parts = [f'{sources[clip - 1].name} ({round(durations[clip - 1])} s): {"; ".join(texts)}' for clip, texts in sorted(by_clip.items())]
     # The sound that is affected, in all.
     total = round(sum(durations[clip - 1] for clip in by_clip))
+    # Only labels the converted clip is given, nothing of its own lost: said as what is given, never as 'not kept' (D-572, D-581).
+    given_only = all(phrase.endswith(' is added') for texts in by_clip.values() for phrase in texts)
+    # The wording that matches.
+    if given_only:
+        # A given label.
+        return (f'Label given to the converted clips (listed to agree to): {"; ".join(parts)}. That is {total} s of sound in '
+                f'all; {reference_name} keeps its own labels.')
     return (f'Labels not kept, for the shorter clips only (listed to agree to): {"; ".join(parts)}. That is {total} s of sound in '
             f'all; {reference_name} keeps its own labels.')
 
@@ -31159,8 +31166,11 @@ def convert_join_audio(source, movie, conversions, reference_path, folder, speak
             # Refuse.
             raise ValueError(f'{source.name}: the converted track does not have the approved format.')
         # The speaker layout must be as approved too: a layout that was folded down is refused before it is published.
+        # PCM kept in a Matroska working copy cannot state its speaker layout (FFmpeg 9.1 reads it back as unknown); the encoder was told the approved
+        # layout, and the channel count is checked above, so an unstated layout of PCM is not a fold-down (D-580).
         if (join_track_signature(target)['channel_layout']
-                and join_track_signature(written)['channel_layout'] != join_track_signature(target)['channel_layout']):
+                and join_track_signature(written)['channel_layout'] != join_track_signature(target)['channel_layout']
+                and not (str(written.get('codec_name', '')).startswith('pcm_') and written.get('channel_layout') in (None, 'unknown'))):
             # Refuse.
             raise ValueError(f'{source.name}: the converted track does not have the approved speaker layout.')
         # Encoders add up to a frame of lead-in and padding at each end.

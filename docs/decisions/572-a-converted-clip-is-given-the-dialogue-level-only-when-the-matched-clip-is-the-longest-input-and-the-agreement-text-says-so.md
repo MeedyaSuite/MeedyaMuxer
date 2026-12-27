@@ -11,5 +11,6 @@
 **Supersedes:** none.
 
 **Refined by:** [D-578](578-the-check-and-the-job-measure-each-clip-by-the-section-the-person-chose-worked-out-once-from-the-originals.md) (the check and the job measure each clip by the section the person chose, worked out once from the originals).
+**Refined by:** [D-581](581-the-note-under-a-join-option-says-label-given-when-the-converted-clip-is-given-the-dialogue-level-not-labels-not-kept.md) (the note under a join option says a label is given when the converted clip is given the dialogue level, not that labels are not kept).
 
 **Issue:** [#725](https://github.com/MeedyaSuite/MeedyaMuxer/issues/725), [#727](https://github.com/MeedyaSuite/MeedyaMuxer/issues/727), [#722](https://github.com/MeedyaSuite/MeedyaMuxer/issues/722)

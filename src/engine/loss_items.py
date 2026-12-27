@@ -144,7 +144,7 @@ KINDS = {
                     'Not kept. This cannot be agreed to: the video itself would change.'),
     # Never approvable: a join lost video tracks.
     'video-track-count': ('Number of video tracks', CANNOT, 'Not kept. This cannot be agreed to.'),
-    # A converted clip that states no sound label (such as the dialogue level) is given the matched file's value (D-567, D-573): nothing of the clip's is lost.
+    # A converted clip that states no sound label (such as the dialogue level) is given the matched file's value (D-567, D-572): nothing of the clip's is lost.
     'sound-label-given': ('Sound label given', PLAYBACK,
                           'Not stated by this clip, so the converted sound carries the value of the matched file, which is the longest input file '
                           '(the film). When the film states none, nothing is added and the sound plays as it is. Your original is not changed.'),
