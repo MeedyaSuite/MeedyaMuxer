@@ -4,7 +4,7 @@ Written 26 December 2026, 09:55. "Reported" means an earlier session said so and
 
 ## Summary
 
-- **Newest internal test build: 109** (version 0.38.0), normal app and private Plus copy, in the main checkout's `build/test/` (git ignores it). Both are signed and notarised (Apple has checked and approved them): `spctl`, `stapler` and `codesign` all accepted them on 26 December. **What the app does in build 109 is NOT YET VERIFIED.**
+- **Newest internal test build: 110** (version 0.38.0; NOT YET VERIFIED, internal, notarised): the Run Log on every tab, the new review window, the early join check (D-560..D-570), and D-558/D-559 from 109. Builds 97-109 are under `build/test/` if they exist. Code: `b110-int` at `053cce66`; the build itself is branch `b110-test-build`, which adds only the build number and this page.
 - **Its code:** `b102-build` at `ca329a57`. The build itself is branch `b109-test-build`, commit `8d9636c5`, which adds only the build number.
 - **Newest published build: 88** (0.36.1), an alpha pre-release. Nothing after 88 has been published, tagged or merged into a protected branch.
 - **Test suite on `ca329a57`:** 5459 tests OK, 5 skipped, no failures (worktree `.claude/worktrees/b109-suite`).
@@ -111,6 +111,11 @@ Pull request #573 (security automation for `alpha`) is open. 450 issues are open
 
 ## Building: traps that cost time
 
+- **Tool inputs for a test build (recipe, checked 27 Dec 2026).** All paths are in the main checkout's `build/tool-builds/` unless stated. Scratch folders may be cleared by a restart, so check each input exists first.
+  - `MEEDYA_MEDIAINFO_BUILD` = `mi79`; `MEEDYA_IAMFDEC_BUILD` = `iamfdec-out`.
+  - `MEEDYA_FFMPEG_LGPL_BUILD` = `b90-inputs-20261217/ffmpeg-lgpl-9.1-macos-arm64` (the app's own LGPL FFmpeg; `tools/check_ffmpeg_lgpl.zsh` must pass).
+  - `MEEDYA_ANALYSIS_HELPER_BUILD` = `b90-inputs-20261217/meedya-analysis-block`; `MEEDYA_ANALYSIS_HELPER_NOTICES` = `b90-inputs-20261217/helper-notices`.
+  - `MEEDYA_FDK_BUILD` = a folder holding `ffmpeg-fdk`, `ffprobe-fdk` and `FDK Licenses` of the FULL private Plus FFmpeg 9.1 (every component, zscale, libfdk_aac). NOT `fdk/` (old, ffmpeg only) and NOT `b90-inputs-20261217/fdk-new` (older FDK-only pair). If the full pair is gone from scratch, recover it by copying (never moving) `ffmpeg-fdk`, `ffprobe-fdk` (in `Contents/MacOS`) and `FDK Licenses` (in `Contents/Resources`) out of the previous test build's Plus app, `build/test/MeedyaMuxerPlus.app`. For build 110 the folder was `fdkenv110` in the session scratch folder; its two programs have the same sha256 as the installed Plus app's (`ffmpeg-fdk` 0f7142f6..., `ffprobe-fdk` d3c7456f...). Check with `-encoders | grep fdk` and `-filters | grep zscale`.
 - **Making a test build:** run `tools/make_test_build.zsh` from a clean worktree. It moves the previous apps to `build/test/build<N>/`.
 - **The FFmpeg trap (#676):** the script defaults to an old FFmpeg with few components. Set `MEEDYA_FDK_BUILD` to a folder holding `ffmpeg-fdk`, `ffprobe-fdk` and `FDK Licenses` directly inside it. The full build keeps the two programs in `bin/`, so copy them up one level first.
 - **The full FFmpeg exists only inside worktrees**, for example `.claude/worktrees/b97-test/build/tool-builds/plus-ffmpeg-full`. It is not in the main checkout. Copy it there before anybody removes a worktree, or it must be rebuilt with `tools/build-plus-ffmpeg.zsh`.
