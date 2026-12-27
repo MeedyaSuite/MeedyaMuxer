@@ -2888,6 +2888,8 @@ final class Workflow: ObservableObject, ListUndoSource {
     @Published private(set) var failedJobShelf = FailedJobShelf<QueuedRemux>() { didSet { scheduleQueueSave() } }
     /// The worker's last "<step> failed: <reason>" line for the job now running; the failed row says why from it.
     fileprivate var lastFailedLine: String? = nil
+    /// The refusal line the running join job sent when it failed (b110, A1); the box and the failed row say its reason.
+    fileprivate var lastJoinRefusal: JoinRefusal? = nil
     /// Input sizes already looked up, so every progress update does not ask the disk again.
     private var sourceSizes: [URL: Double] = [:]
     // Progress of the whole run.
@@ -3422,6 +3424,27 @@ final class Workflow: ObservableObject, ListUndoSource {
         failedJobShelf.release(row: row)
         // A queue is running: the bar and the "n of m" line count the longer queue.
         if queueRunning { updateQueueProgress() }
+    }
+
+    /// Whether a failed Queue row offers "Put Back as MKV": a join set up as MP4 or MOV whose reason says MKV would work, and whose set-up
+    /// (clips, trims, name) is still kept (b110, A1; D-523).
+    func canPutBackAsMKV(row: UUID) -> Bool {
+        guard let job = failedJobShelf.job(forRow: row), let setup = job.joinSetup, setup.format.lowercased() != "mkv",
+              let finished = finishedJobs.first(where: { $0.id == row }) else { return false }
+        return FailureReason.suggestsMKV(finished.note)
+    }
+
+    /// "Put Back as MKV" on a failed join: the join comes back in the Joining tab as MKV with its clips, trims and name, and is checked and
+    /// queued again at once, as a join held for its sound drift does (D-523).
+    func putBackAsMKV(row: UUID) {
+        guard canPutBackAsMKV(row: row), let job = failedJobShelf.job(forRow: row) else { return }
+        guard !running, !joinTabLocked else {
+            status = "Wait for the running jobs to finish, then put this join back as MKV."
+            return
+        }
+        // The job itself is not altered; the Joining tab is set up afresh. If the person keeps the clips already there, nothing changes.
+        guard editJoinJob(job, format: "mkv") else { return }
+        failedJobShelf.release(row: row)
     }
 
     /// Parse the worker's MEEDYA_LEFTOVERS=<json> line and queue the folders it names for the person to decide on; folders already known (same path) are not added twice.
@@ -5944,7 +5967,7 @@ final class Workflow: ObservableObject, ListUndoSource {
                                               from: Data($0.dropFirst("MEEDYA_METADATA=".count).utf8))
                 }
                 let success = result.succeeded && document != nil
-                metadataStatus = success ? message : "Could not read metadata. The tags could not be read. See the Run Log."
+                metadataStatus = success ? message : FailureReason.metadataReadWords(lines: result.lines)
                 metadataDraft = MetadataDraft()
                 metadataDocument = success ? document : nil
                 metadataReading = false
@@ -9013,6 +9036,10 @@ final class Workflow: ObservableObject, ListUndoSource {
         Task {
             // Count of failed jobs, for the final summary.
             var failures = 0
+            // The plain sentence of the last failed job, for the status line of a job run on its own (b110, A1).
+            var lastFailureSentence: String?
+            // The refusal the last failed join job sent, shown in the Joining tab's box when the join ran on its own.
+            var failedJoinRefusal: JoinRefusal?
             // Count of jobs stopped for the user to review details.
             var reviews = 0
             // Whether the user pressed Stop and the last job was actually cut short.
@@ -9056,6 +9083,7 @@ final class Workflow: ObservableObject, ListUndoSource {
                 workerLogPath = nil
                 // The last reason line belongs to the job before; forget it.
                 lastFailedLine = nil
+                lastJoinRefusal = nil
                 let jobClock = Date()
                 appendToTranscript(JobBanner.start(number: jobNumber, of: jobTotal, name: job.name, kind: job.kind, at: jobClock))
                 // How the job ended, for the closing line.
@@ -9223,9 +9251,12 @@ final class Workflow: ObservableObject, ListUndoSource {
                     // Count the failure.
                     failures += 1
                     // Add a Failed entry that says why in one plain sentence, or points to the Run Log when the worker gave no reason.
-                    let failedRow = FinishedJob(name: job.name, state: .failed,
-                                                note: recheckFailure ?? FailureReason.sentence(fromLine: lastFailedLine),
-                                                logPath: workerLogPath)
+                    // The worker's own refusal line says it best (a hole in the sound, a format that cannot keep something).
+                    let failureSentence = recheckFailure ?? lastJoinRefusal.map { FailureReason.sentence(fromLine: "The join failed: " + $0.reason) }
+                        ?? FailureReason.sentence(fromLine: lastFailedLine)
+                    lastFailureSentence = failureSentence
+                    failedJoinRefusal = job.jobKind == .join ? lastJoinRefusal : nil
+                    let failedRow = FinishedJob(name: job.name, state: .failed, note: failureSentence, logPath: workerLogPath)
                     finishedJobs.append(failedRow)
                     // Keep the job so the row can offer Put Back in Queue (D-378). A job that failed its re-check would
                     // only fail it again, so it is not offered.
@@ -9249,7 +9280,7 @@ final class Workflow: ObservableObject, ListUndoSource {
                     switch outcome {
                     case .done: notifier.tell(.finished, name: job.name, savedPath: job.folder.appendingPathComponent(job.outputName).path)
                     case .stoppedForReview: notifier.tell(.needsAnswer, name: job.name)
-                    case .failed: notifier.tell(.couldNotBeJoined, name: job.name, reason: recheckFailure ?? FailureReason.sentence(fromLine: lastFailedLine))
+                    case .failed: notifier.tell(.couldNotBeJoined, name: job.name, reason: lastFailureSentence ?? FailureReason.sentence(fromLine: lastFailedLine))
                     default: break
                     }
                 }
@@ -9306,9 +9337,15 @@ final class Workflow: ObservableObject, ListUndoSource {
                 status = stopped ? "Joining stopped. Nothing was saved."
                     : reviews > 0 ? "Joining stopped for details to review. Nothing was saved. Use Stopped for review "
                         + "in the Queue tab to run it again."
-                    : failures > 0 ? "Joining failed. See the Run Log."
+                    : failures > 0 ? FailureReason.statusLine(what: "Joining", sentence: lastFailureSentence ?? FailureReason.fallback)
                     : joinWarned ? "Joined \(format) is ready, but a start is not exact. See the Run Log."
                     : "Joined \(format) is ready."
+                // A join that failed with the worker's own refusal gets the same box a refused check gets, with Use MKV where it helps
+                // (b110, A1; D-539, D-523).
+                if failures > 0, !stopped, let refusal = failedJoinRefusal {
+                    showRefusalBox(JoinRefusalRules.box(reason: refusal.reason, kind: refusal.kind.rawValue,
+                        useMKV: JoinRefusalRules.offersMKV(workerSaysMKV: refusal.useMKV, format: joinFormat)))
+                }
             // A single job that was stopped.
             } else if stopped {
                 // Reassure the user: nothing was saved.
@@ -9318,7 +9355,7 @@ final class Workflow: ObservableObject, ListUndoSource {
                 // Review text explains where the file went and how to run it again.
                 status = reviews > 0 ? "Remux stopped for details to review. Nothing was saved. The file has left the list: "
                     + "use Stopped for review to run it again, or add it again to choose another format."
-                    : failures > 0 ? "Remux failed. See the Run Log." : "Remux finished."
+                    : failures > 0 ? FailureReason.statusLine(what: "Remux", sentence: lastFailureSentence ?? FailureReason.fallback) : "Remux finished."
             }
             // Stopped: reset the progress bar.
             if stopped { progressValue = 0 }
@@ -9639,6 +9676,9 @@ final class Workflow: ObservableObject, ListUndoSource {
                         // Hand it to the caller.
                         statistics(value)
                     }
+                // A join job refused or failed and says why (b110, A1); only this run's token counts. The box is shown when the job ends.
+                } else if line.hasPrefix(JoinCheckLines.refusedMark) {
+                    if let refusal = JoinRefusalLine.parse(line, token: runToken) { lastJoinRefusal = refusal }
                 // A metadata save is in place; only this run's token counts, so a file's own text cannot forge it.
                 } else if line.hasPrefix("MEEDYA_SAVED=\(runToken):") {
                     // Keep the path for the queue loop.

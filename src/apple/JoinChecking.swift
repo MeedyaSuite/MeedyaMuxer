@@ -341,6 +341,23 @@ enum JoinCheckLines {
     }
 }
 
+/// The refusal line a join JOB sends when it fails (b110, W3 and A1): `MEEDYA_JOIN_REFUSED=<run token>:<json>`. The token is what stops
+/// a file's own text posing as the worker's line, as for the drift line. (The check's own line has no token and is read by `JoinCheckLines`.)
+enum JoinRefusalLine {
+    /// Reads one output line of a running job.
+    /// - Parameters:
+    ///   - line: one line of the worker's output.
+    ///   - token: this run's token.
+    /// - Returns: the refusal, or nil when the line is not the worker's own or cannot be read.
+    static func parse(_ line: String, token: String) -> JoinRefusal? {
+        let prefix = JoinCheckLines.refusedMark + token + ":"
+        guard !token.isEmpty, line.hasPrefix(prefix) else { return nil }
+        struct Found: Decodable { let reason: String; let kind: String?; let useMKV: Bool? }
+        guard let found = try? JSONDecoder().decode(Found.self, from: Data(line.dropFirst(prefix.count).utf8)) else { return nil }
+        return JoinRefusal(reason: found.reason, kind: JoinRefusal.Kind(found.kind), useMKV: found.useMKV ?? false, status: found.reason)
+    }
+}
+
 extension JoinRefusal.Kind {
     /// The kind named on a refusal line; anything unknown, or missing, is `other`.
     init(_ name: String?) { self = JoinRefusal.Kind(rawValue: name ?? "") ?? .other }

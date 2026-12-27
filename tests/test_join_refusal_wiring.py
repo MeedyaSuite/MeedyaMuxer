@@ -103,9 +103,42 @@ class PutBackAsMKV(unittest.TestCase):
 
     # Putting a failed job back from the shelf does not change its frozen fields.
     def test_the_failed_shelf_put_back_keeps_the_job_as_it_was(self):
-        body = region('func putBackInQueue(row: UUID)', 'Parse the worker')
+        body = region('func putBackInQueue(row: UUID)', 'Whether a failed Queue row offers')
         self.assertNotIn('joinFormat', body)
         self.assertNotIn('.arguments =', body)
+
+
+class FailureWordsWiring(unittest.TestCase):
+    # b110 A1: a join that fails says why in the status line; "See the Run Log" alone is only the answer when there is no reason.
+    def test_no_failed_join_ends_in_only_see_the_run_log(self):
+        self.assertNotIn('failures > 0 ? "Joining failed. See the Run Log."', APP)
+        self.assertNotIn('failures > 0 ? "Remux failed. See the Run Log."', APP)
+        self.assertIn('FailureReason.statusLine(what: "Joining"', APP)
+        self.assertIn('FailureReason.statusLine(what: "Remux"', APP)
+
+    # A refusal line sent by a running job (with the run token) opens the same box a refused check opens.
+    def test_a_job_refusal_opens_the_box(self):
+        self.assertIn('JoinRefusalLine.parse(line, token: runToken)', APP)
+        body = region('if failures > 0, !stopped, let refusal = failedJoinRefusal', 'Stopped: reset the progress bar')
+        self.assertIn('showRefusalBox(JoinRefusalRules.box(', body)
+        self.assertIn('offersMKV(workerSaysMKV: refusal.useMKV, format: joinFormat)', body)
+
+    # The failed row's reason comes from the refusal line first, and the notification says the same.
+    def test_the_row_and_the_notification_use_one_sentence(self):
+        self.assertIn('lastJoinRefusal.map { FailureReason.sentence(fromLine: "The join failed: " + $0.reason) }', APP)
+        self.assertIn('reason: lastFailureSentence ?? FailureReason.sentence(fromLine: lastFailedLine))', APP)
+
+    # Put Back as MKV reuses the drift answer's way back to the Joining tab, and only a join with a kept set-up offers it.
+    def test_put_back_as_mkv(self):
+        body = region('func canPutBackAsMKV(row: UUID)', 'Parse the worker')
+        self.assertIn('editJoinJob(job, format: "mkv")', body)
+        self.assertIn('FailureReason.suggestsMKV(finished.note)', body)
+        self.assertIn('Put Back as MKV', swift_source.app_source())
+
+    # While a queue runs, Metadata does not point to a Run Log the read never wrote to.
+    def test_metadata_read_during_a_queue_names_its_reason(self):
+        self.assertIn('FailureReason.metadataReadWords(lines: result.lines)', APP)
+        self.assertNotIn('The tags could not be read. See the Run Log.', APP)
 
 
 if __name__ == '__main__':
