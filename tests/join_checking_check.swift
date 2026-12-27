@@ -56,6 +56,18 @@ struct JoinCheckingCheck {
             check(refusal.reason == "MP4 cannot hold this" && refusal.kind == .format && refusal.useMKV, "the refusal line is read")
             check(refusal.status == JoinRefusal.notCompared, "the status line is the fixed sentence")
         } else { check(false, "the refusal line gives a refusal") }
+        // The blockers of a refusal line (D-566): read in both forms, unknown fixes dropped, an older line has none.
+        let listed = #"{"reason":"2 things","kind":"format","useMKV":true,"blockers":[{"reason":"A","kind":"format","clip":2,"track":null,"fixes":["useMKV","somethingNew"]},{"reason":"B","kind":"clips","clip":1,"track":3,"fixes":["useWholeClip","leaveOutTrack"]}]}"#
+        if case .refused(let refusal) = JoinCheckLines.parse(["MEEDYA_JOIN_REFUSED=" + listed], succeeded: false) {
+            check(refusal.blockers.count == 2 && refusal.blockers[0].fixes == [.useMKV] && refusal.blockers[0].clip == 2 && refusal.blockers[0].track == nil, "blockers: first")
+            check(refusal.blockers[1].fixes == [.useWholeClip, .leaveOutTrack] && refusal.blockers[1].track == 3, "blockers: second")
+            check(refusal.box(format: "mov").items.count == 2 && refusal.box(format: "mov").items[1].buttons == [.useWholeClip(clip: 1)], "box: leaveOutTrack has no button yet")
+            check(refusal.box(format: "mkv").items[0].buttons.isEmpty, "box: no Use MKV when already MKV")
+        } else { check(false, "a refusal line with blockers is read") }
+        if let job = JoinRefusalLine.parse("MEEDYA_JOIN_REFUSED=tok:" + listed, token: "tok") { check(job.blockers.count == 2, "job form has blockers") } else { check(false, "job form is read") }
+        if case .refused(let refusal) = JoinCheckLines.parse([#"MEEDYA_JOIN_REFUSED={"reason":"x","kind":"clips","useMKV":false}"#], succeeded: false) {
+            check(refusal.blockers.isEmpty && refusal.box(format: "mov").items.isEmpty, "an older line has no blockers and gives the box as before")
+        } else { check(false, "an older line is read") }
         if case .refused(let refusal) = JoinCheckLines.parse([#"MEEDYA_JOIN_REFUSED={"reason":"x","kind":"strange"}"#], succeeded: false) {
             check(refusal.kind == .other && !refusal.useMKV, "an unknown kind is other and useMKV defaults to false")
         } else { check(false, "an unknown kind still refuses") }

@@ -55,6 +55,25 @@ struct JoinRefusalCheck {
         check([JoinRefusalButton.useMKV, .showDetails, .chooseFolder, .close].allSatisfy { !$0.hint.isEmpty }, "hints")
         check(space.spoken == "Not enough free space. Not enough free space on the disk.", "spoken")
 
+
+        // Everything that stops the join, listed at once (D-566): one item is the box as before plus its own fixes; several are numbered lines.
+        let one = JoinRefusalRules.box(reason: "Clip 2 is trimmed.", kind: "clips", useMKV: false,
+                                       items: [JoinRefusalItem(reason: "Clip 2 is trimmed.", kind: "clips", fixes: [.useWholeClip(clip: 2)])])
+        check(one.items.isEmpty && one.buttons == [.useWholeClip(clip: 2), .showDetails, .close], "one blocker: its fix joins the box's buttons: \(one.buttons)")
+        let two = JoinRefusalRules.box(reason: "2 things stop this join: 1. a 2. b", kind: "clips", useMKV: true, items: [
+            JoinRefusalItem(reason: "Clip 2, track 2: a gap at 11:08, which MOV cannot keep.", kind: "format", fixes: [.useMKV]),
+            JoinRefusalItem(reason: "Clip 1 is trimmed and has picture subtitles.", kind: "clips", fixes: [.useWholeClip(clip: 1), .removeClip(clip: 1)])])
+        check(two.title == "2 things stop this join" && two.items.count == 2 && two.buttons == [.showDetails, .close], "two blockers: numbered lines")
+        check(two.items[0].number == 1 && two.items[0].buttons == [.useMKV] && two.items[1].number == 2
+              && two.items[1].buttons == [.useWholeClip(clip: 1), .removeClip(clip: 1)], "each line has its own buttons")
+        check(two.defaultButton == .close, "with several problems Return does not choose a fix for the person")
+        check(two.spoken.contains("Problem 1. Clip 2, track 2") && two.spoken.contains("Problem 2."), "VoiceOver reads each problem")
+        let longItems = JoinRefusalRules.box(reason: "x", kind: "other", useMKV: false, items: [
+            JoinRefusalItem(reason: String(repeating: "b", count: 1000), kind: "other", fixes: []), JoinRefusalItem(reason: "short", kind: "other", fixes: [])])
+        check(longItems.items[0].message.count == JoinRefusalRules.longest + 1 && longItems.items[1].message == "short", "the length limit applies to each item")
+        check(JoinRefusalButton.useWholeClip(clip: 3).label == "Use Whole Clip 3" && JoinRefusalButton.removeClip(clip: 3).label == "Remove Clip 3", "fix labels")
+        check(JoinRefusalButton.useWholeClip(clip: 3).hint.contains("clip 3") && JoinRefusalButton.removeClip(clip: 3).hint.contains("clip 3"), "fix hints")
+
         // Use MKV is offered only when it would change something (D-523).
         check(JoinRefusalRules.offersMKV(workerSaysMKV: true, format: "mp4"), "MKV offered for MP4")
         check(JoinRefusalRules.offersMKV(workerSaysMKV: true, format: "MOV"), "MKV offered for MOV")

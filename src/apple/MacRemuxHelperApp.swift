@@ -1411,6 +1411,20 @@ private struct JoinRefusalBoxView: View {
         case .showDetails: workflow.showJoinRefusalDetails()
         case .chooseFolder: workflow.chooseFolderAfterRefusal()
         case .close: workflow.dismissJoinRefusal()
+        case .useWholeClip(let clip): workflow.useWholeClipForJoin(clip: clip)
+        case .removeClip(let clip): workflow.removeClipForJoin(clip: clip)
+        }
+    }
+
+    /// One button, with the keys and the spoken hint that fit it.
+    @ViewBuilder private func buttonView(_ button: JoinRefusalButton, plain: Bool = false) -> some View {
+        // Return presses the default button; Escape presses Close.
+        if !plain, button == box.defaultButton {
+            Button(button.label) { press(button) }.keyboardShortcut(.defaultAction).accessibilityHint(button.hint)
+        } else if !plain, button == .close {
+            Button(button.label) { press(button) }.keyboardShortcut(.cancelAction).accessibilityHint(button.hint)
+        } else {
+            Button(button.label) { press(button) }.accessibilityHint(button.hint)
         }
     }
 
@@ -1421,18 +1435,16 @@ private struct JoinRefusalBoxView: View {
             VStack(alignment: .leading, spacing: 6) {
                 Text(box.title).font(.headline)
                 Text(box.message).font(.callout).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
-                HStack {
-                    ForEach(box.buttons, id: \.label) { button in
-                        // Return presses the default button; Escape presses Close.
-                        if button == box.defaultButton {
-                            Button(button.label) { press(button) }.keyboardShortcut(.defaultAction).accessibilityHint(button.hint)
-                        } else if button == .close {
-                            Button(button.label) { press(button) }.keyboardShortcut(.cancelAction).accessibilityHint(button.hint)
-                        } else {
-                            Button(button.label) { press(button) }.accessibilityHint(button.hint)
-                        }
+                // Several problems: one numbered line for each, with its own buttons (D-566).
+                ForEach(box.items, id: \.number) { item in
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("\(item.number). \(item.message)").font(.callout).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+                        HStack { ForEach(item.buttons, id: \.label) { buttonView($0, plain: true) } }
                     }
+                    .accessibilityElement(children: .contain)
+                    .accessibilityLabel(item.spoken)
                 }
+                HStack { ForEach(box.buttons, id: \.label) { buttonView($0) } }
             }
             Spacer(minLength: 0)
         }
@@ -2943,6 +2955,8 @@ final class Workflow: ObservableObject, ListUndoSource {
     fileprivate var lastJoinRefusal: JoinRefusal? = nil
     /// The warning lines of the job now running, counted in its closing summary (D-561).
     fileprivate var jobWarnings: [String] = []
+    /// What the worker said about how this job ended (its MEEDYA_RUN_SUMMARY line); never shown as text, used for the closing summary.
+    fileprivate var workerRunSummary: RunSummaryLine? = nil
     /// Input sizes already looked up, so every progress update does not ask the disk again.
     private var sourceSizes: [URL: Double] = [:]
     // Progress of the whole run.
@@ -3492,7 +3506,11 @@ final class Workflow: ObservableObject, ListUndoSource {
         if let savedPath {
             facts.savedName = URL(fileURLWithPath: savedPath).lastPathComponent
             facts.savedBytes = ((try? FileManager.default.attributesOfItem(atPath: savedPath))?[.size] as? NSNumber)?.int64Value
+            // The file could not be measured here: the worker measured it when it finished.
+            if facts.savedBytes == nil { facts.savedBytes = workerRunSummary?.files.first { $0.path == savedPath }?.bytes }
         }
+        // No reason was worked out from the lines: the worker's own is used.
+        let reason = (reason == nil || reason == FailureReason.fallback) && workerRunSummary?.result == "failed" ? (workerRunSummary?.reason ?? reason) : reason
         if let reason, reason != FailureReason.fallback {
             facts.reason = reason.hasPrefix("Failed. ") ? String(reason.dropFirst("Failed. ".count)) : reason
             if job.jobKind == .join, FailureReason.suggestsMKV(reason), let format = job.joinSetup?.format, format.lowercased() != "mkv" {
@@ -8603,8 +8621,7 @@ final class Workflow: ObservableObject, ListUndoSource {
         // The reasons, for the Run Log.
         if !refusal.log.isEmpty { joinLog(refusal.log) }
         // The box in the Joining tab replaces the older plain alert (D-539); "Use MKV" only when the Output is not MKV already.
-        let box = JoinRefusalRules.box(reason: refusal.reason, kind: refusal.kind.rawValue,
-                                       useMKV: JoinRefusalRules.offersMKV(workerSaysMKV: refusal.useMKV, format: joinFormat))
+        let box = refusal.box(format: joinFormat)
         refusalBoxToShow = box
         // Said while another app is in front (D-538); a stop the person asked for says nothing.
         JoinNotifier.shared.cancelled = stopRequested
@@ -8638,6 +8655,34 @@ final class Workflow: ObservableObject, ListUndoSource {
         }
         joinRefusalBox = nil
         joinFormat = "mkv"
+        again()
+    }
+
+    /// "Use Whole Clip" in the refusal box (D-566): the clip (counted from 1) is joined whole, with no start or end, and the clips are checked again.
+    func useWholeClipForJoin(clip number: Int) {
+        guard !joinTabLocked, joinList.indices.contains(number - 1) else { return }
+        let id = joinList[number - 1].id
+        joinRanges[id] = ClipRange()
+        joinTyped[id] = nil
+        rerunJoinCheck()
+    }
+
+    /// "Remove Clip" in the refusal box (D-566): the clip (counted from 1) leaves the list and the clips are checked again, unless none are left.
+    func removeClipForJoin(clip number: Int) {
+        guard !joinTabLocked, joinList.indices.contains(number - 1) else { return }
+        removeJoinClip(clip: joinList[number - 1].id)
+        if joinList.isEmpty { joinRefusalBox = nil; status = "The clip was removed. Add clips to join."; return }
+        rerunJoinCheck()
+    }
+
+    /// Checks the clips again after a fix, under the same rules as "Use MKV" (nothing is repeated while a check or join is under way).
+    private func rerunJoinCheck() {
+        guard let again = joinRerun else { return }
+        guard !joinTabLocked, !running || (queueRunning && joinRerunBesideQueue) else {
+            status = "The clips cannot be checked again just now. Try again when the current job has finished."
+            return
+        }
+        joinRefusalBox = nil
         again()
     }
 
@@ -9176,6 +9221,7 @@ final class Workflow: ObservableObject, ListUndoSource {
                 // The last reason line belongs to the job before; forget it.
                 lastFailedLine = nil
                 lastJoinRefusal = nil
+                workerRunSummary = nil
                 jobWarnings = []
                 savedPathForSummary = nil
                 // A new job is a new attempt, so its lines are not hidden because an earlier job showed them; the checks of this very join
@@ -9448,8 +9494,7 @@ final class Workflow: ObservableObject, ListUndoSource {
                 // (b110, A1; D-539, D-523).
                 if failures > 0, !stopped { openRunLog(forTab: "joining") }
                 if failures > 0, !stopped, let refusal = failedJoinRefusal {
-                    showRefusalBox(JoinRefusalRules.box(reason: refusal.reason, kind: refusal.kind.rawValue,
-                        useMKV: JoinRefusalRules.offersMKV(workerSaysMKV: refusal.useMKV, format: joinFormat)))
+                    showRefusalBox(refusal.box(format: joinFormat))
                 }
             // A single job that was stopped.
             } else if stopped {
@@ -9786,6 +9831,9 @@ final class Workflow: ObservableObject, ListUndoSource {
                 // A join job refused or failed and says why (b110, A1); only this run's token counts. The box is shown when the job ends.
                 } else if line.hasPrefix(JoinCheckLines.refusedMark) {
                     if let refusal = JoinRefusalLine.parse(line, token: runToken) { lastJoinRefusal = refusal }
+                // How the job ended, said by the worker; kept for the closing summary and never shown as text (a line without this run's token is dropped).
+                } else if line.hasPrefix(RunSummaryLine.mark) {
+                    if let summary = RunSummaryLine.parse(line, token: runToken) { workerRunSummary = summary }
                 // A metadata save is in place; only this run's token counts, so a file's own text cannot forge it.
                 } else if line.hasPrefix("MEEDYA_SAVED=\(runToken):") {
                     // Keep the path for the queue loop.

@@ -73,8 +73,13 @@ struct JoinCheck: Decodable {
             /// This track's place in the joined file, counting the video as track 1, and how many tracks the file has.
             let outputNumber: Int?
             let outputCount: Int?
-            /// The track number (from 1) in the clip the row is modelled on.
+            /// The clip (from 1) and the track number (from 1) in it that the row is modelled on.
+            let sourceClip: Int?
             let sourceTrack: Int?
+            /// "Sound" or "Subtitles", the worker's word for the row's kind.
+            let kind: String?
+            /// The language code as the file states it ("heb"); `languageName` is the same in full.
+            let language: String?
             /// The language in full ("Hebrew").
             let languageName: String?
             let isDefault: Bool?
@@ -93,6 +98,9 @@ struct JoinCheck: Decodable {
         let rows: [Row]
     }
 
+    /// What the worker read about holes in the sound, which the app sends back with the next check of the same window and with the job so
+    /// nothing is read twice (D-564). Kept exactly as sent; the app never looks inside.
+    let soundHoleFacts: RawJSON?
     // True when the clips can be joined without asking anything.
     let ready: Bool
     // Plain-English list of what differs.
@@ -223,6 +231,14 @@ struct JoinAnswers {
 
     /// Starts from the request's options.
     init(for request: JoinRequest) { options = request.options }
+    /// Starts from the given options (for a check that has no request to copy).
+    init(options: [String: Any]) { self.options = options }
+
+    /// Keeps what the worker read about holes in the sound, so the next check of this window and the job do not read it again (D-564).
+    /// A worker that sent none changes nothing.
+    mutating func rememberSoundHoles(_ check: JoinCheck) {
+        if let facts = check.soundHoleFacts { options["soundHoleFacts"] = facts.value }
+    }
 
     /// Adds what a comparison found to what later comparisons and the join are given, so that none of them treats a track as less
     /// protected: per clip, the union of the tracks found Auro-3D and of those that could not be checked. A worker that sent nothing,
@@ -286,6 +302,61 @@ final class SeparateStop: @unchecked Sendable {
 
 // MARK: The worker's lines
 
+/// Any JSON value, kept as it came so it can be sent back unchanged (strings, numbers, true and false, lists, objects and null).
+struct RawJSON: Decodable {
+    /// The value as Foundation's JSON writer takes it.
+    let value: Any
+
+    init(from decoder: Decoder) throws {
+        let one = try decoder.singleValueContainer()
+        if one.decodeNil() { value = NSNull() }
+        else if let flag = try? one.decode(Bool.self) { value = flag }
+        else if let whole = try? one.decode(Int.self) { value = whole }
+        else if let number = try? one.decode(Double.self) { value = number }
+        else if let text = try? one.decode(String.self) { value = text }
+        else if let list = try? one.decode([RawJSON].self) { value = list.map(\.value) }
+        else { value = try one.decode([String: RawJSON].self).mapValues(\.value) }
+    }
+}
+
+/// One thing that stops a join, as the worker lists it (D-566): `{reason, kind, clip, track, fixes}`.
+struct JoinBlocker: Equatable, Decodable {
+    /// The one-click fixes the worker names. An id this app does not know is dropped when the line is read.
+    enum Fix: String, Equatable { case useMKV, chooseFolder, useWholeClip, leaveOutTrack, removeClip }
+
+    /// The plain sentence.
+    let reason: String
+    /// "space", "format", "clips" or anything else.
+    let kind: String
+    /// The clip it is about, counted from 1 as the person sees it, when it is about one clip.
+    let clip: Int?
+    /// The track in that clip, counted from 1, when it is about one track.
+    let track: Int?
+    /// The fixes that apply, in the worker's order.
+    let fixes: [Fix]
+
+    private enum Keys: String, CodingKey { case reason, kind, clip, track, fixes }
+
+    init(reason: String, kind: String = "other", clip: Int? = nil, track: Int? = nil, fixes: [Fix] = []) {
+        self.reason = reason; self.kind = kind; self.clip = clip; self.track = track; self.fixes = fixes
+    }
+
+    init(from decoder: Decoder) throws {
+        let keys = try decoder.container(keyedBy: Keys.self)
+        reason = try keys.decode(String.self, forKey: .reason)
+        kind = (try? keys.decode(String.self, forKey: .kind)) ?? "other"
+        clip = try? keys.decode(Int.self, forKey: .clip)
+        track = try? keys.decode(Int.self, forKey: .track)
+        fixes = ((try? keys.decode([String].self, forKey: .fixes)) ?? []).compactMap(Fix.init(rawValue:))
+    }
+
+    /// The blockers of a refusal line's JSON text; empty for an older worker that sends none or for something unreadable.
+    static func list(in json: Data) -> [JoinBlocker] {
+        struct Holder: Decodable { let blockers: [Lenient<JoinBlocker>]? }
+        return ((try? JSONDecoder().decode(Holder.self, from: json))?.blockers ?? []).compactMap(\.value)
+    }
+}
+
 /// Why a join cannot go ahead, and what to say about it.
 struct JoinRefusal: Equatable {
     /// What kind of trouble it is: the format cannot keep something, the drive is too full, the clips differ, or anything else.
@@ -304,9 +375,11 @@ struct JoinRefusal: Equatable {
     var log = ""
     /// The status line the person sees.
     var status: String
+    /// Everything that stops the join, each with its fixes (D-566); empty from an older worker, which names only the reason.
+    var blockers: [JoinBlocker] = []
 
     static func == (lhs: JoinRefusal, rhs: JoinRefusal) -> Bool {
-        lhs.reason == rhs.reason && lhs.kind == rhs.kind && lhs.useMKV == rhs.useMKV && lhs.shown == rhs.shown
+        lhs.blockers == rhs.blockers && lhs.reason == rhs.reason && lhs.kind == rhs.kind && lhs.useMKV == rhs.useMKV && lhs.shown == rhs.shown
             && lhs.log == rhs.log && lhs.status == rhs.status && lhs.startNotes.map { "\($0.clip):\($0.message)" } == rhs.startNotes.map { "\($0.clip):\($0.message)" }
     }
 
@@ -342,7 +415,8 @@ enum JoinCheckLines {
         if let line = lines.last(where: { $0.hasPrefix(refusedMark) }),
            let found = try? JSONDecoder().decode(RefusedLine.self, from: Data(line.dropFirst(refusedMark.count).utf8)) {
             return .refused(JoinRefusal(reason: found.reason, kind: JoinRefusal.Kind(found.kind), useMKV: found.useMKV ?? false,
-                                        status: JoinRefusal.notCompared))
+                                        status: JoinRefusal.notCompared,
+                                        blockers: JoinBlocker.list(in: Data(line.dropFirst(refusedMark.count).utf8))))
         }
         let last = lines.last(where: { !$0.hasPrefix("MEEDYA_") && !$0.trimmingCharacters(in: .whitespaces).isEmpty })
         return .refused(JoinRefusal(reason: last ?? "The clips could not be compared.", kind: .other, useMKV: false,
@@ -370,7 +444,32 @@ enum JoinRefusalLine {
         guard !token.isEmpty, line.hasPrefix(prefix) else { return nil }
         struct Found: Decodable { let reason: String; let kind: String?; let useMKV: Bool? }
         guard let found = try? JSONDecoder().decode(Found.self, from: Data(line.dropFirst(prefix.count).utf8)) else { return nil }
-        return JoinRefusal(reason: found.reason, kind: JoinRefusal.Kind(found.kind), useMKV: found.useMKV ?? false, status: found.reason)
+        return JoinRefusal(reason: found.reason, kind: JoinRefusal.Kind(found.kind), useMKV: found.useMKV ?? false, status: found.reason,
+                           blockers: JoinBlocker.list(in: Data(line.dropFirst(prefix.count).utf8)))
+    }
+}
+
+extension JoinRefusal {
+    /// The box for this refusal (D-539, D-566): its title, the reason, and the buttons that fit. Every blocker the worker listed is made
+    /// an item with the fixes this app can apply; "Use MKV" only while Output is not MKV already. The fix "leaveOutTrack" has no
+    /// button yet (the worker has no setting for it), so it is left out here and its sentence still says what to do.
+    /// - Parameter format: the Output format the join was checked with ("mkv", "mp4" or "mov").
+    func box(format: String) -> JoinRefusalBox {
+        let items = blockers.map { blocker -> JoinRefusalItem in
+            var buttons: [JoinRefusalButton] = []
+            for fix in blocker.fixes {
+                switch fix {
+                case .useMKV where JoinRefusalRules.offersMKV(workerSaysMKV: true, format: format): buttons.append(.useMKV)
+                case .useWholeClip: if let clip = blocker.clip { buttons.append(.useWholeClip(clip: clip)) }
+                case .removeClip: if let clip = blocker.clip { buttons.append(.removeClip(clip: clip)) }
+                case .chooseFolder: buttons.append(.chooseFolder)
+                case .useMKV, .leaveOutTrack: break
+                }
+            }
+            return JoinRefusalItem(reason: blocker.reason, kind: blocker.kind, fixes: buttons)
+        }
+        return JoinRefusalRules.box(reason: reason, kind: kind.rawValue,
+                                    useMKV: JoinRefusalRules.offersMKV(workerSaysMKV: useMKV, format: format), items: items)
     }
 }
 
@@ -512,6 +611,7 @@ func runJoinCheck(_ request: JoinRequest, answers: inout JoinAnswers, runner: Jo
     case .check(let found): check = found
     case .refused(let refusal): return .refused(refusal)
     }
+    answers.rememberSoundHoles(check)
     let first = answers.compares == 1
     let count = request.clips.count
     // A drive too full is said before any question, on the first comparison.

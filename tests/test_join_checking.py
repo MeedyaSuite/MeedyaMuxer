@@ -107,5 +107,5 @@ class JoinCheckingSource(unittest.TestCase):
 class JoinCheckingProgram(unittest.TestCase):
     # Scenario: compile the pure parts with canned worker lines and run them.
     def test_the_fixed_cases_pass(self):
-        harness.build_and_run(self, ['JoinChecking.swift', 'JoinAudioChoice.swift', 'JoinSoundDrift.swift', 'LossNotice.swift', 'SettingsStore.swift'],
+        harness.build_and_run(self, ['JoinChecking.swift', 'JoinRefusal.swift', 'JoinAudioChoice.swift', 'JoinSoundDrift.swift', 'LossNotice.swift', 'SettingsStore.swift'],
                               'join_checking_check.swift')

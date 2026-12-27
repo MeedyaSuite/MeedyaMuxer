@@ -8,6 +8,42 @@
 
 import Foundation
 
+/// The one line that ends a worker job, `MEEDYA_RUN_SUMMARY=<run token>:{json}` (D-561, `run_summary_line` in src/engine/remux_helper.py).
+/// The app reads it for the closing summary and never shows it as text: only this run's token counts, so a file's own text cannot pose as it.
+struct RunSummaryLine: Equatable, Decodable {
+    /// One file the job wrote.
+    struct File: Equatable, Decodable {
+        let path: String
+        /// Absent when the file was not there to measure.
+        let bytes: Int64?
+    }
+
+    /// The mark in front of the token.
+    static let mark = "MEEDYA_RUN_SUMMARY="
+
+    /// "remux", "join" and so on.
+    let kind: String
+    /// "ok" or "failed".
+    let result: String
+    /// How long the job took.
+    let seconds: Double
+    /// The plain reason, for a failure only.
+    let reason: String?
+    /// The files written.
+    let files: [File]
+
+    /// Reads one output line.
+    /// - Parameters:
+    ///   - line: a line of the worker's output.
+    ///   - token: this run's token.
+    /// - Returns: the summary, or nil when the line is not this run's own or cannot be read.
+    static func parse(_ line: String, token: String) -> RunSummaryLine? {
+        let prefix = mark + token + ":"
+        guard !token.isEmpty, line.hasPrefix(prefix) else { return nil }
+        return try? JSONDecoder().decode(RunSummaryLine.self, from: Data(line.dropFirst(prefix.count).utf8))
+    }
+}
+
 /// The rules for the text of the Run Log.
 enum RunLogText {
     // MARK: The header

@@ -70,7 +70,9 @@ class Faults(unittest.TestCase):
 
     # F3: any failure that points to the Run Log shows it, not only messages starting "Could not".
     def test_failed_lookup_shows_the_log(self):
-        self.assertIn('workflow.metadataStatus.contains("See the Run Log")', APP)
+        # The check moved into a didSet on metadataStatus itself, so every place that sets the status gets it (it opens the Metadata tab's Run Log).
+        self.assertIn('metadataStatus.contains("See the Run Log")', APP)
+        self.assertIn('openRunLog(forTab: "metadata")', APP)
         self.assertNotIn('metadataStatus.hasPrefix("Could not")', APP)
         self.assertIn('"The metadata operation failed. See the Run Log."', APP)
 

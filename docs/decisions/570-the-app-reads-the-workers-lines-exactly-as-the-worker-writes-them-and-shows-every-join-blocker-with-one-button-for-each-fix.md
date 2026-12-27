@@ -1,0 +1,14 @@
+# D-570 · The app reads the worker's lines exactly as the worker writes them, and shows every join blocker with one button for each fix
+
+**Date:** 2026-12-27
+**Status:** in force
+
+**Question:** The app's readers for the worker's lines were written from the plan, not from the worker's real output, so a name or format could differ without any test noticing; and the app still showed only the first reason of a refused join with at most "Use MKV".
+**Answer:** Applied from the owner's instruction that the contract be fixed properly, not guessed. (1) The app's readers (`JoinCheckLines`, `JoinRefusalLine`, the pairing row, `RunSummaryLine`) are defined from what the worker prints on this branch: `MEEDYA_JOIN_REFUSED=` (the check's form with no token, the job's form with the run token) with `reason`, `kind`, `useMKV` and `blockers` of `{reason, kind, clip, track, fixes}`; each row of `pairing_table` with `outputNumber`, `outputCount`, `sourceClip`, `sourceTrack`, `kind`, `language`, `languageName`, `isDefault`, `isForced`, `title`, `subtitleCount` and `check` (all optional, so older saved data still reads); `soundHoleFacts` kept from each comparison and sent back with the next comparison of the same window and with the job (D-564); `MEEDYA_RUN_SUMMARY=<token>:{json}` read for the Run Log's closing summary and never shown as text. (2) One contract test runs the real worker on small made-up clips and feeds its real lines to the app's own Swift readers; a second test fails when the app's row fields and the worker's keys differ. (3) Check Clips, the review window and the start of the job show every blocker at once, numbered, in plain words, each with a button for each fix the app can apply: Use MKV (only while Output is not MKV), Use Whole Clip n, Remove Clip n, Choose Folder…; one click applies the fix and checks again. With one blocker the box is as before plus that blocker's fixes.
+**Rules out:** an app reader written from the plan instead of the worker's real output; showing only the first of several blockers; a button that does nothing.
+**Not built here (issue):** the fix `leaveOutTrack` has no button, because the worker has no job setting for leaving a track out; its sentence still says what to do, and the other fixes for the same blocker are offered.
+**Where:** `JoinBlocker`, `RawJSON`, `JoinRefusal.box(format:)`, `JoinAnswers.rememberSoundHoles` in `src/apple/JoinChecking.swift`; `JoinRefusalRules.box(items:)` in `src/apple/JoinRefusal.swift`; `RunSummaryLine` in `src/apple/RunLogText.swift`; `useWholeClipForJoin`, `removeClipForJoin` and the box view in `src/apple/MacRemuxHelperApp.swift`; `tests/test_worker_app_contract.py`, `tests/worker_app_contract_check.swift`.
+**Refines:** D-566, D-561, D-564.
+**Supersedes:** none.
+
+**Issue:** [#725](https://github.com/MeedyaSuite/MeedyaMuxer/issues/725), [#727](https://github.com/MeedyaSuite/MeedyaMuxer/issues/727), [#722](https://github.com/MeedyaSuite/MeedyaMuxer/issues/722)
