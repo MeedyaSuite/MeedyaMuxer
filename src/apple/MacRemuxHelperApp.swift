@@ -2837,8 +2837,29 @@ final class Workflow: ObservableObject, ListUndoSource {
     // The Run Log in memory is bounded, whoever adds to it; the worker's own log file has every line.
     // The Run Log text (bounded in memory).
     @Published private(set) var transcript = "" {
-        // If the log grew past its limit, replace it with the shortened version.
-        didSet { if transcript.utf8.count > BoundedLog.limit { transcript = BoundedLog.shortened(transcript) } }
+        didSet {
+            // An emptied log starts a new join attempt, so a line is shown once for each attempt (D-561).
+            if transcript.isEmpty { logRepeats.startAttempt(); return }
+            // The header goes in front of the first text of a new log, and the home folder is written as "~" in what was added (D-561).
+            var text = RunLogText.tidied(old: oldValue, new: transcript, header: Self.runLogHeader(), home: NSHomeDirectory())
+            // If the log grew past its limit, replace it with the shortened version.
+            if (text ?? transcript).utf8.count > BoundedLog.limit { text = BoundedLog.shortened(text ?? transcript) }
+            if let text { transcript = text }
+        }
+    }
+    /// Which lines of the current join attempt were shown already (D-561); a line shows once for each attempt.
+    fileprivate var logRepeats = RunLogText.Repeats()
+    /// The header of a new Run Log, made when the first text goes in (D-561). It never holds a computer name or a user name.
+    private static func runLogHeader() -> String {
+        var size = 0
+        sysctlbyname("machdep.cpu.brand_string", nil, &size, nil, 0)
+        var chip = [CChar](repeating: 0, count: max(size, 1))
+        if size > 0 { sysctlbyname("machdep.cpu.brand_string", &chip, &size, nil, 0) }
+        let version = ProcessInfo.processInfo.operatingSystemVersion
+        let macOS = "\(version.majorVersion).\(version.minorVersion)" + (version.patchVersion > 0 ? ".\(version.patchVersion)" : "")
+        let folder = Bundle.main.executableURL?.deletingLastPathComponent()
+        return RunLogText.header(RunLogText.Facts(version: appVersionDetail, isPlus: folder.map { FFmpegSide.plusSuffix(inFolder: $0) } ?? false,
+                                                  macOS: macOS, chip: String(cString: chip), date: Date()))
     }
 
     /// Appends text to the Run Log; the didSet on `transcript` then enforces the size limit.
@@ -2890,6 +2911,8 @@ final class Workflow: ObservableObject, ListUndoSource {
     fileprivate var lastFailedLine: String? = nil
     /// The refusal line the running join job sent when it failed (b110, A1); the box and the failed row say its reason.
     fileprivate var lastJoinRefusal: JoinRefusal? = nil
+    /// The warning lines of the job now running, counted in its closing summary (D-561).
+    fileprivate var jobWarnings: [String] = []
     /// Input sizes already looked up, so every progress update does not ask the disk again.
     private var sourceSizes: [URL: Double] = [:]
     // Progress of the whole run.
@@ -3424,6 +3447,37 @@ final class Workflow: ObservableObject, ListUndoSource {
         failedJobShelf.release(row: row)
         // A queue is running: the bar and the "n of m" line count the longer queue.
         if queueRunning { updateQueueProgress() }
+    }
+
+    /// The closing summary of a job for the Run Log (D-561): how it ended, what was saved, why it failed, what to do next, the warnings.
+    fileprivate func runLogSummary(outcome: JobBanner.Outcome, job: QueuedRemux, seconds: TimeInterval, reason: String?, savedPath: String?) -> String {
+        let mapped: RunLogText.Outcome
+        switch outcome {
+        case .done: mapped = .done
+        case .failed: mapped = .failed
+        case .stopped: mapped = .stopped
+        case .stoppedForReview: mapped = .stoppedForReview
+        }
+        var facts = RunLogText.Summary(outcome: mapped, seconds: seconds)
+        if let savedPath {
+            facts.savedName = URL(fileURLWithPath: savedPath).lastPathComponent
+            facts.savedBytes = ((try? FileManager.default.attributesOfItem(atPath: savedPath))?[.size] as? NSNumber)?.int64Value
+        }
+        if let reason, reason != FailureReason.fallback {
+            facts.reason = reason.hasPrefix("Failed. ") ? String(reason.dropFirst("Failed. ".count)) : reason
+            if job.jobKind == .join, FailureReason.suggestsMKV(reason), let format = job.joinSetup?.format, format.lowercased() != "mkv" {
+                facts.next = RunLogText.nextUseMKV
+            }
+        }
+        facts.warnings = jobWarnings
+        return RunLogText.summary(facts)
+    }
+
+    /// "Copy for Support" (D-561): the header and the newest job of the Run Log on the clipboard, with the home folder written as "~".
+    func copyForSupport() {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(RunLogText.supportText(transcript: transcript, home: NSHomeDirectory(),
+                                                              bannerRule: JobBanner.rule, titleStart: JobBanner.titleStart), forType: .string)
     }
 
     /// Whether a failed Queue row offers "Put Back as MKV": a join set up as MP4 or MOV whose reason says MKV would work, and whose set-up
@@ -8607,6 +8661,8 @@ final class Workflow: ObservableObject, ListUndoSource {
     private func copyToRunLog(_ result: (succeeded: Bool, lines: [String], ending: String, signalled: Bool), name: String, stopped: Bool) {
         // The ordinary lines, kept for the failure report (the same 60,000 / 32,000 limits a normal run uses).
         var kept = ""
+        // A new worker run of the same join attempt: lines the earlier runs showed are not shown again (D-561).
+        logRepeats.startRun()
         for line in result.lines {
             if line.hasPrefix("MEEDYA_LEFTOVERS=") { noteLeftovers(line); continue }
             if line.hasPrefix("MEEDYA_JOIN_WARNING=") { joinWarned = true; continue }
@@ -8615,7 +8671,7 @@ final class Workflow: ObservableObject, ListUndoSource {
             if kept.utf8.count > 60_000 { kept = String(kept.suffix(32_000)) }
             if line.hasPrefix("Run log: ") { workerLogPath = String(line.dropFirst("Run log: ".count)) }
             if FailureReason.isFinalFailureLine(line) { lastFailedLine = line }
-            appendToTranscript(line + "\n")
+            if !RunLogText.isWorkerVersionLine(line), logRepeats.shows(line) { appendToTranscript(line + "\n") }
         }
         guard !result.succeeded else { return }
         if stopped {
@@ -9040,6 +9096,8 @@ final class Workflow: ObservableObject, ListUndoSource {
             var lastFailureSentence: String?
             // The refusal the last failed join job sent, shown in the Joining tab's box when the join ran on its own.
             var failedJoinRefusal: JoinRefusal?
+            // Where the last finished job saved, for its closing summary.
+            var savedPathForSummary: String?
             // Count of jobs stopped for the user to review details.
             var reviews = 0
             // Whether the user pressed Stop and the last job was actually cut short.
@@ -9084,6 +9142,11 @@ final class Workflow: ObservableObject, ListUndoSource {
                 // The last reason line belongs to the job before; forget it.
                 lastFailedLine = nil
                 lastJoinRefusal = nil
+                jobWarnings = []
+                savedPathForSummary = nil
+                // A new job is a new attempt, so its lines are not hidden because an earlier job showed them; the checks of this very join
+                // (kept in the log) belong to its own attempt (D-561).
+                if startedCount > 1 || !keepingLog { logRepeats.startAttempt() }
                 let jobClock = Date()
                 appendToTranscript(JobBanner.start(number: jobNumber, of: jobTotal, name: job.name, kind: job.kind, at: jobClock))
                 // How the job ended, for the closing line.
@@ -9199,6 +9262,7 @@ final class Workflow: ObservableObject, ListUndoSource {
                     // A disc save may have become an MKV: the worker's own destination and note are what happened (D-543, D-547).
                     let discSaved = job.jobKind == .discSave ? discSavedByWorker : nil
                     let savedPath = discSaved?.path ?? job.folder.appendingPathComponent(job.outputName).path
+                    savedPathForSummary = savedPath
                     let savedName = discSaved.map { URL(fileURLWithPath: $0.path).lastPathComponent } ?? job.outputName
                     finishedJobs.append(FinishedJob(name: job.name, state: .done, note: "Saved as " + savedName
                         + (job.jobKind == .join && joinWarned ? ". A start is not exact; see the Run Log." : "")
@@ -9272,6 +9336,9 @@ final class Workflow: ObservableObject, ListUndoSource {
                 // The closing line of this job's banner.
                 appendToTranscript(JobBanner.finish(number: jobNumber, of: jobTotal, outcome: outcome,
                                                     seconds: Date().timeIntervalSince(jobClock), logPath: workerLogPath))
+                // The closing summary: how it ended, what was saved, why it failed and what to do next (D-561).
+                appendToTranscript(runLogSummary(outcome: outcome, job: job, seconds: Date().timeIntervalSince(jobClock),
+                                                 reason: outcome == .failed ? lastFailureSentence : nil, savedPath: outcome == .done ? savedPathForSummary : nil))
                 // A join that ended says so while another app is in front (D-538): finished, stopped for the person to look at, or failed.
                 // Nothing is said about a join the person stopped.
                 if job.jobKind == .join {
@@ -9474,6 +9541,8 @@ final class Workflow: ObservableObject, ListUndoSource {
                      update: (Double) -> Void) async -> Bool {
         // The worker is told this copy's number, launch ID and whether another copy is open (D-326).
         ThisCopy.exportEnvironment()
+        // A new worker run: lines an earlier run of this join attempt showed are not shown again (D-561).
+        logRepeats.startRun()
         // Process is Foundation's way to launch a child program.
         let worker = Process()
         // One pipe carries both standard output and error, so lines arrive in order.
@@ -9817,8 +9886,12 @@ final class Workflow: ObservableObject, ListUndoSource {
                     // Remember the worker's final failure line, "<step> failed: <ErrorType>: <reason>", which says why a job
                     // failed. Harmless lines that also say "failed:" (a catalog lookup warning) are not the reason.
                     if FailureReason.isFinalFailureLine(line) { lastFailedLine = line }
-                    // Show in the Run Log.
-                    appendToTranscript(line + "\n")
+                    // Show in the Run Log: the app writes the header itself, and a join shows a line once for each attempt (D-561).
+                    if !RunLogText.isWorkerVersionLine(line), activeJob?.jobKind != .join || logRepeats.shows(line) {
+                        appendToTranscript(line + "\n")
+                    }
+                    // Lines that are warnings, counted for the closing summary.
+                    if line.lowercased().hasPrefix("warning") || line.hasPrefix("Metadata warning: ") { jobWarnings.append(line) }
                     // A metadata warning in the output.
                     if line.hasPrefix("Metadata warning: "), !NSApplication.shared.isActive {
                         // Bounce the Dock icon once if the app is not in front.
