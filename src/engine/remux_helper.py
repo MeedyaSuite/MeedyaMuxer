@@ -7768,7 +7768,7 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
           edited_chapters=None, replace_stereo_hints=False, stereoscopic=None, package_follows=False,
           audio_reencode=None, iamf_in_movie=None, make_chapter_pictures=True, picture_source=None,
           hide_bars_record=None, afd_record=None, afd_wanted=False, hide_bars_skipped=False, held_pictures=None, held_pictures_sidecar=False,
-          subtitles_stay_in_folder=False, subtitle_destination=None, package_publishes=False):
+          subtitles_stay_in_folder=False, subtitle_destination=None, package_publishes=False, approved_layouts=None):
     # Replacing the source in place: check it is still the same file.
     if replace_revision is not None:
         # Make the source a Path so the checks below can use its methods.
@@ -7820,6 +7820,12 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
                            'lose them. Nothing was saved.')
     # Probe the source.
     before = probe(source)
+    # Speaker layouts the caller approved for PCM sound that the source cannot state (D-583): the checks below expect the output to state them.
+    for stream in before['streams']:
+        # Only the tracks named by the caller.
+        if (approved_layouts or {}).get(stream['index']):
+            # The layout that must be written.
+            stream['channel_layout'] = approved_layouts[stream['index']]
     # Refuse Apple APAC audio which this route cannot read.
     library.refuse_apac(before)
     # DTS:X Profile 2 (DTS-UHD) cannot be copied safely either (D-310).
@@ -8545,6 +8551,8 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
                    *(('-ignore_editlist', '1') if carry else ()),
                    # A re-encode decodes at full range, so night-mode compression is not baked into the new track.
                    *full_range_decode_options([stream for stream, _, _ in planned if stream['index'] in audio_reencode]),
+                   # Tell FFmpeg the approved layout of each such track before it reads the source (an output-side option does nothing).
+                   *(arg for index, layout in sorted((approved_layouts or {}).items()) for arg in (f'-ch_layout:{index}', layout)),
                    '-i', str(source)]
         # Apple ALAC inputs by plan position.
         apple_inputs = {}
@@ -29657,10 +29665,10 @@ def plan_lossless_audio(sources, movies, reference, speakers='keep', flac=False,
         # PCM in a Matroska working copy cannot say which speaker each channel is, so a player guesses from the count: refused for the
         # layouts it would guess wrongly (the dialogue could go silent in stereo), and FLAC is the answer to choose instead (D-582).
         if (not flac and not alac and str(container).lower() == '.mkv' and target['channel_layout'] not in (None, 'unknown')
-                and not join_target_layout_is_guessed_right(target)):
-            # Block, once.
-            blocking.append(f'Uncompressed PCM cannot keep the {target["channel_layout"]} speaker layout in this file, so a player could play '
-                            f'the sound from the wrong speakers. Choose FLAC to keep it.')
+                and not join_target_layout_is_guessed_right(target, container)):
+            # Block, once. FLAC is advised only where this join can make it (the same gate as above).
+            blocking.append('This track does not say which speaker each channel is for, so PCM could play from the wrong speakers. '
+                            'Choose FLAC to keep it.')
             # Next track.
             continue
         # A new FLAC has no setup data of its own to compare: the join compares sample rate, channels and bit depth only.
@@ -30974,13 +30982,47 @@ def report_label_loss(source, target, phrases, duration, report):
 PCM_GUESSED_RIGHT_LAYOUTS = {1: ('mono',), 2: ('stereo',), 5: ('5.0', '5.0(side)'), 6: ('5.1', '5.1(side)'), 8: ('7.1',)}
 
 
+# Table: speaker layout names an MP4 or MOV file can state for PCM sound, with their channel counts (D-583, proven by writing and reading back each one).
+QUICKTIME_PCM_LAYOUTS = {'mono': 1, 'stereo': 2, '2.1': 3, '3.0': 3, '3.0(back)': 3, '4.0': 4, 'quad': 4, 'quad(side)': 4, '3.1': 4, '5.0': 5,
+                         '5.0(side)': 5, '4.1': 5, '5.1': 6, '5.1(side)': 6, '6.0': 6, '6.0(front)': 6, 'hexagonal': 6, '6.1': 7, '6.1(back)': 7,
+                         '6.1(front)': 7, '7.0': 7, '7.0(front)': 7, '7.1': 8, '7.1(wide)': 8, '7.1(wide-side)': 8, 'octagonal': 8,
+                         '5.1.2': 8, '5.1.4': 10, '7.1.4': 12}
+
+
 # join_target_layout_is_guessed_right: True when a PCM track that states no speaker layout would still be played with the approved layout, because
-# a player guesses that layout from the channel count (D-582). Input: target (the approved track dict). Output: bool. No side effects.
-def join_target_layout_is_guessed_right(target):
+# a player guesses that layout from the channel count (D-582), or because the output file (MP4 or MOV) states the layout itself (D-583).
+# Inputs: target (the approved track dict), container (the output extension, '.mkv' when not given). Output: bool. No side effects.
+def join_target_layout_is_guessed_right(target, container='.mkv'):
     # The approved layout of the track, as the join compares it.
     layout = join_track_signature(target)['channel_layout']
+    # An MP4 or MOV file states a named layout of the right size itself, so nothing is guessed (D-583).
+    if str(container).lower() in QUICKTIME_EXTENSIONS and QUICKTIME_PCM_LAYOUTS.get(layout) == target.get('channels'):
+        # Right.
+        return True
     # Right only when it is the one a player would pick for this many channels.
     return layout in PCM_GUESSED_RIGHT_LAYOUTS.get(target.get('channels'), ())
+
+
+# join_stated_layouts: the speaker layout of each PCM track of the joined file, for an MP4 or MOV export (D-583). The joined MKV cannot state
+# it, so the plan's layout is passed on. Inputs: movie (the planned first clip), extension (the output's). Output: {track position: layout}.
+def join_stated_layouts(movie, extension):
+    # Only MP4 and MOV states a layout for PCM.
+    if str(extension).lower() not in QUICKTIME_EXTENSIONS:
+        # Nothing to state.
+        return {}
+    # The layout each PCM track of the plan has, when it is a named one of the right size.
+    found = {}
+    # Each track at its position.
+    for position, track in enumerate(movie['streams']):
+        # The planned layout as the join compares it.
+        layout = join_track_signature(track)['channel_layout']
+        # Keep PCM tracks whose layout is a named one of the right channel count.
+        if (track.get('codec_type') == 'audio' and str(track.get('codec_name', '')).startswith('pcm_')
+                and QUICKTIME_PCM_LAYOUTS.get(layout) == track.get('channels')):
+            # Remember it.
+            found[position] = layout
+    # The layouts to pass on.
+    return found
 
 
 # Re-encode only the approved audio tracks of one clip and prove everything else was copied.
@@ -31196,9 +31238,15 @@ def convert_join_audio(source, movie, conversions, reference_path, folder, speak
         if (join_track_signature(target)['channel_layout']
                 and join_track_signature(written)['channel_layout'] != join_track_signature(target)['channel_layout']
                 and not (str(written.get('codec_name', '')).startswith('pcm_') and written.get('channel_layout') in (None, 'unknown')
-                         and join_target_layout_is_guessed_right(target))):
+                         and join_target_layout_is_guessed_right(target, container))):
             # Refuse.
             raise ValueError(f'{source.name}: the converted track does not have the approved speaker layout.')
+        # PCM that reads back unstated, bound for an MP4 or MOV file, carries the approved layout in its facts so the export states it (D-583).
+        if (str(written.get('codec_name', '')).startswith('pcm_') and written.get('channel_layout') in (None, 'unknown')
+                and str(container).lower() in QUICKTIME_EXTENSIONS and join_target_layout_is_guessed_right(target, container)
+                and join_track_signature(target)['channel_layout'] in QUICKTIME_PCM_LAYOUTS):
+            # Record the approved layout for this track.
+            written['channel_layout'] = join_track_signature(target)['channel_layout']
         # Encoders add up to a frame of lead-in and padding at each end.
         # There must be some audio.
         if not new:
@@ -34790,8 +34838,18 @@ def verify_join_output(sources, output, movies, baseline, scratch, restore_chapt
                        primed=None, facts=None, ended=None, lined_up=()):
     # Probe the joined file (streams, chapters, format) so it can be compared with the sources.
     movie = join_probe(output)
+    # The joined MKV cannot state the speaker layout of PCM sound; where the planned track states one and the channel count matches, the
+    # planned layout stands for it (D-580, D-583). The layout is stated again when the MP4 or MOV file is written.
+    signatures = [join_track_signature(track) for track in movie['streams']]
+    # Look at each track beside its plan.
+    for found, planned in zip(signatures, baseline):
+        # Unstated PCM with the planned number of channels takes the planned layout.
+        if (found['codec_type'] == 'audio' and str(found['codec_name']).startswith('pcm_') and found['channel_layout'] is None
+                and planned['channel_layout'] in QUICKTIME_PCM_LAYOUTS and QUICKTIME_PCM_LAYOUTS[planned['channel_layout']] == found['channels']):
+            # Take the planned layout.
+            found['channel_layout'] = planned['channel_layout']
     # The track parameters and roles must be the ones expected.
-    if [join_track_signature(track) for track in movie['streams']] != baseline:
+    if signatures != baseline:
         # Refuse a joined file whose tracks are not the ones planned (codec, language, flags): the join must not change them.
         raise ValueError('The joined MKV has different track parameters or roles.')
     # Packet checking can take a long time, so say what is happening.
@@ -39209,7 +39267,7 @@ def run_join_job(job, nested=False, staged=False, batch=False):
                         # Write the MP4 or MOV, with Apple-compatible HEVC and the options worked out above.
                         remux(output, exported, progress, apple_hevc=True, make_chapter_pictures=False, remove_added_setup=remove_setup,
                               remove_added_sei=remove_setup and not own_sei, sound_placed_later=sound_led,
-                              stream_hdr=False if hdr_skip else None,
+                              stream_hdr=False if hdr_skip else None, approved_layouts=join_stated_layouts(movies[0], extension),
                               update_progress=lambda fraction: job_progress.inner(fraction) or print(
                                   f'MEEDYA_PROGRESS={0.70 + 0.29 * fraction:.3f}', flush=True))
                     # An export failure: the intermediate MKV had passed its checks.
