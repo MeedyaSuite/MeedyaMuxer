@@ -31,6 +31,8 @@ first_exec() { local c; for c in "$@"; do [[ -n "$c" && -x "$c" ]] && { print -r
 scratch=$(mktemp -d "${TMPDIR:-/tmp}/meedya-all-tests.XXXXXX")
 mkdir "$scratch/home" "$scratch/tmp"
 export HOME="$scratch/home" TMPDIR="$scratch/tmp" PYTHONPATH="$root/src/engine:$root/tests"
+# The worker writes its Run Logs here, never into the real ~/Library/Logs/MacRemuxHelper (D-561); the folder goes with the scratch folder.
+export MEEDYA_LOG_DIR="$scratch/logs"
 cd "$root"
 
 # 1. The Plus FFmpeg: ffmpeg-fdk and ffprobe-fdk are linked as ffmpeg and ffprobe in a scratch folder, which is named in MEEDYA_FFMPEG_DIR and put first on PATH (before the steps below that make files with ffmpeg).

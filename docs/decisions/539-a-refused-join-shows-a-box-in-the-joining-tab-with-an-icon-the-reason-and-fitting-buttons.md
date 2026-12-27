@@ -8,6 +8,7 @@
 **Rules out:** Reasons only as small caption text; buttons that do not fit the reason.
 **Where:** Not yet implemented; see the issue named below.
 **Supersedes:** none.
+**Refined by:** [D-564](564-a-hole-in-the-sound-is-looked-for-in-the-join-check-only-in-tracks-that-are-used-and-a-join-that-fails-later-sends-the-same-refusal-line.md) (the box also appears when a join fails when it runs)
 **Related:** D-512, D-523.
 
 **Issue:** [#701](https://github.com/MeedyaSuite/MeedyaMuxer/issues/701)
