@@ -26939,7 +26939,10 @@ def trim_join_clip(source, movie, start, end, folder, packets=None, quicktime=Fa
         made = exact_sections.assemble_section(host, mkvmerge, source, movie, packets, planned, folder, chapters)
         # A section with other track parameters is refused further down in any case. Say so now, from its header, and
         # not after the long comparison of its pictures and packets (#519).
-        if [join_track_signature(t) for t in probe_staged_clip(made['output'], movie)['streams']] != [
+        probed = probe_staged_clip(made['output'], movie)
+        # The speaker layout a PCM track's source stated is not readable from the temporary MKV: put it back before comparing (D-585).
+        join_restore_pcm_layouts(probed, list(zip(tracks, range(len(probed['streams'])))))
+        if [join_track_signature(t) for t in probed['streams']] != [
                 join_track_signature(t) for t in tracks]:
             raise ValueError(f'{source.name}: the chosen section has different track parameters.')
     # Every other method is cut with one ffmpeg stream copy, prepared below.
@@ -27134,6 +27137,8 @@ def trim_join_clip(source, movie, start, end, folder, packets=None, quicktime=Fa
                      f'at this cut ({codecs[index]}).')
     # Probe the finished section.
     result = probe_staged_clip(output, movie)
+    # The speaker layout a PCM track's source stated is not readable from the temporary MKV: put it back before comparing (D-585).
+    join_restore_pcm_layouts(result, list(zip(tracks, range(len(result['streams'])))))
     # Its tracks must have the same signatures as the source's.
     if [join_track_signature(t) for t in result['streams']] != [join_track_signature(t) for t in tracks]:
         # Refuse: the section must keep the same kinds of track so it can be joined.
@@ -29157,8 +29162,7 @@ def arrange_join_clip(number, sources, staged, movies, rows, folder, container='
     # A copied PCM track keeps the speaker layout its MP4 or MOV source stated (S1 of the review of D-583).
     join_restore_pcm_layouts(result, [(next(t for t in movie['streams'] if t['index'] == cell), position) for position, cell in copied.items()]
                              # Made silence has the planned layout, which the file states too (R1).
-                             + [(track, position) for position, track in enumerate(planned['streams']) if position not in copied and track['codec_type'] == 'audio'],
-                             container)
+                             + [(track, position) for position, track in enumerate(planned['streams']) if position not in copied and track['codec_type'] == 'audio'])
     # The number of tracks must equal the plan.
     if len(result['streams']) != len(planned['streams']):
         # Refuse.
@@ -31016,13 +31020,10 @@ def join_unstated_pcm_reason(track):
 
 # join_restore_pcm_layouts: gives each PCM track of an MP4 or MOV clip that was copied unchanged into the working Matroska copy back the speaker layout the
 # source file stated (the working copy reads it back as unknown), so the join compares and writes the real layout and not FFmpeg's guess (D-583).
-# Inputs: result (the probe dict of the written clip, changed in place), pairs (list of (source track dict, output position)), container (the output's
-# extension). Output: none. Side effect: sets channel_layout in result['streams'].
-def join_restore_pcm_layouts(result, pairs, container):
-    # Only an MP4 or MOV output states a layout for PCM.
-    if str(container).lower() not in QUICKTIME_EXTENSIONS:
-        # Nothing to restore.
-        return
+# It acts for every output (D-585): what an MKV may hold is decided by the check for a lost PCM label (D-584), not here.
+# Inputs: result (the probe dict of the written clip, changed in place), pairs (list of (source track dict, output position)). Output: none.
+# Side effect: sets channel_layout in result['streams'].
+def join_restore_pcm_layouts(result, pairs):
     # Each copied track and where it landed.
     for track, position in pairs:
         # The written track.
@@ -31272,7 +31273,7 @@ def convert_join_audio(source, movie, conversions, reference_path, folder, speak
     # Probe the new file.
     result = probe_staged_clip(output, movie)
     # A track copied unchanged keeps the speaker layout its MP4 or MOV source stated (S1 of the review of D-583).
-    join_restore_pcm_layouts(result, [(t, positions[t['index']]) for t in tracks if t['index'] not in targets], container)
+    join_restore_pcm_layouts(result, [(t, positions[t['index']]) for t in tracks if t['index'] not in targets])
     # Check each converted track.
     for index, target in targets.items():
         # Source and written packets, and the written track.
@@ -33335,6 +33336,8 @@ def stage_for_append(sources, staged, movies, scratch, release_cuts=False, quiet
             output = add_inband_setup(part, scratch / f'setup-{number}', video['index'])
         # Probe the staged copy with the join probe, which reads the facts the join compares.
         result = probe_staged_clip(output, movie)
+        # A PCM track copied into the temporary MKV reads back without the speaker layout its source stated: put it back before comparing (D-585).
+        join_restore_pcm_layouts(result, list(zip(tracks, range(len(result['streams'])))))
         # The copy's tracks must still match the original ones by signature.
         if (len(result['streams']) != len(tracks)
                 or not all(join_signatures_agree(join_track_signature(t), join_track_signature(o)) for t, o in zip(result['streams'], tracks))):

@@ -31,6 +31,7 @@ Written 27 December 2026, evening. "Reported" means an earlier session said so a
 ## Branch `b110-fix4` (cut from `b110-int` at `2a58b47b`; not merged, not reviewed)
 
 - Step 1 (D-584, #741): a join into MKV refuses PCM whose speaker layout MKV cannot state, early and in the job. Done on the branch.
+- Step 2 (D-585, #740a): the stated PCM layout is put back after temporary copies, for every output, in `stage_for_append` and `trim_join_clip`.
 
 ## What each review round found and fixed (Opus, same company's AI)
 

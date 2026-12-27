@@ -511,5 +511,60 @@ class MkvMustNotLoseAPcmLabelTests(unittest.TestCase):
         self.assertEqual(worker.join_mkv_pcm_label_lines([Path('a.mov')], [movie], None, '.mov'), [])
 
 
+def make_video_layout_clip(path, layout, channels, video, seconds=5):
+    """A clip of `seconds` seconds with `video` ('hevc' or 'h264') and one PCM sound track of `layout`, a tone of 300 + 200 * n Hz on channel n."""
+    tones = '|'.join(f'0.2*sin(2*PI*{300 + 200 * n}*t)' for n in range(channels))
+    codec = ['-c:v', 'libx265', '-tag:v', 'hvc1', '-x265-params', 'keyint=25:min-keyint=25:log-level=error'] if video == 'hevc' else ['-c:v', 'libx264', '-g', '25']
+    subprocess.run(['ffmpeg', '-v', 'error', '-nostdin', '-y', '-f', 'lavfi', '-i', f'testsrc2=s=160x120:r=25:d={seconds}', '-f', 'lavfi', '-i',
+                    f'aevalsrc=exprs={tones}:s=48000:d={seconds}:c={layout}', '-map', '0:v', '-map', '1:a', *codec, '-pix_fmt', 'yuv420p',
+                    '-color_range', 'tv', '-colorspace', 'bt709', '-color_primaries', 'bt709', '-color_trc', 'bt709', '-c:a', 'pcm_s24le', str(path)],
+                   check=True, capture_output=True)
+    return path
+
+
+@unittest.skipUnless(per_track.READY, 'FFmpeg with the needed encoders and mkvmerge are required')
+class TrimmedPcmKeepsItsLabelTests(unittest.TestCase):
+    """D-585: a trimmed or staged MOV or MP4 clip with PCM keeps its stated speaker layout after the temporary copy, and the join is made."""
+
+    @classmethod
+    def setUpClass(cls):
+        folder = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(folder.cleanup)
+        cls.folder = Path(folder.name)
+        cls.helper = PcmInMovAndMp4Tests('test_each_layout_is_made_with_its_label_and_order')
+
+    def test_trimmed_clips_are_made_with_the_right_label_and_order(self):
+        for video in ('hevc', 'h264'):
+            for layout, channels in (('5.1', 6), ('5.1(side)', 6), ('7.1(wide)', 8), ('3.0', 3)):
+                with self.subTest(video=video, layout=layout):
+                    name = f'trim-{video}-' + layout.replace('(', '_').replace(')', '')
+                    clips = [make_video_layout_clip(self.folder / f'{name}-{n}.mov', layout, channels, video) for n in (1, 2)]
+                    out = self.folder / f'{name}-out.mov'
+                    job = {'sources': [str(c) for c in clips], 'destination': str(out), 'acceptDetailLoss': True,
+                           'trims': [{'start': '1', 'end': '4'}, {'start': '1', 'end': '4'}]}
+                    lines = printed_lines(worker.run_join_job, job, self.folder)
+                    self.assertTrue(out.exists(), pick(lines, 'MEEDYA_JOIN_REFUSED='))
+                    track = next(t for t in worker.join_probe(out)['streams'] if t['codec_type'] == 'audio')
+                    self.assertEqual((track['channels'], track.get('channel_layout')), (channels, layout))
+                    self.assertEqual(self.helper.tone_order(out, channels), list(range(channels)))
+
+    def test_staging_an_hevc_mov_with_three_zero_keeps_the_label(self):
+        """stage_for_append on its own: the temporary MKV copy of an HEVC MOV with 3.0 PCM is accepted and still says 3.0."""
+        clip = make_video_layout_clip(self.folder / 'stage-hevc.mov', '3.0', 3, 'hevc')
+        sources = [clip.resolve()]
+        movies = worker.read_join_inputs(sources)
+        (self.folder / 'staged').mkdir()
+        parts, described = worker.stage_for_append(sources, list(sources), movies, self.folder / 'staged')
+        track = next(t for t in described[0]['streams'] if t['codec_type'] == 'audio')
+        self.assertEqual((track['channels'], track['channel_layout']), (3, '3.0'))
+
+    def test_restore_acts_for_every_output(self):
+        """join_restore_pcm_layouts has no output argument: a stated layout of the right size is put back whatever the output."""
+        source = {'codec_name': 'pcm_s24le', 'channels': 3, 'channel_layout': '3.0'}
+        result = {'streams': [{'channel_layout': 'unknown'}]}
+        worker.join_restore_pcm_layouts(result, [(source, 0)])
+        self.assertEqual(result['streams'][0]['channel_layout'], '3.0')
+
+
 if __name__ == '__main__':
     unittest.main()
