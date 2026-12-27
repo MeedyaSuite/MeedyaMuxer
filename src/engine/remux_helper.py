@@ -257,16 +257,18 @@ import video_preservation as stereo_video
 LOG = logging.getLogger('MacRemuxHelper')
 
 
-# Open a log for one job and direct crash traces to the same file.
-def start_run_log():
-    # The Run Logs live under ~/Library/Logs/MacRemuxHelper, one file per job.
-    folder = Path.home() / 'Library' / 'Logs' / 'MacRemuxHelper'
+# Open a log for one job and direct crash traces to the same file. kind names the run in the file's name: remux, join, check, tags, disc or setup.
+def start_run_log(kind='remux'):
+    # The Run Logs live under ~/Library/Logs/MacRemuxHelper, one file per job; MEEDYA_LOG_DIR names another folder, which the tests use so they
+    # never write into the person's own log folder (D-561).
+    folder = Path(os.environ['MEEDYA_LOG_DIR']) if os.environ.get('MEEDYA_LOG_DIR') else Path.home() / 'Library' / 'Logs' / 'MacRemuxHelper'
     try:
         # Create the folder (private to the user, mode 0o700) if it is not there yet; exist_ok avoids an error when it
         # is.
         folder.mkdir(mode=0o700, parents=True, exist_ok=True)
-        # mkstemp creates a uniquely named empty file and returns an open descriptor, so two jobs can never share a log.
-        descriptor, name = tempfile.mkstemp(prefix='remux-', suffix='.log', dir=folder)
+        # mkstemp creates a uniquely named empty file and returns an open descriptor, so two jobs can never share a log. The name says what kind of
+        # run it is and when it started: join-20261227-123656-<random>.log (also remux, check, tags, disc, setup).
+        descriptor, name = tempfile.mkstemp(prefix=f'{kind}-{time.strftime("%Y%m%d-%H%M%S")}-', suffix='.log', dir=folder)
     # OSError covers a missing or unwritable log folder (permission, read-only disk or full disk).
     except OSError:
         # If the log folder cannot be used (read-only disk, no permission) fall back to the system temporary folder, so
@@ -3347,8 +3349,15 @@ def packet_sound_hole(path, stream):
             # Store the time and the duration (None when not stated) as exact fractions.
             packets.append((Fraction(fields['pts_time']),
                             Fraction(length) if length not in (None, 'N/A', '') else None))
+    # The first hole in them.
+    return sound_hole_in_packets(packets)
+
+
+# sound_hole_in_packets: the hole finder behind packet_sound_hole, on packets already read. Input: a list of (time, duration or None) of one
+# track's packets, in any order. Output: (where the hole ends, how long beyond one frame) of the first hole, else None. Pure.
+def sound_hole_in_packets(packets):
     # Sort by time, because the file order may differ.
-    packets.sort(key=lambda packet: packet[0])
+    packets = sorted(packets, key=lambda packet: packet[0])
     # The gaps between neighbouring packets, sorted.
     steps = sorted(later[0] - earlier[0] for earlier, later in zip(packets, packets[1:]))
     # Fewer than two packets: no gaps to measure.
@@ -3369,6 +3378,120 @@ def packet_sound_hole(path, stream):
     return None
 
 
+# sound_hole_sentence: the plain refusal for a hole in a clip's sound. It says "Choose MKV output", which makes the app offer Use MKV (D-539).
+# Inputs: the clip's path, the track's probe dict, (where, how long). Output: the sentence.
+def sound_hole_sentence(path, stream, hole):
+    # Where and how long, in seconds to three decimals.
+    return (f'{path.name}: track {stream["index"] + 1} {sound_name(stream)} sound has a hole of '
+            f'{float(hole[1]):.3f} s at {float(hole[0]):.3f} s, which MP4 and MOV cannot keep in step. Choose MKV output.')
+
+
+# packet_sound_holes: the first hole of every wanted compressed sound track of one clip, from ONE read of the file's sound packets (a read per
+# track costs about four times as much, D-564). Inputs: the path and the wanted track numbers. Output: {track number: (where, how long) or None}.
+# Side effect: runs ffprobe (read only).
+def packet_sound_holes(path, wanted):
+    # Nothing wanted, nothing read.
+    if not wanted:
+        # No tracks.
+        return {}
+    # One read of every sound packet, each with its track number.
+    text = run(tool('ffprobe'), '-v', 'error', '-select_streams', 'a', '-show_entries', 'packet=stream_index,pts_time,duration_time',
+               '-of', 'compact=p=0', str(path))
+    # Packets of each wanted track.
+    found = {number: [] for number in wanted}
+    # Each line is one packet.
+    for line in text.splitlines():
+        # Its fields.
+        fields = packet_fields(line)
+        # Only the wanted tracks, and only packets that have a time.
+        if fields.get('stream_index') not in (None, '') and int(fields['stream_index']) in found and fields.get('pts_time') not in (None, 'N/A', ''):
+            # The packet's length, or None when not stated.
+            length = fields.get('duration_time')
+            # Keep the time and length as exact fractions.
+            found[int(fields['stream_index'])].append((Fraction(fields['pts_time']), Fraction(length) if length not in (None, 'N/A', '') else None))
+    # The first hole of each.
+    return {number: sound_hole_in_packets(packets) for number, packets in found.items()}
+
+
+# join_used_sound_tracks: which sound tracks of each clip go into the joined file, so a hole in a track that is left out does not refuse the join
+# (D-564). Inputs: the clips' probe dicts and the pairing rows (None when the clips pair themselves: every track is used). Output: a list with, for
+# each clip, the set of its used track numbers (None meaning all).
+def join_used_sound_tracks(movies, rows):
+    # Without a pairing every track is joined.
+    if rows is None:
+        # All of them.
+        return [None] * len(movies)
+    # Each clip uses the tracks its rows name (video tracks are never checked here).
+    return [{row['cells'][number] for row in rows if row['type'] == 'audio' and row['cells'][number] is not None} for number in range(len(movies))]
+
+
+# sound_hole_facts_of: the file facts a carried hole result is tied to. Input: a path. Output: {'size', 'mtimeNs'} of the file as it stands.
+def sound_hole_facts_of(path):
+    # The file now.
+    status = Path(path).stat()
+    # Its size and change time.
+    return {'size': status.st_size, 'mtimeNs': status.st_mtime_ns}
+
+
+# check_join_sound_holes: refuses a join whose sound has a hole MP4 or MOV cannot keep, in the join check as well as in the join (D-564), so the
+# refusal with Use MKV appears before anything is agreed. Compressed tracks are read once for each clip; PCM is checked as before. Tracks the
+# pairing leaves out are not looked at. Inputs: sources, probe dicts, the used tracks (join_used_sound_tracks), the carried results (a list of
+# {'path', 'size', 'mtimeNs', 'holes': {track: [where, length] or None}} from an earlier check of the same window, or None) and a progress
+# function. Output: the results to carry, in the same shape, one per clip. Raises ValueError with the plain refusal. Side effect: reads the files.
+def check_join_sound_holes(sources, movies, used, carried=None, say=None):
+    # What the carried results hold for each file as it stands now (a changed file is read again).
+    remembered = {}
+    # Each carried result.
+    for item in carried or []:
+        # Only if the file is as it was.
+        try:
+            now = sound_hole_facts_of(item['path'])
+            # The same size and time.
+            if now['size'] == item['size'] and now['mtimeNs'] == item['mtimeNs']:
+                # Remember its tracks.
+                remembered[item['path']] = {int(number): (None if hole is None else (Fraction(hole[0]), Fraction(hole[1])))
+                                            for number, hole in item['holes'].items()}
+        # A carried result that is not understood is left unused.
+        except (OSError, KeyError, TypeError, ValueError, ZeroDivisionError):
+            # Next result.
+            continue
+    # The results of this check.
+    made = []
+    # Each clip.
+    for source, movie, wanted in zip(sources, movies, used):
+        # The clip's sound tracks that are used.
+        tracks = [stream for stream in movie['streams'] if stream.get('codec_type') == 'audio' and (wanted is None or stream['index'] in wanted)]
+        # Those that are compressed with fixed frames.
+        coded = [stream['index'] for stream in tracks if str(stream.get('codec_name', '')) in FIXED_FRAME_SOUND]
+        # What is already known about this file.
+        known = dict(remembered.get(str(source), {}))
+        # The tracks still to read.
+        missing = [number for number in coded if number not in known]
+        # Read them in one go.
+        if missing:
+            # Tell the person what takes the time.
+            if say:
+                # The step.
+                say('Looking for gaps in the sound\u2026')
+            # One read.
+            known.update(packet_sound_holes(source, missing))
+        # Each used track, in order.
+        for stream in tracks:
+            # A hole in a compressed track.
+            if stream['index'] in coded and known.get(stream['index']):
+                # Refuse in words that offer MKV.
+                raise ValueError(sound_hole_sentence(source, stream, known[stream['index']]))
+            # PCM is checked as before.
+            if stream['index'] not in coded:
+                # May raise.
+                require_unbroken_join_sound(source, movie, stream)
+        # What to carry: the tracks read or known, tied to the file as it stands.
+        made.append(dict(sound_hole_facts_of(source), path=str(source),
+                         holes={str(number): None if known[number] is None else [str(known[number][0]), str(known[number][1])] for number in sorted(known)}))
+    # Hand the results back.
+    return made
+
+
 # Refuse sound that would drift out of step when copied into MP4 or MOV in a join; returns nothing, or raises ValueError
 # with a plain message naming the file and track.
 def require_unbroken_join_sound(path, movie, stream):
@@ -3383,9 +3506,7 @@ def require_unbroken_join_sound(path, movie, stream):
         # Look for a hole; the walrus operator := names the answer.
         if hole := packet_sound_hole(path, stream):
             # Say where and how long, in seconds to three decimals.
-            raise ValueError(f'{path.name}: track {stream["index"] + 1} {sound_name(stream)} sound has a hole of '
-                             f'{float(hole[1]):.3f} s at {float(hole[0]):.3f} s, which MP4 and MOV cannot keep in '
-                             'step. Choose MKV output.')
+            raise ValueError(sound_hole_sentence(path, stream, hole))
         # Compressed sound was checked above, so stop.
         return
     # Only PCM (uncompressed sound) remains to check.
@@ -16026,8 +16147,10 @@ def report_ffmpeg_choice():
         progress('The folder named in MEEDYA_FFMPEG_DIR does not hold both ffmpeg and ffprobe, so it is not used.')
     # Say which FFmpeg side was used and why (D-432), in one plain line; empty when an override folder decided.
     if line := ffmpeg_choice.choice_line():
-        # Send it to the Run Log.
-        progress(line)
+        # The whole sentence (with its reasons) goes to the log file only; the pane shows its first sentence, which says which one is used (D-561).
+        LOG.info('%s', defang(line))
+        # One plain line for the pane.
+        progress(line.split('. ')[0].rstrip('.') + '.')
 
 
 # Say which MKVToolNix is in use and where it comes from, for the Run Log and Set Up Tools.
@@ -19136,7 +19259,7 @@ def main(source_path=None):
     # a conversion would drop information the user has not yet approved.
     detail_approval.update(accepted=set(), confirm=confirm_lost_details)
     # Open the per-run log file (kept under ~/Library/Logs/MacRemuxHelper); log_path is shown to the user and log_handler is the logging handler for it.
-    log_path, log_handler = start_run_log()
+    log_path, log_handler = start_run_log('remux')
     # Tell the user (Terminal and log) where the run log is.
     progress(f'Run log: {log_path}')
     # try: so that any failure below is reported and the log handler is always closed.
@@ -23941,7 +24064,7 @@ def run_native_job(job, batch=False, nested=False):
         log_path, handler = None, None
     else:
         # Open the run log.
-        log_path, handler = start_run_log()
+        log_path, handler = start_run_log('remux')
         # Tell the user where it is.
         progress(f'Run log: {log_path}')
         # Show the version and build line on screen too. start_run_log already wrote it to the Run Log, so it is printed here and
@@ -23965,6 +24088,8 @@ def run_native_job(job, batch=False, nested=False):
     pgs_sidecar = None
     # The plan for a .meedyameta file beside the output (set after the remux; None when none is wanted).
     sidecar_plan = None
+    # When the job began, for the summary line that ends it.
+    job_started = time.monotonic()
     # try: all job steps; failures are reported below.
     try:
         # Source path made absolute but not resolved (so a symlink is not followed).
@@ -23977,8 +24102,12 @@ def run_native_job(job, batch=False, nested=False):
         if batch:
             # ...tell the user it is non-interactive.
             progress('Run Queue mode: each file checks metadata independently without prompts.')
-        # Record all job options in the log.
-        progress(f'Job options: {json.dumps(job, ensure_ascii=False)}')
+        # The raw options go to the log file only; the pane gets what was chosen, in words (D-561).
+        LOG.info('Job options: %s', json.dumps(job, ensure_ascii=False))
+        # Only what was chosen.
+        for line in plain_job_choices(job):
+            # To the pane and the file.
+            progress(line)
         # Next stage.
         stage_name = 'Checking dependencies'
         # Tell the app.
@@ -25043,10 +25172,14 @@ def run_native_job(job, batch=False, nested=False):
             progress('Checked after the copy: the new file is missing only the details agreed above.')
         # Progress 100 percent.
         fraction(1)
+        # The line that ends the job, for the app's closing summary (D-561).
+        print(run_summary_line('remux', time.monotonic() - job_started, None, [destination]), flush=True)
     # Any failure above.
     except Exception as error:
         # Report it with the stage name.
         report_failure(stage_name, error)
+        # The line that ends the job, with its plain reason.
+        print(run_summary_line('remux', time.monotonic() - job_started, error), flush=True)
         # Exit with status 1.
         raise SystemExit(1)
     # Always runs.
@@ -28515,14 +28648,91 @@ def track_name(track):
     return ' · '.join(filter(None, (f'{track["index"] + 1}', language, detail, title, roles)))
 
 
+# ENGLISH_LANGUAGE_NAMES: English names for the language codes most often met, so a sentence in English never names a language in its own script
+# (the display table names Hebrew in Hebrew). Other codes fall back to the display table's name.
+ENGLISH_LANGUAGE_NAMES = {
+    'eng': 'English', 'fra': 'French', 'fre': 'French', 'deu': 'German', 'ger': 'German', 'spa': 'Spanish', 'ita': 'Italian', 'por': 'Portuguese',
+    'rus': 'Russian', 'jpn': 'Japanese', 'zho': 'Chinese', 'chi': 'Chinese', 'kor': 'Korean', 'ara': 'Arabic', 'heb': 'Hebrew', 'hin': 'Hindi',
+    'nld': 'Dutch', 'dut': 'Dutch', 'swe': 'Swedish', 'nor': 'Norwegian', 'dan': 'Danish', 'fin': 'Finnish', 'pol': 'Polish', 'tur': 'Turkish',
+    'ell': 'Greek', 'gre': 'Greek', 'tha': 'Thai', 'ces': 'Czech', 'cze': 'Czech', 'hun': 'Hungarian', 'ukr': 'Ukrainian', 'und': 'Undetermined'}
+
+
+# english_language_name: the English name of a language code for a sentence. Input: a language code (any case). Output: the name.
+def english_language_name(code):
+    # The short table first, then the display table.
+    return ENGLISH_LANGUAGE_NAMES.get(str(code or 'und').casefold().split('-')[0]) or language_display_name(code)
+
+
+# clip_list_words: "Clip 1", "Clips 1 and 2", "Clips 1, 2 and 4". Input: clip numbers counted from 1. Output: the words.
+def clip_list_words(numbers):
+    # One clip.
+    if len(numbers) == 1:
+        # Singular.
+        return f'Clip {numbers[0]}'
+    # Several: commas, then "and" before the last.
+    return 'Clips ' + ', '.join(map(str, numbers[:-1])) + f' and {numbers[-1]}'
+
+
+# pairing_headings: the facts the review window shows for one row of the pairing table, so each heading is different and says what the row is
+# (D-562). Inputs: the probe dicts, all rows, this row's position, the row and its template track. Output: a dict of: outputNumber and outputCount
+# (the video counts as track 1, so the numbers match a player's), sourceClip and sourceTrack (counted from 1), kind ('Sound' or 'Subtitles'),
+# language (the code), languageName (in full), isDefault, isForced, title, subtitleCount (from the file's own statistics tag, or None) and
+# check (one sentence when a clip supplies a different language or role from the output track, else None).
+def pairing_headings(movies, rows, position, row, template):
+    # The output tracks: the pictures first, then the rows.
+    videos = sum(1 for track in movies[0]['streams'] if track['codec_type'] == 'video')
+    # The template's tags, any case.
+    tags = {key.casefold(): value for key, value in template.get('tags', {}).items()}
+    # The number of subtitles the file itself states (mkvmerge writes it; a language suffix may follow the name).
+    counted = next((value for key, value in tags.items() if key.startswith('number_of_frames')), None)
+    # The row's language and its word for the kind of track.
+    language, noun = row['purpose'][1], 'sound' if row['type'] == 'audio' else 'subtitle'
+    # Which clips supply something else than the output track is: grouped by what they supply.
+    supplied = {}
+    # Each clip's chosen track.
+    for number, (cell, movie) in enumerate(zip(row['cells'], movies), 1):
+        # A clip with no track gets silence or an empty track: nothing to point out.
+        if cell is None:
+            # Next clip.
+            continue
+        # What that track is.
+        other = track_purpose(next(t for t in movie['streams'] if t['index'] == cell))
+        # A different language or different roles.
+        if other[1] != language or other[2] != row['purpose'][2]:
+            # Group by what is supplied.
+            supplied.setdefault((other[1], other[2]), []).append(number)
+    # The sentences, one for each group.
+    sentences = []
+    # Each group in order of its first clip.
+    for (other_language, other_roles), numbers in sorted(supplied.items(), key=lambda item: item[1][0]):
+        # The words for the clips, and the wanted and supplied language.
+        who, wanted, given = clip_list_words(numbers), english_language_name(language), english_language_name(other_language)
+        # Another language.
+        if other_language != language:
+            # Say what is missing and what is used instead.
+            sentences.append(f'{who} {"has" if len(numbers) == 1 else "have"} no {wanted} {noun}, so '
+                             f'{"its" if len(numbers) == 1 else "their"} {given} {noun} is used.')
+        else:
+            # Same language, different purpose (for example commentary).
+            sentences.append(f'{who} {"uses" if len(numbers) == 1 else "use"} {given} {noun} with a different purpose '
+                             f'({", ".join(role.replace("_", " ") for role in other_roles) or "none marked"}).')
+    # The facts.
+    return {'outputNumber': videos + position + 1, 'outputCount': videos + len(rows), 'sourceClip': row['template'][0] + 1,
+            'sourceTrack': template['index'] + 1, 'kind': 'Sound' if row['type'] == 'audio' else 'Subtitles', 'language': language,
+            'languageName': english_language_name(language), 'isDefault': bool(template.get('disposition', {}).get('default')),
+            'isForced': bool(template.get('disposition', {}).get('forced')), 'title': user_tags(template).get('title', ''),
+            'subtitleCount': int(counted) if row['type'] == 'subtitle' and str(counted or '').isdigit() else None,
+            'check': ' '.join(sentences) or None}
+
+
 # Describe the suggested pairing for the app's table.
 # pairing_table: data for the app's pairing table. Inputs: source paths, probe dicts, rows. Output: dict with the
 # clip names and the table rows (type, label, template, and per clip the selected track and the choices).
 def pairing_table(sources, movies, rows):
     # The rows of the table.
     table = []
-    # One table row for each output track.
-    for row in rows:
+    # One table row for each output track, with its place in the output.
+    for position, row in enumerate(rows):
         # Clip number and track number of the template.
         i, index = row['template']
         # The template track dict (next() takes the first match).
@@ -28533,6 +28743,8 @@ def pairing_table(sources, movies, rows):
         table.append({
             # The label is the template's name without its leading track number.
             'type': row['type'], 'label': track_name(template).split(' · ', 1)[1], 'template': [i, index],
+            # The plain headings the review window shows (D-562); the fields above stay as they were.
+            **pairing_headings(movies, rows, position, row, template),
             # For each clip, the chosen track (-1 for none)...
             'cells': [{'selected': -1 if cell is None else cell,
                        # ...and its choices: the empty choice first...
@@ -35912,6 +36124,38 @@ def predict_sound_ends(source, track, codec, first, shown_end, begin, end, total
     return near, last
 
 
+# predict_source_track: the number a sound track is read by in the clip's file. A generated (empty) track has no file behind it, so it has none.
+# Reading a matched clip's renumbered tracks by their real number (source_index) is NOT done here: the job's staged copies do not carry it,
+# and that belongs to step J2 of the plan (D-565). Input: a track dict. Output: the number, or None for a generated track.
+def predict_source_track(track):
+    # A generated track is made, not read.
+    if track.get('generated'):
+        # Nothing in any file.
+        return None
+    # The track's own number.
+    return track['index']
+
+
+# predict_sound_ends_cached: predict_sound_ends, remembered for the file as it stands (size and change time) and the track's real number, so a
+# check that weighs many answers reads each track's packets once (D-565). Inputs and output: as predict_sound_ends.
+def predict_sound_ends_cached(source, track, codec, first, shown_end, begin, end, total):
+    # The file as it stands now: a changed file is read again.
+    status = Path(source).stat()
+    # The facts that decide what is read, as hashable values.
+    key = (str(source), track['index'], status.st_mtime_ns, status.st_size, codec, int(track.get('initial_padding') or 0),
+           first, shown_end, begin, end, total)
+    # Remembered.
+    if key not in PREDICT_ENDS_SEEN:
+        # Read it now.
+        PREDICT_ENDS_SEEN[key] = predict_sound_ends(source, track, codec, first, shown_end, begin, end, total)
+    # The packets (read only by the callers).
+    return PREDICT_ENDS_SEEN[key]
+
+
+# PREDICT_ENDS_SEEN: what predict_sound_ends_cached has read in this worker run.
+PREDICT_ENDS_SEEN = {}
+
+
 # predict_clip_section: forecast the facts the layout will hold for one clip of an MP4 or MOV join, from its source file alone (D-496):
 # how many pictures are shown, how long they last, and for each sound track the format it will have, its packets and where its first
 # packet falls against the first shown picture. Only the first and last seconds of each track are read. Inputs: the source, its probe
@@ -35948,8 +36192,10 @@ def predict_clip_section(source, movie, trim, conversions):
     sounds = [track for track in movie['streams'] if track['codec_type'] == 'audio']
     # Facts read from each sound track as it is now.
     held = []
+    # The track's own number in the source file for each sound track (None for a generated one that has no file behind it).
+    reals = [predict_source_track(track) for track in sounds]
     # Each track in turn.
-    for track in sounds:
+    for track, real in zip(sounds, reals):
         # Samples a second.
         hertz = int(track['sample_rate'])
         # Its format and the samples in a packet.
@@ -35960,6 +36206,16 @@ def predict_clip_section(source, movie, trim, conversions):
         if frame is None:
             # Not forecast.
             raise ValueError('A sound format cannot be lined up.')
+        # A generated (empty) track has no packets in any file: it is counted from the clip's length (D-565).
+        if real is None:
+            # Samples that cover the pictures.
+            covering = round(length * hertz)
+            # PCM counts samples; a coded format counts whole frames and starts where its encoder puts its first packet.
+            packets = covering if frame == 1 else -(-covering // frame)
+            # Its facts.
+            held.append((codec, hertz, frame, packets, Fraction(0) if frame == 1 else JOIN_PREDICT_LEAD.get(codec, Fraction(0)), packets * frame))
+            # Next track.
+            continue
         # PCM and everything else made from it: the samples that cover the pictures.
         if frame == 1:
             # The samples kept: to the end of the pictures when the clip is cut short, otherwise all of the track from the first picture
@@ -35976,7 +36232,7 @@ def predict_clip_section(source, movie, trim, conversions):
             # Next track.
             continue
         # The packets the staged section keeps at its start and at its end, chosen by the staging's own rule (section_sound).
-        near, late = predict_sound_ends(source, track, codec, first, first + length, begin, end, total)
+        near, late = predict_sound_ends_cached(source, dict(track, index=real), codec, first, first + length, begin, end, total)
         # Both must exist.
         if not near or not late:
             # Not forecast.
@@ -35992,7 +36248,7 @@ def predict_clip_section(source, movie, trim, conversions):
     # The kept Dolby or DTS track that a made DTS must end with, if any.
     kept = next((item for track, item in zip(sounds, held) if track['index'] not in becomes and item[0] in ('ac3', 'eac3', 'dts')), None)
     # Each track with what it holds now.
-    for track, (codec, hertz, frame, packets, lead, samples) in zip(sounds, held):
+    for track, real, (codec, hertz, frame, packets, lead, samples) in zip(sounds, reals, held):
         # A track that is converted becomes the target's format with its start where its pictures start.
         target = becomes.get(track['index'])
         # Converted.
@@ -36007,7 +36263,7 @@ def predict_clip_section(source, movie, trim, conversions):
                 raise ValueError('A sound format cannot be lined up.')
             # What the clip's own sound decodes to, which is what the encoder is given (an untrimmed clip only; a cut section is not
             # decoded here, so its stored length stands in).
-            decoded = predict_decoded_samples(source, track['index']) if codec in JOIN_ENCODER_DELAY and not any(trim) else None
+            decoded = predict_decoded_samples(source, real) if real is not None and codec in JOIN_ENCODER_DELAY and not any(trim) else None
             # DTS ends with a kept Dolby or DTS track; otherwise the sound is rounded up to whole frames.
             whole = (kept[3] * kept[2] if kept else (decoded or samples)) if codec == 'dts' else samples
             # Whole packets of the made format: Dolby and AAC encoders give back the delay's worth too, so the frames cover sound plus delay.
@@ -36020,6 +36276,28 @@ def predict_clip_section(source, movie, trim, conversions):
                           **join_sound_names(dict(track, codec_name=codec))))
     # The section: pictures, length, how long the last picture is shown, and the sound.
     return {'name': source.name, 'pictures': count, 'lead_in': 0, 'length': length, 'last': picture, 'sound': sound}
+
+
+# FORECAST_FAILURES: how many times each different cause of a failed forecast has been seen in this worker run.
+FORECAST_FAILURES = {}
+
+
+# log_forecast_failure: writes why a forecast could not be made, with the full trace only the first time that cause is seen; later ones are
+# counted in one short line (D-565). Call it inside an except block. Side effect: a line in the log file.
+def log_forecast_failure():
+    # The error being handled.
+    error = sys.exc_info()[1]
+    # A cause is its kind and its words.
+    cause = (type(error).__name__, str(error))
+    # Count it.
+    FORECAST_FAILURES[cause] = FORECAST_FAILURES.get(cause, 0) + 1
+    # The first time: the whole trace.
+    if FORECAST_FAILURES[cause] == 1:
+        # With the trace.
+        LOG.info('The sound drift of this join could not be forecast.', exc_info=True)
+    else:
+        # Only the count.
+        LOG.info('The sound drift of this join could not be forecast (same cause, %d times): %s', FORECAST_FAILURES[cause], cause[1])
 
 
 # UNFORECAST_ENDINGS: what the notice for a join whose drift cannot be forecast says happens if the real drift is over the limit, by the
@@ -36092,8 +36370,8 @@ def predict_join_drift(sources, movies, trims, plans, container, limit):
     # Any trouble reading the clips leaves the join to be judged at the layout step.
     except (OSError, ValueError, KeyError, IndexError, StopIteration, TypeError, ZeroDivisionError, RuntimeError,
             subprocess.CalledProcessError):
-        # Log it for support and forecast nothing.
-        LOG.info('The sound drift of this join could not be forecast.', exc_info=True)
+        # Log it for support, with its trace once for each different cause and a count after that, and forecast nothing.
+        log_forecast_failure()
         # No forecast.
         return None
     # Nothing is out of step.
@@ -36482,15 +36760,138 @@ def join_refusal_kind(error, message):
 
 # join_refusal_line: the one machine-readable line the app reads when a join check fails (J1). Inputs: the error and the output
 # extension (such as '.mp4'). Output: 'MEEDYA_JOIN_REFUSED=' plus a one-line JSON {reason, kind, useMKV}. useMKV is true when the
-# output is not MKV and the engine's own advice names MKV, so the app can offer a one-click switch.
-def join_refusal_line(error, extension):
+# output is not MKV and the engine's own advice names MKV, so the app can offer a one-click switch. A join run (not a check) passes the run token,
+# which goes in front of the JSON as it does on the other protocol lines (#719, D-564).
+def join_refusal_line(error, extension, token=None):
     # The plain message, cleaned like any other line the engine prints.
     message = defang(str(error)).strip() or type(error).__name__
     # Only a non-MKV output can be told to use MKV.
     use_mkv = extension != '.mkv' and bool(re.search(
         r'(?i)\b(use|choose|switch to)\b(?! one or more)[^.]{0,30}\bMKV\b|cannot be joined in MP4|MKV as the output', message))
     # The line, JSON on a single line (json.dumps never writes a newline).
-    return 'MEEDYA_JOIN_REFUSED=' + json.dumps({'reason': message, 'kind': join_refusal_kind(error, message), 'useMKV': use_mkv})
+    return 'MEEDYA_JOIN_REFUSED=' + (f'{token}:' if token else '') + json.dumps({'reason': message, 'kind': join_refusal_kind(error, message), 'useMKV': use_mkv})
+
+
+# SECRET_OPTION_WORDS: option names that may hold a key, a token, a PIN or a password; their values are never written to a log line (D-561).
+SECRET_OPTION_WORDS = ('key', 'token', 'pin', 'password', 'secret', 'credential', 'tmdb', 'tvdb', 'auth')
+
+
+# plain_option_value: one option's value in words for the Run Log. Input: any JSON value. Output: text, or None when the value says nothing
+# (None, False, empty text, a list or dict with nothing in it). Lists and dicts are shown one level deep, without brackets or braces.
+def plain_option_value(value):
+    # Nothing chosen.
+    if value is None or value is False or value == '' or value == [] or value == {}:
+        # Say nothing.
+        return None
+    # A tick.
+    if value is True:
+        # Yes.
+        return 'yes'
+    # A list: its items, each in words.
+    if isinstance(value, (list, tuple)):
+        # The items that say something.
+        items = [text for text in (plain_option_value(item) for item in value) if text]
+        # Joined, or nothing when all were empty.
+        return ', '.join(items) or None
+    # A dict: name: value pairs that say something.
+    if isinstance(value, dict):
+        # The pairs.
+        items = [f'{name}: {text}' for name, text in ((key, plain_option_value(item)) for key, item in value.items()) if text]
+        # Joined, or nothing.
+        return '; '.join(items) or None
+    # Anything else as text.
+    return str(value)
+
+
+# plain_job_choices: what a job was asked to do, as plain lines for the Run Log pane, with only what was chosen and no [], {} or null (D-561).
+# The raw option text goes to the log file only. Input: the job dict. Output: a list of lines. Names that may hold a key or password are left out.
+def plain_job_choices(job):
+    # The lines.
+    lines = []
+    # Each option in order.
+    for name, value in job.items():
+        # Never a secret.
+        if any(word in name.casefold() for word in SECRET_OPTION_WORDS):
+            # Next option.
+            continue
+        # The value in words.
+        text = plain_option_value(value)
+        # Only what was chosen.
+        if text:
+            # The name spaced out from camelCase and snake_case.
+            words = re.sub(r'(?<=[a-z0-9])(?=[A-Z])', ' ', name).replace('_', ' ').capitalize()
+            # One line.
+            lines.append(f'  {words}: {text}')
+    # A heading only when something was chosen.
+    return ['Chosen for this job:', *lines] if lines else []
+
+
+# run_summary_line: the one machine-readable line that ends a job, for the app's closing summary (D-561). Inputs: the kind of run, the seconds it
+# took, the error (None for a success) and the files it wrote. Output: 'MEEDYA_RUN_SUMMARY=' (with the run token in front) plus one-line JSON
+# {kind, result, seconds, reason (failure only), files: [{path, bytes}]}. Pure apart from reading the files' sizes.
+def run_summary_line(kind, seconds, error=None, files=()):
+    # What was written, with sizes (a file that is not there is listed without one).
+    written = []
+    # Each path.
+    for path in files:
+        # Its size when it exists.
+        try:
+            # Size in bytes.
+            written.append({'path': str(path), 'bytes': Path(path).stat().st_size})
+        # Not there.
+        except OSError:
+            # Name only.
+            written.append({'path': str(path)})
+    # The facts.
+    facts = {'kind': kind, 'result': 'ok' if error is None else 'failed', 'seconds': round(seconds, 1), 'files': written}
+    # A failure carries its plain reason.
+    if error is not None:
+        # Cleaned like any other line.
+        facts['reason'] = defang(str(error)).strip() or type(error).__name__
+    # The line, JSON on one line.
+    return 'MEEDYA_RUN_SUMMARY=' + (f'{RUN_TOKEN}:' if RUN_TOKEN else '') + json.dumps(facts)
+
+
+# join_clip_fact_lines: what each clip of a join is, so a log shows it at once: file, size, length and tracks. Inputs: the clips and their probe
+# dicts. Output: one line per clip. A fact that cannot be read is left out.
+def join_clip_fact_lines(sources, movies):
+    # The lines.
+    lines = []
+    # Each clip counted from 1.
+    for number, (source, movie) in enumerate(zip(sources, movies), 1):
+        # The parts of the line.
+        parts = [source.name]
+        # Size on disk.
+        try:
+            # Megabytes or gigabytes.
+            size = source.stat().st_size
+            # Gigabytes above one.
+            parts.append(f'{size / 1e9:.1f} GB' if size >= 1e9 else f'{size / 1e6:.0f} MB')
+        # Not readable.
+        except OSError:
+            # Left out.
+            pass
+        # Length as hours:minutes:seconds.
+        try:
+            # Whole seconds.
+            seconds = int(float(movie['format'].get('duration') or 0))
+            # Shown when known.
+            if seconds:
+                # H:MM:SS.
+                parts.append(f'{seconds // 3600}:{seconds % 3600 // 60:02d}:{seconds % 60:02d}')
+        # Not a number.
+        except (TypeError, ValueError, KeyError):
+            # Left out.
+            pass
+        # The tracks by kind.
+        kinds = [track.get('codec_type') for track in movie.get('streams', [])]
+        # Counted in words.
+        parts.append(', '.join(f'{kinds.count(kind)} {name}' for kind, name in (('video', 'picture'), ('audio', 'sound'), ('subtitle', 'subtitle'))
+                               if kinds.count(kind)) + ' track(s)')
+        # The line.
+        lines.append(f'  Clip {number}: ' + ' · '.join(parts))
+    # All of them.
+    return lines
 
 
 # join_clip_facts: the length and average frame rate of each file from its headers only (no decoding). Input: a list of paths.
@@ -36542,7 +36943,7 @@ def run_join_check(job):
     # Side effects: opens a run log, may make temporary MKV copies of television recordings (removed at the end); no
     # media output is written.
     # Open the per-job run log; the handler is closed in the finally block so later jobs get their own log.
-    log_path, handler = start_run_log()
+    log_path, handler = start_run_log('check')
     # Holds the temporary television copies; closing it in the finally block deletes them.
     television = ExitStack()
     try:
@@ -36613,6 +37014,24 @@ def run_join_check(job):
             start, end = (Fraction(int(v)) / rate if isinstance(v, FrameNumber) else v for v in (start, end))
             # Seconds kept: the end (or the length), limited to the length, minus the start; never below 0.
             durations.append(max(Fraction(0), min(end if end is not None else length, length) - (start or 0)))
+        # Holes in the sound that MP4 and MOV cannot keep are looked for now, so the refusal (with Use MKV) comes before anything is agreed (D-564).
+        if Path(job.get('destination') or 'x.mkv').suffix.lower() in QUICKTIME_EXTENSIONS and len(sources) > 1:
+            # The pairing that decides which tracks are used: the chosen one, the suggested one when matching is still needed, else none.
+            if job.get('layout') is not None:
+                # The person's pairing.
+                hole_rows = read_layout(job['layout'], movies)
+            elif needs_pairing(movies):
+                # The same suggestion the window will show.
+                check_video_counts(sources, movies)
+                hole_rows = suggest_layout(movies, durations)
+            else:
+                # Every track is used.
+                hole_rows = None
+            # Look; the results travel back for the later checks of this window.
+            hole_facts = check_join_sound_holes(sources, movies, join_used_sound_tracks(movies, hole_rows), job.get('soundHoleFacts'), progress)
+        else:
+            # Nothing looked at.
+            hole_facts = None
         # Read from the clips as they are, before pairing describes them differently.
         # One slot per clip for the start method chosen by forecast_starts.
         choices = [None] * len(sources)
@@ -36680,6 +37099,10 @@ def run_join_check(job):
                 result.update(seen)
         # Attach the notices.
         result['notices'] = notices
+        # What was found about holes in the sound, for the app to send back with the next check of this window (D-564).
+        if hole_facts is not None:
+            # The results.
+            result['soundHoleFacts'] = hole_facts
         # The same details as items, which the app shows and sends back as acceptedLosses (D-113).
         # The same details as items for the app to approve.
         result['losses'] = join_loss_items(job, sources, movies, trees)
@@ -37781,7 +38204,7 @@ def run_join_job(job, nested=False, staged=False, batch=False):
         log_path, handler = None, None
     else:
         # A standalone join starts its own run log and keeps the handler so it can be closed at the end.
-        log_path, handler = start_run_log()
+        log_path, handler = start_run_log('join')
         # Tell the user where the log is.
         progress(f'Run log: {log_path}')
         # Say which FFmpeg build was chosen, so a support report shows it.
@@ -37793,10 +38216,19 @@ def run_join_job(job, nested=False, staged=False, batch=False):
     # What this join remembers of the parts it has read; set once the staging folder exists.
     remembered = []
 
+    # When the join began and when its current step began, for step times and the summary line (D-561).
+    job_started = step_started = time.monotonic()
+
     # The part of the job now running, which a failure report names.
     def at(name):
         # nonlocal lets this inner function rebind the outer function's stage_name variable instead of making a new local one.
-        nonlocal stage_name
+        nonlocal stage_name, step_started
+        # The step that just ended, when it took longer than a second: said in the log so a person sees where the time went.
+        if time.monotonic() - step_started > 1:
+            # Seconds to the nearest whole one.
+            progress(f'  {stage_name}: {round(time.monotonic() - step_started)} seconds')
+        # The new step starts now.
+        step_started = time.monotonic()
         # Remember the name so a failure message can say which part of the join was running.
         stage_name = name
 
@@ -37887,6 +38319,10 @@ def run_join_job(job, nested=False, staged=False, batch=False):
             LOG.info(note)
         # Probe every clip and run the basic join refusals.
         movies = read_join_inputs(sources, trimming=len(sources) == 1)
+        # What each clip is, in the pane and the file (D-561).
+        for line in ['Clips:', *join_clip_fact_lines(sources, movies)]:
+            # To the pane and the file.
+            progress(line)
         # The choices made for this run, at the start of the log (D-514); a failure here never stops the join.
         try:
             # One line each.
@@ -38008,12 +38444,9 @@ def run_join_job(job, nested=False, staged=False, batch=False):
                                                       or exact_starts.RECOMPRESS in methods):
                 # Name the step so a failure report says which one was running.
                 at('Checking each clip\'s sound for holes')
-                # Look at each clip together with its probe result (zip pairs them).
-                for source, movie in zip(sources, original_movies):
-                    # Go through each stream of that clip.
-                    for stream in movie['streams']:
-                        # Refuse when audio has a gap the join would not hide (the function ignores non-audio streams).
-                        require_unbroken_join_sound(source, movie, stream)
+                # Only the tracks that go into the joined file count (D-564); the real join always looks for itself, as the last guard.
+                check_join_sound_holes(sources, original_movies,
+                                       join_used_sound_tracks(original_movies, read_layout(layout, original_movies) if layout is not None else None))
             # Record the step name for a failure report.
             at('Checking the free space')
             # Estimate the free space needed: total bytes, the busiest single stage, the finished file size and the total if every start were on a keyframe.
@@ -38390,12 +38823,23 @@ def run_join_job(job, nested=False, staged=False, batch=False):
         if hidden:
             # Warn the user that lead-in pictures are hidden in the joined file and what that means for other players.
             progress(hidden_join_notice(hidden))
+        # The line that ends the job, for the app's closing summary (D-561).
+        print(run_summary_line('join', time.monotonic() - job_started, None, [destination]), flush=True)
         # Return what the caller needs about the cut sections.
         return cut_facts
     # Any error from the join ends up here so one failure report is written.
     except Exception as error:
         # Log it and report which step was running.
         report_failure(stage_name, error)
+        # The line that ends the job, with its plain reason (a nested join leaves it to the outer job).
+        if not nested:
+            # One line.
+            print(run_summary_line('join', time.monotonic() - job_started, error), flush=True)
+        # The same refusal line the check sends (with the run token), so a failure that only shows when the join runs gets the same box
+        # with the right buttons, and the status line can say the reason (D-564). Details to agree to have their own lines.
+        if not isinstance(error, (UnagreedLosses, JoinNeedsAgreement)):
+            # One line; a stop (SIGTERM or SystemExit) never reaches here.
+            print(join_refusal_line(error, Path(job.get('destination') or 'x.mkv').suffix.lower(), RUN_TOKEN), flush=True)
         # A non-zero exit tells the app the job failed; the message was already written.
         raise SystemExit(1)
     finally:
@@ -38848,7 +39292,7 @@ def finish_disc_save_with_pictures(job, joined, destination, stage, dvd_mode, ba
 # reported once, in the log and to the app, and the exit status is 1; a stop leaves nothing behind.
 def run_disc_save_job(job, batch=False):
     # The Run Log opens first so every line below is in it.
-    log_path, handler = start_run_log()
+    log_path, handler = start_run_log('disc')
     # The step a failure report names.
     stage_name = 'Checking the disc job'
     # Every mount of the image is closed on every way out of the job.
@@ -39965,7 +40409,7 @@ def run_cover_read(path):
 # Route inspect, local edit or catalog lookup requests and keep diagnostics scoped to the job.
 def run_metadata_job(path, mode="--metadata", edits=None, batch=False):
     # Start the run log; the handler is closed in the finally block.
-    log_path, handler = start_run_log()
+    log_path, handler = start_run_log('tags')
     try:
         # The first line of the log tells the user where it is kept.
         progress(f'Run log: {log_path}')
@@ -40084,7 +40528,7 @@ def download_catalog_artwork(catalog, artwork, record=None):
 # changed. When there is no sure match nothing is saved and the job fails with a plain reason. Input: the request text
 # {"source": path, "destination": folder}. Exits non-zero on any failure.
 def run_lookup_tag_job(text, batch=True):
-    log_path, handler = start_run_log()
+    log_path, handler = start_run_log('tags')
     try:
         progress(f'Run log: {log_path}')
         # Everything is checked before any network call.
@@ -40535,7 +40979,7 @@ def catalog_detail_data(request):
 # with status 1 and a plain failure line when it raises. Inputs: name (message name), stage (words for a failure line), function
 # (called with no arguments, returns the payload). Returns None.
 def run_catalog_read(name, stage, function):
-    log_path, handler = start_run_log()
+    log_path, handler = start_run_log('tags')
     try:
         progress(f'Run log: {log_path}')
         app_message(name, function())
@@ -40592,7 +41036,7 @@ def catalog_local_picture(role, path):
 # (bool), "previews" (bool), "metadata_only" (bool) and "remember_catalogs" (bool). Exits 1 with one plain failure line when
 # anything is wrong; nothing is written before every answer has been checked.
 def run_catalog_save(text, batch=True):
-    log_path, handler = start_run_log()
+    log_path, handler = start_run_log('tags')
     try:
         progress(f'Run log: {log_path}')
         job = catalog_request(text, ('source', 'destination'), (

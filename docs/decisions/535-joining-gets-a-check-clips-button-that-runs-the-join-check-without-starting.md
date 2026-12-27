@@ -8,6 +8,7 @@
 **Rules out:** Checking automatically on every change; a check that starts the join.
 **Where:** Not yet implemented; see the issue named below.
 **Supersedes:** none.
+**Refined by:** [D-564](564-a-hole-in-the-sound-is-looked-for-in-the-join-check-only-in-tracks-that-are-used-and-a-join-that-fails-later-sends-the-same-refusal-line.md) (looks for sound holes in the check)
 **Related:** D-142, D-315.
 
 **Issue:** [#698](https://github.com/MeedyaSuite/MeedyaMuxer/issues/698)
