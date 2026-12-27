@@ -1,0 +1,357 @@
+# Backport dependency and security fixes from main to the other channel branches.
+# =============================================================================
+# Adapted from the same-named workflow in NetPLAYERapp (the owner's other
+# private repository), with these MeedyaMuxer differences: a change that touches
+# .github/workflows/ is never pushed with the automatic token (GitHub forbids
+# it), it becomes an issue with by-hand commands instead.
+#
+# WHY THIS EXISTS
+#   Dependabot security updates can only target the default branch, main (a
+#   GitHub rule). This repository also has alpha, beta and release-candidate,
+#   which must receive the same fixes. So Dependabot runs against main only
+#   (.github/dependabot.yml), and when one of its pull requests, or any pull
+#   request labelled `backport`, is MERGED into main by a person, this workflow
+#   copies ("cherry-picks") the merged change onto each other channel and opens
+#   an ordinary pull request there for review.
+#   Runbook and set-up steps: docs/ci/dependency-security-multi-branch.md
+#
+# WHAT IT NEVER DOES
+#   It never merges anything, and never pushes to main, alpha, beta,
+#   release-candidate or wip. It only pushes its own new branches named
+#   backport/<channel>/pr-<number> and opens pull requests from them.
+#
+# SECURITY MODEL: READ BEFORE EDITING
+#   * `pull_request_target` runs THIS file as it is on main, with permissions,
+#     so a pull request cannot slip in a changed copy of this workflow.
+#   * It NEVER checks out or runs code from the pull request's own branch. It
+#     checks out main and copies a commit that is ALREADY MERGED, meaning a
+#     person has reviewed and accepted it. That is what makes the event safe
+#     here. Do not add steps that read `github.event.pull_request.head.*`.
+#   * Text a stranger could write (a pull request title) only ever reaches a
+#     script through `env:`, never inside `${{ }}` in a `run:` block.
+#   * No loops: `branches: [main]` filters on the pull request's TARGET, and
+#     the backport pull requests target the other three branches.
+#
+# TOKENS
+#   Pull requests opened with the automatic GITHUB_TOKEN do not start other
+#   workflows, so backport pull requests show no checks until someone closes
+#   and reopens them. The owner MAY add a repository secret BACKPORT_TOKEN
+#   (a fine-grained token with contents, pull requests and issues write, added
+#   through the web page only) to make checks start by themselves. Every use
+#   is written `secrets.BACKPORT_TOKEN || secrets.GITHUB_TOKEN`, so with no
+#   secret everything still works.
+#
+# This is an automation, not a pull request gate: never make it a required check.
+name: backport-dependency-security
+
+on:
+  # A merged pull request arrives as `closed` with merged = true (checked below).
+  # zizmor warns about this trigger in general. It is reviewed and accepted
+  # here for the reasons in the SECURITY MODEL note above: it never checks out
+  # or runs the pull request's code, and untrusted text only goes through env.
+  pull_request_target: # zizmor: ignore[dangerous-triggers]
+    types: [closed]
+    branches: [main]
+  # By-hand route: backport an already-merged pull request by number. Needed
+  # when the `backport` label is added AFTER merging (the automatic run saw the
+  # labels as they were at merge time and cannot be re-run usefully).
+  workflow_dispatch:
+    inputs:
+      pr_number:
+        description: "Number of an already-MERGED pull request (target main) to copy onto alpha, beta and release-candidate."
+        required: true
+        type: string
+
+# One run per source pull request; a half-finished run must not be cancelled.
+concurrency:
+  group: backport-dependency-security-${{ github.event.pull_request.number || inputs.pr_number }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  backport:
+    name: backport-dependency-security
+    # Event route: merged, into main, by Dependabot or labelled `backport`.
+    # By-hand route: any merged main pull request (a person decided).
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (
+        github.event.pull_request.merged == true &&
+        github.event.pull_request.base.ref == 'main' &&
+        (
+          github.event.pull_request.user.login == 'dependabot[bot]' ||
+          contains(github.event.pull_request.labels.*.name, 'backport')
+        )
+      )
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write       # push its own backport/<channel>/pr-<N> branches only
+      pull-requests: write  # open and label the backport pull requests, comment on the source
+      issues: write         # open the "do it by hand" issue (pull request comments use this too)
+    steps:
+      # The trusted copy of main, with full history so the cherry-pick can see
+      # the merged commits and every channel tip. The token is kept because the
+      # push below reuses it.
+      - name: Check out main (full history)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          fetch-depth: 0
+          token: ${{ secrets.BACKPORT_TOKEN || secrets.GITHUB_TOKEN }}
+          persist-credentials: true
+
+      # Work out which pull request this is and re-check it against LIVE data.
+      - name: Resolve and validate the source pull request
+        id: pr
+        env:
+          GH_TOKEN: ${{ secrets.BACKPORT_TOKEN || secrets.GITHUB_TOKEN }}
+          EVENT_PR_NUMBER: ${{ github.event.pull_request.number }}
+          INPUT_PR_NUMBER: ${{ inputs.pr_number }}
+        run: |
+          set -euo pipefail
+          PR_NUMBER="${EVENT_PR_NUMBER:-${INPUT_PR_NUMBER:-}}"
+          if [ -z "${PR_NUMBER}" ]; then
+            echo "::error::No pull request number."
+            exit 1
+          fi
+          # The by-hand input is free text: digits only before it goes near git or gh.
+          if ! [[ "${PR_NUMBER}" =~ ^[0-9]+$ ]]; then
+            echo "::error::'${PR_NUMBER}' is not a number."
+            exit 1
+          fi
+          PR_JSON="${RUNNER_TEMP}/pr.json"
+          gh pr view "${PR_NUMBER}" --repo "${GITHUB_REPOSITORY}" \
+            --json number,title,body,baseRefName,mergedAt,mergeCommit,labels,commits > "${PR_JSON}"
+          MERGED_AT="$(jq -r '.mergedAt // empty' "${PR_JSON}")"
+          BASE_REF="$(jq -r '.baseRefName' "${PR_JSON}")"
+          MERGE_SHA="$(jq -r '.mergeCommit.oid // empty' "${PR_JSON}")"
+          PR_TITLE="$(jq -r '.title' "${PR_JSON}")"
+          COMMIT_COUNT="$(jq -r '.commits | length' "${PR_JSON}")"
+          LAST_SUBJECT="$(jq -r '.commits[-1].messageHeadline // empty' "${PR_JSON}")"
+          if [ -z "${MERGED_AT}" ] || [ -z "${MERGE_SHA}" ]; then
+            echo "::error::Pull request #${PR_NUMBER} is not merged, nothing to backport."
+            exit 1
+          fi
+          if [ "${BASE_REF}" != "main" ]; then
+            echo "::error::Pull request #${PR_NUMBER} targets '${BASE_REF}', not main. Refusing."
+            exit 1
+          fi
+          # Mark security-related pull requests with an extra label. A false
+          # positive only adds a harmless label, so the match is broad.
+          IS_SECURITY="false"
+          if jq -e '[.labels[].name] | index("security")' "${PR_JSON}" > /dev/null; then
+            IS_SECURITY="true"
+          else
+            PR_TEXT="$(jq -r '(.title // "") + " " + (.body // "")' "${PR_JSON}")"
+            if grep -qiE 'GHSA-[0-9a-z]{4}-[0-9a-z]{4}-[0-9a-z]{4}|security advisory|security fix|vulnerab' <<< "${PR_TEXT}"; then
+              IS_SECURITY="true"
+            fi
+          fi
+          {
+            echo "number=${PR_NUMBER}"
+            echo "merge_sha=${MERGE_SHA}"
+            echo "title=${PR_TITLE}"
+            echo "commit_count=${COMMIT_COUNT}"
+            echo "last_subject=${LAST_SUBJECT}"
+            echo "is_security=${IS_SECURITY}"
+          } >> "${GITHUB_OUTPUT}"
+          echo "Backporting pull request #${PR_NUMBER}: merged commit ${MERGE_SHA}, security=${IS_SECURITY}"
+
+      # For each channel: new branch from its tip, cherry-pick, push the new
+      # branch, open a pull request. Conflicts, and changes under
+      # .github/workflows/, are not failures: they are collected and reported
+      # once, as a comment on the source pull request and one issue.
+      - name: Cherry-pick onto each channel and open pull requests
+        env:
+          GH_TOKEN: ${{ secrets.BACKPORT_TOKEN || secrets.GITHUB_TOKEN }}
+          HAVE_BACKPORT_TOKEN: ${{ secrets.BACKPORT_TOKEN != '' }}
+          PR_NUMBER: ${{ steps.pr.outputs.number }}
+          MERGE_SHA: ${{ steps.pr.outputs.merge_sha }}
+          PR_TITLE: ${{ steps.pr.outputs.title }}
+          COMMIT_COUNT: ${{ steps.pr.outputs.commit_count }}
+          LAST_SUBJECT: ${{ steps.pr.outputs.last_subject }}
+          IS_SECURITY: ${{ steps.pr.outputs.is_security }}
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git fetch --prune origin
+
+          # How to copy depends on how the pull request was merged:
+          #   merge commit (2 parents): -m 1 copies the whole pull request as one change
+          #   squash (1 parent):        copy that one commit
+          #   rebase (several commits): copy the whole range ending at the merged commit
+          NUM_PARENTS="$(( $(git rev-list --parents -n 1 "${MERGE_SHA}" | wc -w) - 1 ))"
+          MERGE_HEADLINE="$(git log -1 --format=%s "${MERGE_SHA}")"
+          if [ "${NUM_PARENTS}" -ge 2 ]; then
+            PICK_SPEC=(-m 1 "${MERGE_SHA}")
+            STRATEGY="merge commit (-m 1: whole pull request against the old main)"
+          elif [ "${COMMIT_COUNT}" -gt 1 ] && [ "${MERGE_HEADLINE}" = "${LAST_SUBJECT}" ]; then
+            PICK_SPEC=("${MERGE_SHA}~${COMMIT_COUNT}..${MERGE_SHA}")
+            STRATEGY="rebase merge (range of ${COMMIT_COUNT} commits)"
+          else
+            PICK_SPEC=("${MERGE_SHA}")
+            STRATEGY="single commit (squash merge or one-commit pull request)"
+          fi
+          PICK_SPEC_STR="${PICK_SPEC[*]}"
+
+          # Files the change touches (for the workflow-files rule below).
+          if [ "${NUM_PARENTS}" -ge 2 ]; then
+            CHANGED="$(git diff --name-only "${MERGE_SHA}^1" "${MERGE_SHA}")"
+          elif [ "${#PICK_SPEC[@]}" -eq 1 ] && [[ "${PICK_SPEC[0]}" == *..* ]]; then
+            CHANGED="$(git diff --name-only "${MERGE_SHA}~${COMMIT_COUNT}" "${MERGE_SHA}")"
+          else
+            CHANGED="$(git diff --name-only "${MERGE_SHA}^" "${MERGE_SHA}")"
+          fi
+          TOUCHES_WORKFLOWS="false"
+          if grep -q '^\.github/workflows/' <<< "${CHANGED}"; then TOUCHES_WORKFLOWS="true"; fi
+
+          # cherry-pick -x (adds "cherry picked from ..."), skipping picks that
+          # come out empty because the channel already has the change.
+          # Returns 0 when done, 1 on a real conflict (everything undone).
+          cherry_pick_with_empty_skip() {
+            if git cherry-pick -x "$@"; then return 0; fi
+            local guard=0
+            while [ "${guard}" -lt 1000 ]; do
+              guard=$((guard + 1))
+              if [ -n "$(git ls-files --unmerged)" ]; then
+                git cherry-pick --abort
+                return 1
+              fi
+              if git cherry-pick --skip; then return 0; fi
+              if [ ! -e "$(git rev-parse --git-path sequencer)" ] \
+                && [ ! -e "$(git rev-parse --git-path CHERRY_PICK_HEAD)" ]; then
+                return 1
+              fi
+            done
+            git cherry-pick --abort || true
+            return 1
+          }
+
+          SUCCEEDED=()
+          SKIPPED=()
+          MANUAL=()   # "<channel>: <reason>"; each gets by-hand commands in the issue
+          MANUAL_TARGETS=()
+
+          for TARGET in alpha beta release-candidate; do
+            BRANCH="backport/${TARGET}/pr-${PR_NUMBER}"
+            echo "::group::Backport to ${TARGET}"
+
+            OPEN_COUNT="$(gh pr list --repo "${GITHUB_REPOSITORY}" --head "${BRANCH}" --base "${TARGET}" --state open --json number --jq 'length')"
+            if [ "${OPEN_COUNT}" -gt 0 ]; then
+              SKIPPED+=("${TARGET}: a backport pull request is already open from ${BRANCH}")
+              echo "::endgroup::"; continue
+            fi
+
+            # A workflow file change cannot be pushed with the automatic token
+            # (GitHub refuses). Only a BACKPORT_TOKEN that has the Workflows
+            # permission can; if there is none, go straight to the issue.
+            if [ "${TOUCHES_WORKFLOWS}" = "true" ] && [ "${HAVE_BACKPORT_TOKEN}" != "true" ]; then
+              MANUAL+=("${TARGET}: the change edits .github/workflows/, which the automatic token may not push")
+              MANUAL_TARGETS+=("${TARGET}")
+              echo "::endgroup::"; continue
+            fi
+
+            # A leftover branch from an earlier half-finished run: delete and
+            # recreate (never force-push). Only our own backport/* name is touched.
+            if git ls-remote --exit-code --heads origin "${BRANCH}" > /dev/null; then
+              git push origin --delete "${BRANCH}"
+            fi
+            git checkout -B "${BRANCH}" "origin/${TARGET}"
+
+            if ! cherry_pick_with_empty_skip "${PICK_SPEC[@]}"; then
+              MANUAL+=("${TARGET}: the change does not apply cleanly (conflict)")
+              MANUAL_TARGETS+=("${TARGET}")
+              echo "::endgroup::"; continue
+            fi
+            NEW_COMMITS="$(git rev-list --count "origin/${TARGET}..HEAD")"
+            if [ "${NEW_COMMITS}" -eq 0 ]; then
+              SKIPPED+=("${TARGET}: change already present, nothing to backport")
+              echo "::endgroup::"; continue
+            fi
+
+            # Push ONLY the new backport branch, by its full name.
+            if ! git push -u origin "refs/heads/${BRANCH}:refs/heads/${BRANCH}"; then
+              MANUAL+=("${TARGET}: GitHub refused the push of ${BRANCH}")
+              MANUAL_TARGETS+=("${TARGET}")
+              echo "::endgroup::"; continue
+            fi
+
+            BODY_FILE="${RUNNER_TEMP}/pr-body-${TARGET}.md"
+            {
+              echo "Automatic copy of #${PR_NUMBER} from main onto the ${TARGET} channel. Review it; nothing has been merged."
+              echo ""
+              echo "- Source pull request: #${PR_NUMBER} (${PR_TITLE})"
+              echo "- Merged main commit: ${MERGE_SHA}"
+              echo "- How it was copied: ${STRATEGY}"
+              echo "- Security-related: ${IS_SECURITY}"
+              echo ""
+              echo "Opened by the backport-dependency-security workflow. Runbook: docs/ci/dependency-security-multi-branch.md"
+              echo "Run: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+            } > "${BODY_FILE}"
+
+            if ! NEW_PR_URL="$(gh pr create --repo "${GITHUB_REPOSITORY}" --base "${TARGET}" --head "${BRANCH}" \
+                  --title "deps: backport #${PR_NUMBER} to ${TARGET} - ${PR_TITLE}" --body-file "${BODY_FILE}")"; then
+              MANUAL+=("${TARGET}: pushed ${BRANCH} but GitHub would not open the pull request (is 'Allow GitHub Actions to create and approve pull requests' switched on?)")
+              MANUAL_TARGETS+=("${TARGET}")
+              echo "::endgroup::"; continue
+            fi
+            # Labels last: a missing label must not undo the pull request.
+            LABEL_ARGS=(--add-label backport --add-label dependencies)
+            if [ "${IS_SECURITY}" = "true" ]; then LABEL_ARGS+=(--add-label security); fi
+            if ! gh pr edit "${NEW_PR_URL}" "${LABEL_ARGS[@]}"; then
+              echo "::warning::Could not label ${NEW_PR_URL}; create the labels (see the runbook) and add them by hand."
+            fi
+            SUCCEEDED+=("${TARGET}: ${NEW_PR_URL}")
+            echo "::endgroup::"
+          done
+
+          {
+            echo "## Backport of pull request #${PR_NUMBER}"
+            echo ""
+            echo "- How it was copied: ${STRATEGY}"
+            echo "- Opened: ${#SUCCEEDED[@]} | Skipped: ${#SKIPPED[@]} | Needs hand work: ${#MANUAL[@]}"
+            for LINE in "${SUCCEEDED[@]}"; do echo "- OK - ${LINE}"; done
+            for LINE in "${SKIPPED[@]}"; do echo "- SKIPPED - ${LINE}"; done
+            for LINE in "${MANUAL[@]}"; do echo "- BY HAND - ${LINE}"; done
+          } >> "${GITHUB_STEP_SUMMARY}"
+
+          # One comment on the source pull request and one issue, with the
+          # exact commands, however many channels need hand work.
+          if [ "${#MANUAL[@]}" -gt 0 ]; then
+            TEXT_FILE="${RUNNER_TEMP}/manual.md"
+            {
+              echo "The automatic backport of #${PR_NUMBER} could not finish for these channels:"
+              echo ""
+              for LINE in "${MANUAL[@]}"; do echo "- ${LINE}"; done
+              echo ""
+              echo "Do this for each channel listed (resolve conflicts where git stops). Never push to the channel branch itself."
+              echo ""
+              for TARGET in "${MANUAL_TARGETS[@]}"; do
+                echo "For ${TARGET}:"
+                echo ""
+                echo '~~~bash'
+                echo "git fetch origin"
+                echo "git checkout -B backport/${TARGET}/pr-${PR_NUMBER} origin/${TARGET}"
+                echo "git cherry-pick -x ${PICK_SPEC_STR}"
+                echo "# fix conflicts, git add <files>, then: git cherry-pick --continue"
+                echo "git push -u origin backport/${TARGET}/pr-${PR_NUMBER}"
+                echo "gh pr create --base ${TARGET} --head backport/${TARGET}/pr-${PR_NUMBER} --title 'deps: backport #${PR_NUMBER} to ${TARGET}'"
+                echo '~~~'
+                echo ""
+              done
+              echo "Workflow run: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+            } > "${TEXT_FILE}"
+            gh pr comment "${PR_NUMBER}" --repo "${GITHUB_REPOSITORY}" --body-file "${TEXT_FILE}" || echo "::warning::Could not comment on #${PR_NUMBER}."
+            # The label is a nicety; try with it, then without if it is missing.
+            gh issue create --repo "${GITHUB_REPOSITORY}" \
+              --title "Manual backport needed: #${PR_NUMBER} to ${MANUAL_TARGETS[*]}" \
+              --label backport --body-file "${TEXT_FILE}" \
+            || gh issue create --repo "${GITHUB_REPOSITORY}" \
+              --title "Manual backport needed: #${PR_NUMBER} to ${MANUAL_TARGETS[*]}" \
+              --body-file "${TEXT_FILE}"
+          fi
+          # Exit 0 on purpose: hand work is a reported outcome, not a failure.

@@ -1,0 +1,234 @@
+# Security scan: free, open-source tools only.
+#
+# WHY THIS EXISTS
+# ---------------
+# This repository is private on GitHub's Free plan, so GitHub's own code
+# scanning (CodeQL), secret scanning and branch rules are not available (see
+# docs/security-automation.md). These four jobs give most of that protection
+# with free tools that run inside ordinary Actions minutes:
+#   * gitleaks  - looks for passwords, keys and tokens in the files and history
+#   * semgrep   - looks for risky patterns in the Python code and workflows
+#   * bandit    - a second Python security checker (different rules to semgrep)
+#   * zizmor    - checks these workflow files themselves for unsafe settings
+# Two more jobs check the workflow files (actionlint) and the zsh scripts (zsh -n).
+# Each is a separate job so a failure shows which tool complained.
+#
+# WHAT IT NEVER DOES
+# ------------------
+# It only reads the code and reports pass or fail. It cannot push, merge or
+# open anything, and every job has read-only access to the repository.
+#
+# WHEN IT RUNS: pushes and pull requests on the four channel branches, once a
+# week (new rules appear over time), and on demand.
+#
+# TOOLS ARE PINNED so a surprise release cannot change results overnight.
+# Raise the numbers on purpose when you want newer rules.
+
+name: Security scan
+
+on:
+  push:
+    branches: [main, alpha, beta, release-candidate]
+  pull_request:
+    branches: [main, alpha, beta, release-candidate]
+  schedule:
+    - cron: "17 5 * * 1"
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+# Default to read-only; no job below asks for more.
+permissions:
+  contents: read
+
+env:
+  GITLEAKS_VERSION: "8.30.1"
+  # Published checksum of gitleaks_8.30.1_linux_x64.tar.gz (from the release's
+  # own checksums file). The download is refused if it does not match.
+  GITLEAKS_SHA256: "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb"
+  SEMGREP_VERSION: "1.189.0"
+  BANDIT_VERSION: "1.9.4"
+  ZIZMOR_VERSION: "1.33.1"
+
+jobs:
+  gitleaks:
+    name: Secrets (gitleaks)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Check out full history
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # Full history, because a secret removed in a later commit is still
+          # a leaked secret.
+          fetch-depth: 0
+          persist-credentials: false
+
+      # The official gitleaks-action needs a paid licence for organisation
+      # repositories, so the plain open-source program is used instead.
+      - name: Download gitleaks and verify its checksum
+        run: |
+          curl -sSfL -o gitleaks.tar.gz \
+            "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          echo "${GITLEAKS_SHA256}  gitleaks.tar.gz" | sha256sum --check --strict
+          mkdir -p "$RUNNER_TEMP/gitleaks"
+          tar -xzf gitleaks.tar.gz -C "$RUNNER_TEMP/gitleaks" gitleaks
+
+      - name: Scan history for secrets
+        # --redact keeps any real secret out of the public-ish job log.
+        run: '"$RUNNER_TEMP/gitleaks/gitleaks" git --redact --verbose --exit-code 1 .'
+
+  semgrep:
+    name: Code patterns (semgrep)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Install semgrep
+        run: python -m pip install "semgrep==${SEMGREP_VERSION}"
+      # Two reviewed false alarms (read by hand, 14 December 2026), so the scan
+      # is split in two to silence each rule on its own file ONLY:
+      #  * src/chapter_signals.py, os.chmod(work, 0o700): this makes the work
+      #    folder private to the owner (the safe direction); the rule only
+      #    dislikes any chmod. 0o700 is not world-writable.
+      #  * tools/ocr_eval/make_set.py, subprocess.run([... 'swiftc' ...]): a
+      #    developer tool that runs the system compiler with a fixed argument
+      #    list and no shell; the only variable parts are paths it created.
+      # Pass 1 checks every other file with every rule. Pass 2 checks these
+      # two files with every rule except the one reviewed rule for each.
+      - name: Scan (all files except the two reviewed ones)
+        # --metrics=off: send nothing about this code to the tool's makers.
+        run: >-
+          semgrep scan --config p/python --config p/github-actions
+          --error --metrics=off
+          --exclude src/chapter_signals.py --exclude tools/ocr_eval/make_set.py
+          src tools tests .github/workflows
+      - name: Scan (the two reviewed files, minus their reviewed rule)
+        # A branch that does not hold one of the two files yet (an older channel branch) simply has nothing to scan for it,
+        # so only the files that exist are given to semgrep; with none, this step does nothing.
+        run: |
+          files=""
+          for f in src/chapter_signals.py tools/ocr_eval/make_set.py; do
+            if [ -f "$f" ]; then files="$files $f"; fi
+          done
+          if [ -z "$files" ]; then
+            echo "Neither reviewed file exists on this branch; nothing to scan in this step."
+            exit 0
+          fi
+          # shellcheck disable=SC2086 # the file names hold no spaces and must be separate arguments
+          semgrep scan --config p/python --config p/github-actions \
+            --error --metrics=off \
+            --exclude-rule python.lang.security.audit.insecure-file-permissions.insecure-file-permissions \
+            --exclude-rule python.lang.security.audit.dangerous-subprocess-use-tainted-env-args.dangerous-subprocess-use-tainted-env-args \
+            $files
+
+  bandit:
+    name: Python security (bandit)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Install bandit
+        run: python -m pip install "bandit==${BANDIT_VERSION}"
+      - name: Scan src (medium severity and above fails)
+        # -ll = report medium and high only. The baseline file lists the four
+        # findings present on the wip tree (the three B613 ones are false alarms:
+        # code that deliberately looks for hidden text-direction characters;
+        # one is a "/tmp" fallback). Anything NEW still fails the job.
+        run: bandit -r src -ll -b .bandit-baseline.json
+
+  zizmor:
+    name: Workflow safety (zizmor)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Install zizmor
+        run: python -m pip install "zizmor==${ZIZMOR_VERSION}"
+      - name: Audit workflows
+        # Offline mode: no GitHub token is needed, and online-only checks
+        # (such as looking up whether a pinned action has a known flaw) are
+        # skipped. Dependabot already watches those.
+        run: zizmor --offline .github/workflows
+
+  actionlint:
+    name: Workflow syntax (actionlint)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    env:
+      ACTIONLINT_VERSION: "1.7.12"
+      # Published checksum of actionlint_1.7.12_linux_amd64.tar.gz.
+      ACTIONLINT_SHA256: "8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8"
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Same idea as the owner's Go2My.Link repository (a workflow linter),
+      # but as a checksum-verified program instead of a container.
+      - name: Download actionlint and verify its checksum
+        run: |
+          curl -sSfL -o actionlint.tar.gz \
+            "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz"
+          echo "${ACTIONLINT_SHA256}  actionlint.tar.gz" | sha256sum --check --strict
+          mkdir -p "$RUNNER_TEMP/actionlint"
+          tar -xzf actionlint.tar.gz -C "$RUNNER_TEMP/actionlint" actionlint
+      - name: Lint workflows
+        run: '"$RUNNER_TEMP/actionlint/actionlint" -color'
+
+  zsh-syntax:
+    name: Script syntax (zsh -n)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # NetPLAYERapp runs shellcheck, but shellcheck cannot read zsh and every
+      # script here (BuildApp.command, Launch.command, tools/*.zsh) is zsh.
+      # `zsh -n` reads each script without running it and fails on a syntax error.
+      - name: Install zsh
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq zsh
+      - name: Check every zsh script parses
+        run: |
+          status=0
+          for f in BuildApp.command Launch.command tools/*.zsh; do
+            if ! zsh -n "$f"; then echo "::error file=$f::zsh syntax error"; status=1; fi
+          done
+          exit "$status"
