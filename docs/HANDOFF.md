@@ -7,6 +7,7 @@ Note: this page is the b110 state. The older build-87 handoff text that `wip` (7
 ## Branch b113-mp4-layout (28 December 2026, not yet reviewed)
 
 - Web-optimised step now stores all tracks' samples in playing-time order (D-594, issue #747); `already_web_optimised` also checks it. Tests: `tests/test_mp4_layout_interleave.py`. NOT RUN: players/Plex, Codex review, the full suite.
+- Review round 1 fixes (D-597, issue #747): old QuickTime sound with a wrong sample size is no longer cut (size comes from the sound description; media bytes must be kept); sparse-picture files are judged against the writer's own order and fall back to the box move instead of giving up. Tests: `tests/test_mp4_layout_sparse_and_pcm.py`. NOT RUN: round 2 review, players/Plex, the full suite.
 
 ## Build 111 (28 December 2026) - read this first; older sections below are the b110 state
 

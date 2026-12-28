@@ -993,11 +993,14 @@ def write_chapters(staged, rows, languages, say=None, free_bytes=None, report=No
     # Make sure the temporary file is removed.
     try:
         # Rewrite the whole file into the temporary copy with the index in front and a reserve of free space.
-        mp4_edits.make_fast_start(staged, second, mp4_edits.reserve_for(staged))
-        # Copy the modification time, permissions and similar attributes.
-        library.copy_file_attributes(staged, second)
-        # Replace the staged file with the new one in one step.
-        os.replace(second, staged)
+        # make_fast_start falls back to the old box-by-box move when the time-ordered layout cannot be reached (D-597), so a
+        # file that the old engine could make fast start never fails the chapter save for that reason. False means nothing was
+        # written (the index is already in front with its reserve): there is then nothing to swap.
+        if mp4_edits.make_fast_start(staged, second, mp4_edits.reserve_for(staged), note=say):
+            # Copy the modification time, permissions and similar attributes.
+            library.copy_file_attributes(staged, second)
+            # Replace the staged file with the new one in one step.
+            os.replace(second, staged)
     # Runs on success and on error.
     finally:
         # Delete the temporary file if it is still there.
