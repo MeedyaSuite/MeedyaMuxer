@@ -7760,6 +7760,45 @@ def remux(*arguments, **named):
                     'Making the file again with the original track kept.')
 
 
+# Why a chosen path is not a usable MKV, MP4, M4V or MOV source, in plain words naming the file, or None when it is one.
+# Input: the path as the person gave it (a link is judged before it is followed). Output: a sentence or None.
+# Only the file's own record is looked at (lstat and stat): a file held in the cloud is never opened, so nothing is downloaded.
+def source_problem(path):
+    # The path as an object, and the name the sentence uses.
+    given = Path(path)
+    name = given.name or str(given)
+    # The file's own record, without following a link.
+    try:
+        info = os.lstat(given)
+    # Nothing there: moved, renamed or deleted.
+    except OSError:
+        # Say so, with the likely cause.
+        return f'{name} was not found. It may have been moved or renamed.'
+    # A link: say so when it leads nowhere, otherwise judge what it leads to.
+    if stat.S_ISLNK(info.st_mode):
+        # The target's record.
+        try:
+            info = os.stat(given)
+        # The target is gone.
+        except OSError:
+            # Say so.
+            return f'{name} is a link that points nowhere.'
+    # The stand-in a cloud service leaves for a file that is not on this Mac (".Film.mkv.icloud"), or data held in the cloud only.
+    if (name.startswith('.') and name.lower().endswith('.icloud')) or getattr(info, 'st_flags', 0) & stereo_video.DATALESS_FLAG:
+        # Say so, and what to do.
+        return f'{name} is only in the cloud, not on this Mac. Download it first.'
+    # A folder is not a video file.
+    if stat.S_ISDIR(info.st_mode):
+        # Say so.
+        return f'{name} is a folder, not a video file.'
+    # Anything else that is not a file of a supported kind.
+    if not stat.S_ISREG(info.st_mode) or given.suffix.lower() not in VIDEO_INPUTS:
+        # Say so.
+        return f'{name} is not an MKV, MP4, M4V or MOV file.'
+    # A usable source.
+    return None
+
+
 # The remux itself; see remux above.
 def _remux(source, destination, report, aac_actions=None, alac_tracks=None, approved_audio_changes=None,
           auto_titles=False, confirm_fallbacks=None, replace_revision=None, pgs_sidecars=False,
@@ -7787,12 +7826,14 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
             raise RuntimeError('Replacement requires the original path.')
         # The destination is the source's real path.
         destination = source.resolve()
+    # The path as it was given, so a link that points nowhere can be named as one.
+    given_source = source
     # Absolute source, Path destination.
     source, destination = Path(source).resolve(), Path(destination)
     # Source must be a file of a supported kind.
     if not source.is_file() or source.suffix.lower() not in VIDEO_INPUTS:
-        # Stop with plain words: only MKV, MP4, M4V and MOV sources are accepted.
-        raise RuntimeError('Choose an MKV, MP4, M4V or MOV source file.')
+        # Stop with plain words that name the file and the real reason (not found, a folder, a link, only in the cloud, or the wrong kind).
+        raise RuntimeError(source_problem(given_source) or 'Choose an MKV, MP4, M4V or MOV source file.')
     # The output kind from the extension.
     extension = destination.suffix.lower()
     # Look up the muxer name for it.
@@ -19362,8 +19403,8 @@ def main(source_path=None):
         source = Path(source)
         # Only the supported video extensions are allowed (set VIDEO_INPUTS).
         if source.suffix.lower() not in VIDEO_INPUTS:
-            # Raising RuntimeError sends a plain message to the failure handler.
-            raise RuntimeError('Choose an MKV, MP4, M4V or MOV source file.')
+            # Raising RuntimeError sends a plain message to the failure handler: the file's name and the real reason.
+            raise RuntimeError(source_problem(source) or 'Choose an MKV, MP4, M4V or MOV source file.')
         # Record the file's identity (device, inode, size, times, link count) now, so a later in-place replace can detect that the source changed meanwhile.
         revision = file_revision(source)
         # probe runs ffprobe and returns its JSON description of the file (streams, chapters, format).
