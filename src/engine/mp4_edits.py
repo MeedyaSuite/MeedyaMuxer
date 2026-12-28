@@ -3726,6 +3726,90 @@ def layout_problem(path):
         return None
 
 
+# Judge the layout of a file on disk for the "Fix streaming layout" action (D-596). Output: (state, words). State is one of
+# 'fine' (index first and the data of every track in playing order), 'index at end' (a player must fetch the end of the file
+# first), 'spread' (index first but a track's data lies far from the picture it belongs to, or the file holds unused space),
+# 'cannot tell' (the tables could not be read, so nothing is claimed) or 'not supported' (fragmented, compressed or outside
+# index, no media, not one index). 'words' is one plain sentence without a full stop. Reads only; layout_problem is unchanged.
+def layout_state(path):
+    """(state, words) for the file at path: fine, index at end, spread, cannot tell or not supported."""
+    # Read the boxes and the index.
+    try:
+        # Open the file.
+        with open(path, 'rb') as file:
+            # Its top-level boxes.
+            boxes = _top_boxes(file)
+            # Names.
+            kinds = [item[0] for item in boxes]
+            # A fragmented file is rewritten by nothing here.
+            if b'moof' in kinds or b'mfra' in kinds:
+                # Say so.
+                return 'not supported', 'the file is fragmented'
+            # One index and some media data are needed.
+            if kinds.count(b'moov') != 1:
+                # Say so.
+                return 'not supported', 'the file does not have exactly one movie index'
+            # Some media data is needed.
+            if b'mdat' not in kinds:
+                # Say so.
+                return 'not supported', 'the file has no media data'
+            # The index payload.
+            _, start, size, header = boxes[kinds.index(b'moov')]
+            # Read it.
+            file.seek(start + header)
+            body = file.read(size - header)
+            # A compressed index cannot be rewritten.
+            if b'cmov' in dict(library.atoms(body)):
+                # Say so.
+                return 'not supported', 'the movie index is compressed'
+            # Media kept in another file cannot be rewritten.
+            try:
+                # The refusal check of the rewrite itself.
+                _refuse_other_offsets(file, boxes, body)
+            # Its message is plain words.
+            except ValueError as error:
+                # Say so.
+                return 'not supported', str(error).rstrip('. ')
+        # The index's place.
+        at_end = kinds.index(b'moov') > kinds.index(b'mdat')
+        # The media data boxes as (first payload byte, end).
+        ranges = [(begin + head, begin + length) for kind, begin, length, head in boxes if kind == b'mdat']
+        # Whether the sample tables can be read at all (layout_problem gives None for both 'fine' and 'cannot judge').
+        try:
+            # The tracks that have samples.
+            tracks = _layout_tracks(body, ranges)
+            # Judged only when there is something to judge.
+            judged = True
+        # Unusual tables: no opinion.
+        except (ValueError, KeyError, IndexError, struct.error):
+            # Nothing is known about the tracks.
+            tracks, judged = [], False
+        # No samples at all.
+        if judged and not tracks:
+            # Say so.
+            return 'not supported', 'the file has no media samples'
+        # The reason, or None.
+        problem = _layout_problem(boxes, body) if judged else None
+    # Damaged tables give no opinion.
+    except (ValueError, KeyError, IndexError, struct.error):
+        # Not judged.
+        return 'cannot tell', 'the file could not be read well enough to judge its layout'
+    # The index at the end comes first: a player must fetch the end of the file before it can start.
+    if at_end:
+        # Say so.
+        return 'index at end', 'the index is at the end of the file, so a player must fetch the end before it starts'
+    # Index first but the data is spread.
+    if problem:
+        # The reason as the check words it.
+        return 'spread', problem
+    # The tables could not be read, so nothing is claimed.
+    if not judged:
+        # Say so.
+        return 'cannot tell', 'the index is first, but the sample tables could not be read to judge the order of the data'
+    # All good.
+    return 'fine', 'the index is first and the data of every track is in playing order'
+
+
 # Build the sample-to-chunk table (stsc) for pieces, given the pieces' (sample count, description) in sample order.
 def _stsc_for(pieces):
     """The 'stsc' box payload for chunks that hold the given (sample count, description) pairs, runs joined."""
