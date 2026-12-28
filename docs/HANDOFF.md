@@ -4,6 +4,13 @@ Written 27 December 2026, evening. "Reported" means an earlier session said so a
 
 Note: this page is the b110 state. The older build-87 handoff text that `wip` (7adea2b1) carried was superseded and dropped in the consolidation merge (branch `consolidate-b110`).
 
+## Branch b114-consolidated (28 December 2026, not yet reviewed)
+
+- Heads merged: `origin/b113-fix-layout` (003c9266, repair action and network drives D-606), then `origin/b113-mp4-layout` (13ac9743, layout rewrite D-594/597/601/602/604/605), then `origin/b112-aac-fallback` (c9d07646, AAC last resort D-593/595/599). All conflicts were additive (decision index rows, this page).
+- Added here (D-607, not reviewed): `layout_state` now says "left in its old order: <reason>" (state `not supported`) for an index-first file whose data cannot be re-ordered (trimmed PCM D-605, unit limit D-602/D-604); `layout_repair.repair` skips it with code `old order`; a trimmed file with the index at the end still gets the index move. Tests: `tests/test_layout_state_old_order.py`.
+- NOT reviewed: the repair action after the fixes, the `layout_state` wiring. NOT RUN: full suite, a build, players/Plex, Codex review.
+- Next: the PCM to ALAC/FLAC rule (D-603, plan `/private/tmp/claude-501/s/905453578315/scratchpad/plan-pcm/PLAN.md`), help and guide text for it, then build 112 with `app_build=112`.
+
 ## Branch b113-mp4-layout (28 December 2026, not yet reviewed)
 
 - Web-optimised step now stores all tracks' samples in playing-time order (D-594, issue #747); `already_web_optimised` also checks it. Tests: `tests/test_mp4_layout_interleave.py`. NOT RUN: players/Plex, Codex review, the full suite.
@@ -23,6 +30,9 @@ Note: this page is the b110 state. The older build-87 handoff text that `wip` (7
 - Two-name files and all cloud files (placeholders, synced folders) are skipped and listed; cloud support is #750.
 - **App half built (Steps 5 to 7):** `src/apple/LayoutFix.swift` (decodes `MEEDYA_LAYOUT_SCAN` / `MEEDYA_LAYOUT_RESULT` with the run token; the sheet, result and stop sentences), `src/apple/LayoutFixSheet.swift` (the sheet), the `.layoutFix` queue kind (`QueueJobs.swift`, `QueueStore.swift` version 2, `QueuePane.swift`, `MacRemuxHelperApp.swift`: `addLayoutJob`, `fixLayout(of:)`, `chooseLayoutFix`), `DroppedFiles.scan(..., layout:)` (keeps cloud stubs, stays on one disk), `EngineCall.run(payload:)`. Jobs menu and row menu item "Fix Streaming Layout…". The check runs 25 files per worker call so "Checking 30 of 52…" moves and Cancel is quick. A cloud stub found in a folder is passed on under its own name (the worker names a stub "only in the cloud"); it is not mapped to the real name, which would not exist on disk. Also: `source_problem` in `remux_helper.py` names the real reason when a source cannot be used (replaces the one "Choose an MKV, MP4, M4V or MOV source file." sentence). Tests: `tests/test_layout_fix_app.py`, `tests/layout_fix_check.swift`, `LayoutLinesFormat` in `tests/test_worker_app_contract.py` (real worker lines through the Swift decoders), `tests/test_source_problem.py`, queue checks in `tests/queue_jobs_check.swift` and `tests/queue_store_check.swift`. User guide: "Fix Streaming Layout".
 - **NOT RUN:** the full test suite; Codex review (rule A6); the app windows on screen (the sheet, the menus and the queue row were only type-checked and source-checked); restoring a saved layout job through the app's own `QueuedRemux(restoring:)` (the saved-file side is tested); a very large folder; hard-linked files in the app; a real Plex or player check of a repaired file; any real cloud folder (no cloud support in this release, #750).
+
+- **29 Dec 2026, branch `b112-aac-fallback` (not yet reviewed, not built):** D-593 FFmpeg's built-in AAC encoder is the last resort after FDK and Apple's (fallback when `aac_at` is missing, and a one-time retry with a Run Log line when it fails); tests in `tests/test_aac_last_resort.py`. **D-595 (same branch, not yet reviewed):** AAC copies of quad, 4.0, 6.0 and 6.1 use the built-in encoder because Apple's (`aac_at`) empties speakers there (#748); tests in `tests/test_aac_apple_lossy_layouts.py`.
+- **28 Dec 2026, `b112-aac-fallback` (not yet reviewed):** D-599 round-3 fixes: the Apple-AAC layout list is re-checked after any mix-down (4.1 to 4.0) and octagonal is added; Run Log names the encoder(s) really used; dates of D-593/D-595 corrected to 28 Dec.
 
 ## Build 111 (28 December 2026) - read this first; older sections below are the b110 state
 
