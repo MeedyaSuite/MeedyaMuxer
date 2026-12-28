@@ -99,7 +99,8 @@ export MEEDYA_MEDIAINFO_BUILD=${MEEDYA_MEDIAINFO_BUILD:-$tool_builds/mi79}
 # The IAMF reference decoder.
 export MEEDYA_IAMFDEC_BUILD=${MEEDYA_IAMFDEC_BUILD:-$tool_builds/iamfdec-out}
 # The FDK encoder, which only the private Plus copy contains (D-333).
-export MEEDYA_FDK_BUILD=${MEEDYA_FDK_BUILD:-$tool_builds/fdk}
+# An MEEDYA_FDK_BUILD already set in the environment is used as it is; only when it is unset does the full Plus build folder become the default.
+export MEEDYA_FDK_BUILD=${MEEDYA_FDK_BUILD:-$tool_builds/plus-ffmpeg-full}
 # The environment words passed to the build; MKVToolNix only when the owner set it.
 build_env=("MEEDYA_MEDIAINFO_BUILD=$MEEDYA_MEDIAINFO_BUILD" "MEEDYA_IAMFDEC_BUILD=$MEEDYA_IAMFDEC_BUILD" "MEEDYA_FDK_BUILD=$MEEDYA_FDK_BUILD")
 # Add MKVToolNix when it is set and not empty.
@@ -142,6 +143,23 @@ if [[ -n "$dirty" ]]; then
 else
     # Say the checkout is clean.
     print -r -- "   The checkout is clean."
+fi
+# The private Plus FFmpeg folder must be complete BEFORE anything is built, or the run would fail late, after the normal app is already built and notarised.
+source "${0:A:h}/fdk_folder_check.zsh"
+# What is missing, if anything.
+fdk_missing=$(fdk_folder_missing "$MEEDYA_FDK_BUILD")
+# Something missing: a real run stops, a dry run warns.
+if [[ -n "$fdk_missing" ]]; then
+    # The plain message: what is missing and how to point at the right folder.
+    fdk_message="the private Plus FFmpeg folder $MEEDYA_FDK_BUILD is not complete: ${fdk_missing//$'\n'/; }. Build it with tools/build-plus-ffmpeg.zsh or set MEEDYA_FDK_BUILD to a complete folder (it needs ffmpeg-fdk, ffprobe-fdk and FDK Licenses, and ffmpeg-fdk must include libdvdcss)."
+    # Dry run: warn.
+    if [[ "$dry" == true ]]; then print -r -- "   WARNING: $fdk_message A real run would stop."
+    # Real run: stop.
+    else die "$fdk_message"; fi
+# Complete: say so.
+else
+    # Say which folder is used.
+    print -r -- "   The private Plus FFmpeg folder is complete: $MEEDYA_FDK_BUILD"
 fi
 # The Developer ID Application identity, found the way BuildApp.command finds it.
 sign_identity=${MEEDYA_SIGN_IDENTITY:-$("$security" find-identity -v -p codesigning | /usr/bin/awk '/"Developer ID Application:/ { print $2; exit }')}

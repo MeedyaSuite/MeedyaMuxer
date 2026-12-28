@@ -550,6 +550,8 @@ if [[ "$release_build" == false ]]; then
     if [[ -n "$fdk_build" ]]; then
         # FFmpeg built with the FDK AAC encoder.
         fdk_binary="$fdk_build/ffmpeg-fdk"
+        # The full Plus build (tools/build-plus-ffmpeg.zsh) keeps its programs in bin/; its licences stay beside bin/.
+        if [[ ! -x "$fdk_binary" && -x "$fdk_build/bin/ffmpeg-fdk" ]]; then fdk_binary="$fdk_build/bin/ffmpeg-fdk"; fi
         # Its licences.
         fdk_licenses="$fdk_build/FDK Licenses"
     # The full private Plus FFmpeg pair (every component, licence-restricted ones too; tools/build-plus-ffmpeg.zsh, D-499) when it has been built.
