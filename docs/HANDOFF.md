@@ -12,6 +12,8 @@ Note: this page is the b110 state. The older build-87 handoff text that `wip` (7
 - **D-603 built (28 Dec 2026, not reviewed):** 24-bit, 32-bit and float PCM is stored as ALAC (MP4/M4V/MOV; FLAC where ALAC has no such layout) or FLAC (MKV); 16-bit unchanged. Setting `deepPCMStorage` (app-wide) and per-file "Large uncompressed sound", job keys `deep_pcm` / `deepPCM` (`compress` default, `keep`). Joins stay PCM and convert in a last step (`store_joined_deep_pcm`). Eclipsa/IAMF copy stays 24-bit PCM. Code: `plain_copy.deep_pcm_form`, `remux_helper.plan_deep_pcm`. Tests: `tests/test_deep_pcm_storage.py`. Guide wording is in the D-603 file (USER_GUIDE.md/README not edited here: another branch).
 - **Step 6 NOT built (issue #753):** MP4/MOV with edit lists (hidden pictures, uneven sound edits) keep PCM with a Run Log reason. NOT RUN: build, players/Plex, Codex review, full suite.
 - Next: review D-603, then build 112 with `app_build=112`.
+- Docs (branch `b114-docs`, not yet reviewed): User Guide and README cover the Plex layout, Fix Streaming Layout, AAC order and rare layouts, long PCM, and the 24-bit rule (D-603 text marked `check against D-603 when merged`).
+- No CHANGELOG file exists, so the user-visible changes are in the guide's "New since build 111" line.
 
 ## Branch b113-mp4-layout (28 December 2026, not yet reviewed)
 
