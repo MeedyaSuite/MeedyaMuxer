@@ -39900,7 +39900,7 @@ def scene_picture(kind, root, pool, disc, wanted, number, folder, width):
         if not checked['ok']:
             raise ValueError(checked['problems'][0])
         pick = checked['resolved'][0]
-        name = 'scene-' + hashlib.sha1(f"{wanted['id']}|{wanted['angle']}|{wanted['expect']}".encode('utf-8')).hexdigest()[:16] + '.jpg'
+        name = 'scene-' + hashlib.sha1(f"{wanted['id']}|{wanted['angle']}|{wanted['expect']}".encode('utf-8'), usedforsecurity=False).hexdigest()[:16] + '.jpg'  # nosem: python.lang.security.insecure-hash-algorithms.insecure-hash-algorithm-sha1 (only makes a file name, not security)
         target = os.path.join(folder, name)
         disc_custom_path.copy_scene_head(kind, root, pick, head, disc)
         # The time of the picture: a second in, or the middle of a short scene.
@@ -40118,6 +40118,12 @@ def put_disc_palette(path, folder, palette, languages, say):
             command = [mkvmerge, '-o', made, '--no-subtitles', str(path)]
             for number, part in enumerate(parts):
                 pair = languages[number] if number < len(languages) else None
+                props = subs[number].get('properties') or {}
+                # mkvmerge marks every new track "default" unless told: the flags the track had are given back as they were.
+                command += ['--default-track-flag', '0:' + ('yes' if props.get('default_track') else 'no'),
+                            '--forced-display-flag', '0:' + ('yes' if props.get('forced_track') else 'no')]
+                if props.get('track_name'):
+                    command += ['--track-name', '0:' + props['track_name']]
                 command += (['--language', f'0:{pair[0]}'] if pair else []) + [part]
             # mkvmerge ends with status 1 for a warning (it warns that the old subtitle track had no index, which is why it is being replaced).
             chapter_save.run_tool(command, allowed=(0, 1))
