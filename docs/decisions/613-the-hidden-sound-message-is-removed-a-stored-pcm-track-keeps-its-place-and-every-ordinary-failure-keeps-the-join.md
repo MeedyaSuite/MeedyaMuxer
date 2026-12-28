@@ -13,6 +13,7 @@
 **Where:** `_remux` (the line removed), `sort_planned_audio`, `store_joined_deep_pcm` and `stored_failure_words` in `src/engine/remux_helper.py`; the "Sound an editor trimmed" paragraph of `docs/USER_GUIDE.md`; tests in `tests/test_deep_pcm_review613.py` (and `tests/test_deep_pcm_review612.py`, where the old assertions were removed).
 **Not done (listed, not changed):** a correct notice for hidden sound, which needs a detector that ignores encoder lead-in and the app's own Trim (issue #756); a file whose edit lists cannot be read still drops hidden sound silently in a plain copy, as in build 111 (issue #756).
 **Refines:** D-612, D-611.
+**Refined by:** D-614 (the guide's hidden-sound statements were partly false; D-614 holds).
 **Supersedes:** none. (Where the earlier decision says the hidden part is not kept and the Run Log says so, the "No hidden-sound message" and "Guide" paragraphs above are what holds.)
 
 **Issue:** [#739](https://github.com/MeedyaSuite/MeedyaMuxer/issues/739), [#753](https://github.com/MeedyaSuite/MeedyaMuxer/issues/753), [#756](https://github.com/MeedyaSuite/MeedyaMuxer/issues/756)
