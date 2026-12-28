@@ -523,3 +523,107 @@ def verify(before, after, extension, source_digests, output_digests, source_time
         if abs(shift - starts[0][1]) > TOLERANCE:
             # Name both tracks.
             raise RuntimeError(f'Track {number} moved against track {starts[0][0]}.')
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# D-603: 24-bit, 32-bit and float PCM is stored as ALAC (MP4, M4V, MOV) or FLAC (MKV), never as large uncompressed sound.
+# These are the pure rules; remux_helper.py runs the checks that need the file (gaps, peaks, exactness) and FFmpeg.
+# ---------------------------------------------------------------------------------------------------------------------
+
+# Codec names of uncompressed sound deeper than 16 bits: whole-number 24, 32 and 64 bit, and float of any size. The
+# optional planar suffix and byte order are ignored. Compiled once; the match is on the whole name.
+DEEP_PCM_NAME = re.compile(r'pcm_(?:[su](?:24|32|64)|f(?:16|24|32|64))(?:le|be)?(?:_planar)?(?:daud)?$')
+
+
+def is_deep_pcm(stream):
+    """True for uncompressed sound of more than 16 bits (whole number or float). False for 16-bit and 8-bit PCM, µ-law
+    and A-law, and for every compressed codec."""
+    # The codec name FFmpeg gave, '' when missing.
+    name = str(stream.get('codec_name') or '')
+    # Blu-ray and DVD sound states its depth in the sample format: anything but 16-bit is deep.
+    if name in DISC_PCM:
+        # s16 and s16p are the 16-bit formats; everything else (s32, s32p, ...) carries 20 or 24 bits.
+        return stream.get('sample_fmt') not in {'s16', 's16p'}
+    # Ordinary PCM is judged by the name alone.
+    return bool(DEEP_PCM_NAME.fullmatch(name))
+
+
+# The layouts ALAC can state (measured, FFmpeg 9.1). 5.1(side) and 5.0(side) come back named 5.1 and 5.0.
+ALAC_LAYOUTS = ('mono', 'stereo', '3.0', '4.0', '5.0', '5.1', '6.1(back)', '7.1(wide)')
+# The only rename allowed: the same speakers under the name ALAC writes (D-517).
+SIDE_RENAMES = {'5.1(side)': '5.1', '5.0(side)': '5.0'}
+# Both directions of the surround-label pairs, for the shared channelmap builder below.
+LAYOUT_ALIASES = {'5.1(side)': '5.1', '5.1': '5.1(side)', '5.0(side)': '5.0', '5.0': '5.0(side)'}
+
+
+def layout_alias_filter(layout, channels):
+    """The FFmpeg channelmap text that gives the same speakers the twin surround name (side and back swap), and that
+    twin's name; (None, None) when the layout has no twin. One builder for companions and for stored PCM."""
+    # The twin name, or None.
+    alias = LAYOUT_ALIASES.get(layout)
+    # No twin: nothing to build.
+    if alias is None:
+        return None, None
+    # Names of the two surround channels on each side of the swap.
+    side = '(side)' in layout
+    src_left, dst_left = ('SL', 'BL') if side else ('BL', 'SL')
+    src_right, dst_right = ('SR', 'BR') if side else ('BR', 'SR')
+    # The front channels are the same in both layouts.
+    mapping = ['FL-FL', 'FR-FR', 'FC-FC']
+    # A 6-channel layout also has the low-frequency channel.
+    if channels == 6:
+        mapping.append('LFE-LFE')
+    # The two surround channels.
+    mapping.extend((f'{src_left}-{dst_left}', f'{src_right}-{dst_right}'))
+    # Return the filter and the new name.
+    return f'channelmap=map={"|".join(mapping)}:channel_layout={alias}', alias
+
+
+def deep_pcm_form(stream, extension, flac_mp4_layouts, protected=False):
+    """Decide how a deep PCM track is stored. Returns (form, None), or (None, reason in plain words) when the track
+    must stay uncompressed. `form` has the keys of a companion target plus `codec`. `flac_mp4_layouts` is
+    remux_helper.FLAC_MP4_LAYOUTS (passed in because this module must not import it); `protected` is True for a
+    protected Auro-3D track, which may not be renamed. Pure: decodes nothing."""
+    # The facts of the track.
+    layout, channels = stream.get('channel_layout'), int(stream.get('channels') or 0)
+    rate = int(stream.get('sample_rate') or 0)
+    # The container's own name, for messages.
+    name = extension[1:].upper()
+    # Nothing is stated or nothing is known: no honest label can be written.
+    if not layout or layout == 'unknown' or not channels or not rate:
+        return None, 'its speaker layout or sample rate is not stated, so no label could be written honestly'
+    # More than eight channels fit neither ALAC nor FLAC.
+    if channels > 8:
+        return None, f'it has {channels} channels, and neither ALAC nor FLAC holds more than 8'
+    # 32-bit and float sound is stored at 24 bits (a 32-bit lossless copy would be larger than 24-bit PCM).
+    reduced = bool(re.fullmatch(r'pcm_(?:[su](?:32|64)|f\d+).*', str(stream.get('codec_name') or '')))
+
+    def build(codec, new_layout, filter_text, changes):
+        # ALAC takes planar 32-bit samples carrying 24 bits; FLAC takes interleaved 32-bit samples carrying 24.
+        return {'layout': new_layout, 'channels': channels, 'rate': rate, 'depth': 24,
+                'sample_format': 's32p' if codec == 'alac' else 's32', 'filter': filter_text,
+                'depth_reduced': reduced, 'changes': tuple(changes), 'apple_encoder': None, 'codec': codec,
+                'deep_pcm': True}
+
+    # The attempts, in order, for this container.
+    if extension in {'.mp4', '.m4v', '.mov'}:
+        # ALAC holding the speakers exactly as they are.
+        if layout in ALAC_LAYOUTS:
+            return build('alac', layout, '', ()), None
+        # ALAC with the same speakers under the name ALAC writes (not for a protected Auro-3D track).
+        if layout in SIDE_RENAMES and not protected:
+            text, alias = layout_alias_filter(layout, channels)
+            return build('alac', alias, text, (f'Speaker labels: {layout} → {alias}. Every channel is kept.',)), None
+        # MP4 (not MOV) may use FLAC where ALAC has no such layout and FLAC reads the layout back unchanged.
+        if extension != '.mov' and layout in flac_mp4_layouts.get(channels, ()):
+            return build('flac', layout, '', ()), None
+        # Say why it stays, with the way out.
+        why = f'ALAC{"" if extension == ".mov" else " and FLAC"} in {name} cannot state the layout {layout} without naming the speakers wrongly'
+        if layout in SIDE_RENAMES and protected:
+            why = f'storing it as ALAC would rename its speakers ({layout}), which protected Auro-3D sound does not allow'
+        return None, why + (', so it stays uncompressed. MKV keeps every layout' if not protected else '')
+    # MKV: FLAC keeps every layout of up to eight channels.
+    if extension == '.mkv':
+        return build('flac', layout, '', ()), None
+    # Nothing else can hold ALAC or FLAC here.
+    return None, f'{name} is not an output that stores sound this way'

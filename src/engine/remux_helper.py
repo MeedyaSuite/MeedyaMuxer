@@ -7812,7 +7812,8 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
           edited_chapters=None, replace_stereo_hints=False, stereoscopic=None, package_follows=False,
           audio_reencode=None, iamf_in_movie=None, make_chapter_pictures=True, picture_source=None,
           hide_bars_record=None, afd_record=None, afd_wanted=False, hide_bars_skipped=False, held_pictures=None, held_pictures_sidecar=False,
-          subtitles_stay_in_folder=False, subtitle_destination=None, package_publishes=False, approved_layouts=None):
+          subtitles_stay_in_folder=False, subtitle_destination=None, package_publishes=False, approved_layouts=None,
+          deep_pcm='compress', original_leaves=False):
     # Replacing the source in place: check it is still the same file.
     if replace_revision is not None:
         # Make the source a Path so the checks below can use its methods.
@@ -8192,6 +8193,25 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
     if any(aac_actions.values()) or any(item['codec'] == 'aac' for item in audio_reencode.values()):
         # Index 2 of the selected encoder is its layout table.
         layouts['aac'] = selected_aac_encoder()[2]
+    # 24-bit, 32-bit and float PCM is stored as ALAC or FLAC (D-603), unless the setting says keep it, the track is already
+    # being replaced or re-encoded, or the file has edit lists (the edit lists are carried only with the sound left as it is).
+    deep_forms = {}
+    # The job's own choice (a missing choice is the default; an unknown word is refused).
+    deep_choice = deep_pcm_choice(deep_pcm)
+    if deep_choice == 'compress':
+        # Sound tracks this plan may convert: not excluded, not a chapter track, not already replaced or re-encoded.
+        deep_candidates = [stream for stream in before['streams']
+                           if stream['codec_type'] == 'audio' and plain_copy.is_deep_pcm(stream)
+                           and stream['index'] not in excluded | chapter_indices | cover_indices
+                           and stream['index'] not in audio_reencode and stream['index'] not in alac_replacements]
+        # Edit lists on this file's pictures or on a sound track are written back only for sound left as it is.
+        if deep_candidates and (hiding or any(track['kind'] == 'sound' and track['track'] in {s['index'] for s in deep_candidates}
+                                              for track in uneven)):
+            for stream in deep_candidates:
+                report(deep_pcm_kept_line(stream, 'the file has edit lists (a trimmed or hidden part) that are only kept with the sound left as it is'))
+        elif deep_candidates:
+            deep_forms = plan_deep_pcm(source, before, deep_candidates, extension, deep_choice,
+                                       original_leaves or replace_revision is not None, report)
     # The output plan: (stream, new codec or None, replaces the original) in output order.
     planned = []
     # Encoding parameters for planned entries, by position in the plan.
@@ -8272,8 +8292,14 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
             raise ValueError('This spatial audio needs a rendered mix before a companion can be created.')
         # Keep the original track unless the AAC action replaces it.
         if action != 'replace':
-            # Add it to the plan.
-            planned.append((stream, None, False))
+            # Deep PCM is stored as ALAC or FLAC in the original's place (D-603); everything else is kept as it is.
+            if stream_index in deep_forms:
+                # The plan position's parameters, then the replacing entry.
+                targets[len(planned)] = deep_forms[stream_index]
+                planned.append((stream, deep_forms[stream_index]['codec'], True))
+            else:
+                # Add it to the plan.
+                planned.append((stream, None, False))
         # FLAC goes before ALAC, so a track's exact copy sits before its relabelled one (D-109).
         # Go through the companion kinds in output order.
         for codec, selected in (('aac', action), ('flac', add_flac), ('alac', add_alac)):
@@ -8287,6 +8313,12 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
             if reason:
                 # Refuse and name the track as the user counts it.
                 raise ValueError(f'Track {stream_index + 1}: {reason}')
+            # The original is already stored in this very format and layout (D-603): a second copy would be the same sound twice.
+            held = deep_forms.get(stream_index)
+            if held and codec == held['codec'] and target['layout'] == held['layout'] and target['rate'] == held['rate']:
+                # Say so, and go to the next kind.
+                report(f'Track {stream_index + 1} is already stored as {codec.upper()}, so no second {codec.upper()} copy is made.')
+                continue
             # Auro-3D sound needs a check before a copy.
             if holds_auro(stream) and (blocker := auro_copy_blocker(stream, codec, target)):
                 # Refuse with the blocker.
@@ -9097,6 +9129,11 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
             source_tags = user_tags(stream)
             # A re-encoded track's name must not go on saying the old format or rate.
             reencoding = bool(codec) and targets[index].get('reencode', False)
+            # Deep PCM stored as ALAC or FLAC: the name keeps everything but the words PCM or LPCM (D-603).
+            if codec and targets[index].get('deep_pcm'):
+                for key in ('title', 'handler_name', 'name'):
+                    if key in source_tags:
+                        source_tags[key] = stored_pcm_title(source_tags[key], codec)
             if reencoding:
                 for key in ('title', 'handler_name', 'name'):
                     if key in source_tags:
@@ -9218,7 +9255,7 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
             # Flags (default, forced, ...) joined with '+', in FFmpeg's own notation.
             flags = '+'.join(k for k, v in predicted.get('disposition', {}).items() if v)
             # A re-encoded track must not keep the original's size and bit rate statistics.
-            if codec and targets[index].get('reencode'):
+            if codec and (targets[index].get('reencode') or targets[index].get('deep_pcm')):
                 command.extend(option for key in stream.get('tags', {}) if STATISTIC_TAG.fullmatch(key)
                                for option in (f'-metadata:s:{index}', f'{key}='))
             # Set the disposition; '0' means no flag.
@@ -10304,8 +10341,8 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
                     raise ValueError('The AC-3 stereo matrix flag could not be verified.')
             # ALAC or FLAC companions are proved lossless by comparing decoded PCM (raw sound samples).
             elif codec in {'alac', 'flac'}:
-                # Tell the user which companion is being compared; decoding can take a while on a long track.
-                report(f'Comparing decoded PCM for the {codec.upper()} companion to track {original["index"] + 1}…')
+                # Tell the user which track is being compared; decoding can take a while on a long track.
+                report(f'Comparing decoded PCM for the {codec.upper()} {"track" if targets[index].get("deep_pcm") else "companion"} to track {original["index"] + 1}…')
                 # The target parameters of this companion.
                 target = targets[index]
                 # PCM codec to compare in: reduced depth if the bit depth was reduced, else 32-bit.
@@ -10327,10 +10364,18 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
                     ' through the same mix' if target['filter'] else '')
                 # The layout name for the message.
                 shown = '7.1 wide' if target['layout'] == '7.1(wide)' else target['layout']
-                # Tell the user the result of the comparison.
-                report(f'Track {original["index"] + 1} → {codec.upper()} companion, {shown}, '
-                       f'{target["rate"] / 1000:g} kHz, {target["depth"]}-bit. Encoder: '
-                       f'{companion_encoder(codec, target)}. Decoded samples match the source{how}.')
+                # Stored (not added): say what was stored and whether it is exact (D-603).
+                if target.get('deep_pcm'):
+                    # Name the source format in words and whether 24 bits hold it exactly.
+                    report(f'Track {original["index"] + 1}: {original.get("codec_name", "PCM").upper()} sound stored as {codec.upper()}, '
+                           f'{shown}, {target["rate"] / 1000:g} kHz, {target["depth"]}-bit'
+                           f'{"" if target.get("exact", True) else ", rounded to 24 bits"}. Encoder: {companion_encoder(codec, target)}. '
+                           f'Decoded samples match the source{how}{"" if target.get("exact", True) else " rounded the same way"}.')
+                else:
+                    # Tell the user the result of the comparison.
+                    report(f'Track {original["index"] + 1} → {codec.upper()} companion, {shown}, '
+                           f'{target["rate"] / 1000:g} kHz, {target["depth"]}-bit. Encoder: '
+                           f'{companion_encoder(codec, target)}. Decoded samples match the source{how}.')
             # H.264 with setup data removed: both sides go through the same filter and are compared.
             elif remove_added_setup and original.get('codec_name') == 'h264':
                 # The same for H.264: both sides go through the filter, and the output holds none of the units.
@@ -14369,7 +14414,7 @@ def plan_mp4_fallbacks(source, before, planned, streams, confirm, languages=None
     audio = {i: stream for i, stream in enumerate(streams) if stream['codec_type'] == 'audio'}
     # Original tracks that stay (not re-encoded, or an ALAC being replaced), by source stream index -> output number.
     originals = {track['index']: i for i, (track, codec, replace) in enumerate(planned)
-                 if i in audio and (not codec or (codec == 'alac' and replace))}
+                 if i in audio and (not codec or (codec == 'alac' and replace) or (codec == 'flac' and replace))}
     # Language and role of each audio track, so only equal roles are linked.
     roles = {i: audio_language_and_role(planned[i][0]) for i in audio}
     # Which kind each kind falls back to: lossless or spatial to a more widely playable one, down to AAC.
@@ -15509,26 +15554,13 @@ def companion_parameters(track, codec, layouts, speaker_fallback=None):
     # Otherwise, if the encoder lists layouts and does not accept the source layout, a substitute is needed.
     elif layouts and layout not in layouts:
         # These pairs differ only in where the two surround channels are labelled.
-        # Equivalent layouts that differ only by the surround label (side or back); each maps to its twin.
-        aliases = {'5.1(side)': '5.1', '5.1': '5.1(side)', '5.0(side)': '5.0', '5.0': '5.0(side)'}
-        # Look up the twin layout; None when there is none.
-        alias = aliases.get(layout)
+        # Equivalent layouts that differ only by the surround label (side or back); each maps to its twin (one shared table and
+        # filter builder in plain_copy, also used for stored PCM, D-603).
+        alias = plain_copy.LAYOUT_ALIASES.get(layout)
         # When the encoder supports the twin layout, a pure relabel keeps every channel.
         if alias in layouts:
-            # Pick source and destination names for the left surround channel depending on which direction the relabel goes.
-            src_left, dst_left = ('SL', 'BL') if '(side)' in layout else ('BL', 'SL')
-            # The same for the right surround channel.
-            src_right, dst_right = ('SR', 'BR') if '(side)' in layout else ('BR', 'SR')
-            # Front channels are identical in both layouts.
-            mapping = ['FL-FL', 'FR-FR', 'FC-FC']
-            # A 6-channel layout also has a low-frequency (subwoofer) channel.
-            if channels == 6:
-                # Add the LFE channel to the map.
-                mapping.append('LFE-LFE')
-            # Add the two surround mappings, written 'source-destination'.
-            mapping.extend((f'{src_left}-{dst_left}', f'{src_right}-{dst_right}'))
-            # Join the mapping with '|' (the filter's separator) into one channelmap filter.
-            filters.append(f'channelmap=map={"|".join(mapping)}:channel_layout={alias}')
+            # The channelmap filter that swaps the two surround labels and keeps every channel.
+            filters.append(plain_copy.layout_alias_filter(layout, channels)[0])
             # Report the twin layout from now on.
             layout = alias
         # No twin is available, so the audio has to be mixed down.
@@ -15648,6 +15680,153 @@ def companion_parameters(track, codec, layouts, speaker_fallback=None):
             # The filter chain is the filters joined with commas; depth_reduced says whether precision was lost; changes is frozen as a tuple.
             'filter': ','.join(filters), 'depth_reduced': bool(source_depth > depth), 'changes': tuple(changes),
             'apple_encoder': apple_encoder, **({'aac_encoder': 'aac'} if builtin_instead else {})}, None
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# D-603: 24-bit, 32-bit and float PCM is stored as ALAC (MP4, M4V, MOV) or FLAC (MKV). The checks below decide, track by
+# track, whether that can be done without losing anything, and say why in the Run Log when a track stays uncompressed.
+# ---------------------------------------------------------------------------------------------------------------------
+
+# The two choices of the setting "Large uncompressed sound (24-bit and above)": the owner's rule, or leave PCM as it is.
+DEEP_PCM_CHOICES = ('compress', 'keep')
+# The default when a job names nothing (D-518: per-file choice, then Settings, then this).
+DEFAULT_DEEP_PCM = 'compress'
+
+
+def deep_pcm_choice(value):
+    """The job's choice of what to do with 24-bit and deeper PCM. None means the default; an unknown word is refused."""
+    # A missing key means the default.
+    if value is None:
+        return DEFAULT_DEEP_PCM
+    # Only the two known words are valid.
+    if value not in DEEP_PCM_CHOICES:
+        raise ValueError(f'Unknown choice for large uncompressed sound: {value!r}.')
+    return value
+
+
+# The words PCM or LPCM in a track name (a name that says the old format must not go on saying it).
+PCM_WORD = re.compile(r'(?<![A-Za-z0-9])L?PCM(?![A-Za-z])', re.I)
+
+
+def stored_pcm_title(text, codec):
+    """A track name after deep PCM was stored as ALAC or FLAC: the words PCM and LPCM become the new format's name; a name
+    that does not say PCM is returned unchanged."""
+    # Nothing to change.
+    if not text or not PCM_WORD.search(text):
+        return text
+    # ALAC or FLAC in capitals, as the app names them elsewhere.
+    return PCM_WORD.sub(codec.upper(), text)
+
+
+def peak_above_full_scale(path, index):
+    """True when float sound of this track goes above full scale (0 dB), which a whole-number format would clip for good.
+    Reads the whole track once with FFmpeg's astats. Raises ValueError when the level cannot be read."""
+    # astats prints its overall figures to the log (level info); the program's own banner is hidden.
+    result = subprocess.run([tool('ffmpeg'), '-hide_banner', '-nostdin', '-v', 'info', '-i', str(path), '-map', f'0:{index}',
+                             '-af', 'astats=measure_perchannel=none:measure_overall=Peak_level', '-f', 'null', '-'],
+                            capture_output=True, text=True)
+    # The overall peak line reads "Peak level dB: -3.2" (or "-inf" for silence).
+    found = re.findall(r'Peak level dB: (-?[\d.]+|-inf|inf)', result.stderr)
+    # No figure: the level could not be read, so the track is kept as it is.
+    if result.returncode or not found:
+        raise ValueError('the sound level could not be read')
+    # The last figure is the overall one; anything above a hair over 0 dB would be clipped.
+    return float(found[-1]) > 0.0001
+
+
+def exact_at_24_bits(path, index):
+    """True when the 32-bit or float sound of this track holds nothing finer than 24 bits, so storing it at 24 bits loses
+    nothing. Compares the decoded sound with the same sound rounded down to 24 bits (the same cut ALAC and FLAC make)."""
+    # The sound as it is, decoded to 64-bit float (which holds every 32-bit sample exactly).
+    whole = decoded_pcm_hash(path, index, 'pcm_f64le')
+    # The sound after rounding each sample down to a multiple of 2^-23: multiply, floor, divide back.
+    rounded = decoded_pcm_hash(path, index, 'pcm_f64le', 'aeval=exprs=floor(val(ch)*8388608)/8388608:channel_layout=same')
+    # Equal hashes mean the rounding changed nothing.
+    return whole == rounded
+
+
+# The sentence the Run Log gives for a track that stays uncompressed.
+def deep_pcm_kept_line(stream, reason):
+    # Plain words, the track counted from 1.
+    return f'Track {stream["index"] + 1}: the {stream.get("codec_name", "PCM").upper()} sound is kept uncompressed, because {reason}.'
+
+
+def plan_deep_pcm(source, movie, tracks, extension, setting, original_leaves, report, protected=None):
+    """Decide how each deep PCM sound track of `tracks` is stored. Returns {stream index: form} for the tracks that become
+    ALAC or FLAC (the form is plain_copy.deep_pcm_form's, plus 'exact' and 'unstated'); every other track stays PCM and
+    its reason goes to the Run Log. `setting` is 'compress' or 'keep'; `original_leaves` is True when the job replaces the
+    original or moves it to the Trash (a rounded copy is then not allowed). `protected(track)` says whether a track is
+    protected Auro-3D (defaults to the app's own check). Reads the source with FFmpeg only for the tracks concerned."""
+    # Keep: nothing is converted, nothing is said.
+    if deep_pcm_choice(setting) == 'keep':
+        return {}
+    # Other outputs than these three cannot hold the new formats.
+    if extension not in {'.mkv', '.mp4', '.m4v', '.mov'}:
+        return {}
+    # The result.
+    forms = {}
+    # Only deep PCM sound tracks.
+    for stream in tracks:
+        # Skip everything that is not deep PCM sound.
+        if stream.get('codec_type') != 'audio' or not plain_copy.is_deep_pcm(stream):
+            continue
+        # A copy of the track's facts that this function may complete (the original stays untouched).
+        track = dict(stream)
+        # The channel count.
+        channels = int(track.get('channels') or 0)
+        # A track that states no speakers gets the usual layout for its channel count (mono, stereo, 5.0, 5.1, 7.1: as a
+        # player would guess today).
+        unstated = not track.get('channel_layout') or track.get('channel_layout') == 'unknown'
+        if unstated:
+            # The usual layout for the channel count; none for 3, 4, 7 or more than 8 channels.
+            usual = {1: 'mono', 2: 'stereo', **PCM_UNSTATED_MEANS}.get(channels)
+            track['channel_layout'] = usual
+        # A track already protected as Auro-3D is not renamed (D-012).
+        shield = protected or holds_auro
+        # The way to store it, first without any rename of a protected track.
+        form, reason = plain_copy.deep_pcm_form(track, extension, FLAC_MP4_LAYOUTS)
+        # A rename of the speakers: only now ask whether the track is protected Auro-3D (the examination takes time).
+        if form and form['changes']:
+            # Examine this track for Auro-3D, then ask again with the answer.
+            detect_auro(Path(source).name, source, movie, [stream], lambda text: None)
+            if shield(stream):
+                form, reason = plain_copy.deep_pcm_form(track, extension, FLAC_MP4_LAYOUTS, protected=True)
+        # Cannot be stored: say why and keep it.
+        if form is None:
+            report(deep_pcm_kept_line(stream, reason))
+            continue
+        try:
+            # Sound with a gap or an overlap would be pulled together by an encoder: keep it (the join steps place sound later).
+            verify_contiguous_audio(source, stream)
+            # Float sound above full scale would be clipped for good.
+            if str(stream.get('codec_name', '')).startswith('pcm_f') and peak_above_full_scale(source, stream['index']):
+                report(deep_pcm_kept_line(stream, 'it goes above full scale, and ALAC and FLAC would cut off the loud parts for good'))
+                continue
+            # 32-bit and float sound that is not exact at 24 bits.
+            if form['depth_reduced']:
+                exact = exact_at_24_bits(source, stream['index'])
+                # Never lose the only good copy.
+                if not exact and original_leaves:
+                    report(deep_pcm_kept_line(stream, 'storing it at 24 bits would round it, and this job replaces the original or moves it to the Trash'))
+                    continue
+                # Not exact: round both sides by the same cut, so the copy can be compared with the source (D-603).
+                if not exact:
+                    cut = 'aeval=exprs=floor(val(ch)*8388608)/8388608:channel_layout=same'
+                    form['filter'] = ','.join(part for part in (form['filter'], cut) if part)
+                form['exact'] = exact
+            else:
+                form['exact'] = True
+        except ValueError as problem:
+            # A gap (or an unreadable level): keep the track and say why.
+            report(deep_pcm_kept_line(stream, f'its sound cannot be stored this way safely ({str(problem).rstrip(".")})'))
+            continue
+        # A track that states no layout: tell FFmpeg its usual layout by position, so the label written is honest.
+        form['unstated'] = unstated
+        if unstated:
+            positions = '|'.join(str(number) for number in range(channels))
+            form['filter'] = ','.join(part for part in (f'channelmap=map={positions}:channel_layout={form["layout"]}', form['filter']) if part)
+        forms[stream['index']] = form
+    return forms
 
 
 # Offer ALAC companions with explicit approval for any playback parameter change.
