@@ -18,6 +18,9 @@ APP_FILES = ('MacRemuxHelperApp.swift', 'QueueOptions.swift', 'QueueInspection.s
 # The Look Up & Tag window and the cover picture row (J16, J17), kept on their own line so a change elsewhere does not clash.
 APP_FILES = APP_FILES + ('EngineLines.swift', 'EngineCall.swift', 'CoverRules.swift', 'CoverPicture.swift', 'LookUpModel.swift', 'LookUpSession.swift', 'LookUpWindow.swift')
 
+# Fix Streaming Layout (D-596): the rules and the confirmation sheet.
+APP_FILES = APP_FILES + ('LayoutFix.swift',)
+
 
 def app_source() -> str:
     """Return the text of the app file and every file split out of it, joined with newlines."""
