@@ -3184,6 +3184,61 @@ def _sample_sizes(table, handler):
     return [constant] * count, None
 
 
+# One short digest of the sample-description number (the stsc third column) that every sample of a track uses, after
+# the 'stsc' rows and chunk count are expanded to one number per sample (D-602). Regrouping samples into other chunks
+# changes the rows but not this meaning; a sample that now names another description changes it. Runs of equal numbers are
+# joined as they are read, so a file with millions of samples costs a few rows of memory. Inputs: the rows (first chunk,
+# samples per chunk, description), the number of chunks, the number of samples. Output: hex text.
+def _description_digest(runs, chunk_count, sample_count):
+    """A digest of the description number of each sample, independent of how samples are grouped into chunks."""
+    # hashlib is imported here because only this code needs it.
+    import hashlib
+    # The running digest.
+    digest = hashlib.sha256()
+    # The run being built: its description number and how many samples so far.
+    current, many = None, 0
+    # The row in force and the samples placed so far.
+    row, sample = 0, 0
+    # Each chunk, numbered from 1.
+    for number in range(1, chunk_count + 1):
+        # Move to the last row that starts at or before this chunk.
+        while row + 1 < len(runs) and runs[row + 1][0] <= number:
+            # The next row is in force.
+            row += 1
+        # No row covers this chunk.
+        if not runs or runs[row][0] > number:
+            # Message shown to the user.
+            raise ValueError('The sample tables disagree.')
+        # Samples in this chunk, cut at the last sample.
+        per = min(runs[row][1], sample_count - sample)
+        # Nothing more to place.
+        if per <= 0:
+            # Done.
+            break
+        # The same number as the run before: make it longer.
+        if runs[row][2] == current:
+            # Longer.
+            many += per
+        # Otherwise close the run and start a new one.
+        else:
+            # Close the old run.
+            if current is not None:
+                # Feed it in.
+                digest.update(f'{current}:{many};'.encode())
+            # Start the new one.
+            current, many = runs[row][2], per
+        # Next chunk starts with the next sample.
+        sample += per
+    # Close the last run.
+    if current is not None:
+        # Feed it in.
+        digest.update(f'{current}:{many};'.encode())
+    # The samples placed, so a short table differs from a full one.
+    digest.update(f'n{sample}'.encode())
+    # Hex text.
+    return digest.hexdigest()
+
+
 # Fingerprint every track of a file: its sample sizes and one SHA-256 digest of all its sample bytes, read through the
 # chunk offsets. Used to prove that moving the index changed no sample. Raises ValueError for compact sizes, samples
 # outside the file or tables that disagree.
@@ -3238,8 +3293,8 @@ def _digest_tracks(path):
             if sample != len(sizes):
                 # Message shown to the user.
                 raise ValueError('The sample tables disagree.')
-            # Keep this track's sizes and digest.
-            result.append((sizes, digest.hexdigest()))
+            # Keep this track's sizes, its digest and the digest of the description number of every sample (D-602).
+            result.append((sizes, digest.hexdigest(), _description_digest(runs, len(chunks), len(sizes))))
     # Hand back the list.
     return result
 
