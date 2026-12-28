@@ -4,6 +4,15 @@ Written 27 December 2026, evening. "Reported" means an earlier session said so a
 
 Note: this page is the b110 state. The older build-87 handoff text that `wip` (7adea2b1) carried was superseded and dropped in the consolidation merge (branch `consolidate-b110`).
 
+## Build 111 (28 December 2026) - read this first; older sections below are the b110 state
+
+- **Made, notarised and stapled, NOT YET VERIFIED:** version 0.38.0 build 111, from branch `b111-build-final` (`b111-fixes` `1317373c` plus the one-line `app_build=111`). Normal app `build/test/MeedyaMuxer.app` and private Plus `build/test/MeedyaMuxerPlus.app` in the main checkout (build 110 is in `build/test/build110/`). The Plus copy is never published (D-333).
+- **Checked on the finished apps:** `codesign --verify --deep --strict`, `spctl` ("Notarized Developer ID") and `stapler validate` pass on both; `CFBundleVersion` 111; no `__pycache__` (also after a `python3 -B` import of `remux_helper`); all listed helpers present, Plus also has `ffmpeg-fdk` and `ffprobe-fdk`.
+- **DMG:** `build/release/MeedyaMuxer-0.38.0-build111-macOS-arm64.dmg` (54 MB) inside the build worktree `.claude/worktrees/b111-build-final`, not in `build/test/`. Signed, notarised, stapled; holds the normal app only (no FDK content). Not published.
+- **Fixes in this build (Opus review, clean after fixes):** S1 to S4; the smaller findings are in issue #745.
+- **NOT RUN:** playing on players, TVs or Plex; Codex cross-review (rule A6); real-window checks of the app; the full test suite on the final code (it last ran before these fixes).
+- **Next:** the owner tries build 111; then Codex review; then the questions below. Publish only when asked.
+
 ## Summary
 
 - **Build 110 WAS MADE on 28 December 2026** (not yet verified; no Codex review) from branch `b110-build-final` (`consolidate-b110` `373dfd12` plus the one-line `app_build=110`). Normal and private Plus apps are in the main checkout's `build/test/` (build 109 moved to `build/test/build109/`); both notarised and stapled; codesign, spctl, stapler, `CFBundleVersion` 110 (0.38.0), no `__pycache__` and a 90-module worker import all checked. NOT RUN: players/TVs/Plex, the Codex review, real-window checks of the app. The older text below on this page about build 110 not yet made is superseded.
