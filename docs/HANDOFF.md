@@ -6,7 +6,7 @@ Note: this page is the b110 state. The older build-87 handoff text that `wip` (7
 
 ## Summary
 
-- **Build 110 has NOT been made yet.** The notarisation profile `MWBMPartners-Notary` was missing when it was tried. The owner must re-create it themselves (see "Resume here").
+- **Build 110 WAS MADE on 28 December 2026** (not yet verified; no Codex review) from branch `b110-build-final` (`consolidate-b110` `373dfd12` plus the one-line `app_build=110`). Normal and private Plus apps are in the main checkout's `build/test/` (build 109 moved to `build/test/build109/`); both notarised and stapled; codesign, spctl, stapler, `CFBundleVersion` 110 (0.38.0), no `__pycache__` and a 90-module worker import all checked. NOT RUN: players/TVs/Plex, the Codex review, real-window checks of the app. The older text below on this page about build 110 not yet made is superseded.
 - **Code for build 110:** branch `b110-int` at `cddbbee8` or later (this page was added on top of it). It holds the worker work W1-W5, the join fixes J1 to J6, the app work A1 to A6 and three rounds of review fixes (D-560 to D-582).
 - **Build branch:** `b110-test-build` at `45cdecf4` has `app_build=110` and an older recipe, but is based on the OLDER `053cce66`. It must be rebuilt on the current `b110-int` head before the build.
 - **Newest published build: 88** (0.36.1), an alpha pre-release. Nothing later has been published, tagged or merged into a protected branch.
