@@ -3,12 +3,20 @@
 # Test framework: https://docs.python.org/3/library/unittest.html
 
 """layout_state names the layout of a file; repair() fixes a bad one losslessly, leaves a fine one alone and refuses the rest."""
+# builtins is patched to prove a placeholder is never opened.
+import builtins
+# os sets a scratch home and reads file facts.
+import os
+# stat gives the file flags.
+import stat
 # struct packs the hand-made boxes.
 import struct
 # sys sets the import path.
 import sys
 # unittest is the test framework.
 import unittest
+# tempfile makes the scratch home.
+import tempfile
 # Path builds file paths.
 from pathlib import Path
 # patch replaces a function for one test.
@@ -18,8 +26,14 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / 'src' / 'engine'))
 sys.path.insert(0, str(ROOT / 'tests'))
+import file_claims  # noqa: E402
+import job_control  # noqa: E402
+import layout_repair  # noqa: E402
 import layout_repair_fixtures as fixtures  # noqa: E402
 import mp4_edits  # noqa: E402
+import mp4_layout_probe as probe  # noqa: E402
+import video_preservation  # noqa: E402
+from test_mp4_layout_interleave import picture_and_sound  # noqa: E402
 
 
 # What layout_state says for each kind of file.
@@ -74,6 +88,210 @@ class LayoutStateTests(unittest.TestCase):
         before = self.files.spread.read_bytes()
         mp4_edits.layout_state(self.files.spread)
         self.assertEqual(self.files.spread.read_bytes(), before)
+
+
+# Everything repair() does and refuses, on real small files in scratch folders.
+@unittest.skipUnless(fixtures.READY, 'FFmpeg with x264 is needed')
+class RepairTests(unittest.TestCase):
+    # The shared files.
+    @classmethod
+    def setUpClass(cls):
+        cls.files = fixtures.Files()
+
+    # Remove them.
+    @classmethod
+    def tearDownClass(cls):
+        cls.files.close()
+
+    # A scratch home (so claims never touch the real one) and a list of what repair said.
+    def setUp(self):
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        patched = patch.dict(os.environ, {'HOME': scratch.name})
+        patched.start()
+        self.addCleanup(patched.stop)
+        self.said = []
+
+    # Names beside a file, to prove nothing is left behind.
+    def names(self, path):
+        return sorted(item.name for item in Path(path).parent.iterdir())
+
+    # A bad file is fixed: same samples, same time, same permissions, nothing left behind.
+    def test_a_file_with_the_index_at_the_end_is_fixed_losslessly(self):
+        path = self.files.copy(self.files.tail)
+        os.utime(path, ns=(1_600_000_000_000_000_000, 1_600_000_000_000_000_000))
+        os.chmod(path, 0o640)
+        samples = probe.sample_hashes(path)
+        mixed = picture_and_sound(path)
+        result = layout_repair.repair(path, self.said.append)
+        self.assertEqual(result.state, 'fixed', result)
+        self.assertEqual(probe.top_kinds(path)[:2], ['ftyp', 'moov'])
+        self.assertEqual(mp4_edits.layout_state(path)[0], 'fine')
+        self.assertEqual(probe.sample_hashes(path), samples)
+        self.assertEqual(picture_and_sound(path), mixed)
+        self.assertEqual(os.stat(path).st_mtime_ns, 1_600_000_000_000_000_000)
+        self.assertEqual(stat.S_IMODE(os.stat(path).st_mode), 0o640)
+        self.assertEqual(self.names(path), [path.name])
+
+    # The spread case (index first, data far away) is fixed too.
+    def test_a_file_with_spread_data_is_fixed(self):
+        path = self.files.copy(self.files.spread)
+        samples = probe.sample_hashes(path)
+        self.assertEqual(layout_repair.repair(path, self.said.append).state, 'fixed')
+        self.assertEqual(mp4_edits.layout_state(path)[0], 'fine')
+        self.assertEqual(probe.sample_hashes(path), samples)
+
+    # A fine file is not rewritten: the same file (inode) and bytes.
+    def test_a_fine_file_is_left_alone(self):
+        path = self.files.copy(self.files.fine)
+        before, data = os.stat(path), path.read_bytes()
+        self.assertEqual(layout_repair.repair(path, self.said.append).state, 'fine')
+        self.assertEqual(os.stat(path).st_ino, before.st_ino)
+        self.assertEqual(path.read_bytes(), data)
+
+    # A file the code cannot judge is left alone and not called fine.
+    def test_a_file_that_cannot_be_judged_is_skipped_not_fine(self):
+        path = self.files.copy(self.files.fine)
+        with patch.object(mp4_edits, '_layout_tracks', side_effect=ValueError('unusual')):
+            result = layout_repair.repair(path, self.said.append)
+        self.assertEqual((result.state, result.code), ('skipped', 'cannot tell'))
+
+    # Not enough room: failed, original untouched.
+    def test_no_room_fails_and_changes_nothing(self):
+        path = self.files.copy(self.files.tail)
+        data = path.read_bytes()
+        result = layout_repair.repair(path, self.said.append, free_bytes=0)
+        self.assertEqual(result.state, 'failed')
+        self.assertIn('free', result.reason)
+        self.assertEqual(path.read_bytes(), data)
+        self.assertEqual(self.names(path), [path.name])
+
+    # A copy that fails the sample comparison is thrown away.
+    def test_a_failed_comparison_keeps_the_original(self):
+        path = self.files.copy(self.files.tail)
+        data = path.read_bytes()
+        with patch.object(mp4_edits, '_check_fast_start', side_effect=ValueError('the samples differ')):
+            result = layout_repair.repair(path, self.said.append)
+        self.assertEqual(result.state, 'failed')
+        self.assertIn('samples differ', result.reason)
+        self.assertEqual(path.read_bytes(), data)
+        self.assertEqual(self.names(path), [path.name])
+
+    # When the time-ordered writer refuses and the old move leaves the problem, the copy is thrown away.
+    def test_a_refused_time_ordered_writer_that_leaves_the_problem_keeps_the_original(self):
+        path = self.files.copy(self.files.spread)
+        data = path.read_bytes()
+        with patch.object(mp4_edits, '_write_time_ordered', side_effect=ValueError('unusual tables')):
+            result = layout_repair.repair(path, self.said.append)
+        self.assertEqual(result.state, 'failed')
+        self.assertEqual(path.read_bytes(), data)
+        self.assertEqual(self.names(path), [path.name])
+
+    # The file changed while the copy was being made: nothing is replaced.
+    def test_a_change_during_the_rewrite_keeps_the_original(self):
+        path = self.files.copy(self.files.tail)
+        real = mp4_edits.make_fast_start
+
+        # Make the file differ right after the rewrite, as another program saving to it would.
+        def changing(source, target, *arguments, **keywords):
+            written = real(source, target, *arguments, **keywords)
+            with open(source, 'ab') as file:
+                file.write(b'\0')
+            return written
+        with patch.object(mp4_edits, 'make_fast_start', changing):
+            result = layout_repair.repair(path, self.said.append)
+        self.assertEqual(result.state, 'failed')
+        self.assertIn('changed while', result.reason)
+        self.assertEqual(self.names(path), [path.name])
+
+    # Files with two names are skipped.
+    def test_a_hard_link_is_skipped(self):
+        path = self.files.copy(self.files.tail)
+        other = path.with_name('other-name.mp4')
+        os.link(path, other)
+        data = path.read_bytes()
+        result = layout_repair.repair(path, self.said.append)
+        self.assertEqual((result.state, result.code), ('skipped', 'hard link'))
+        self.assertIn('two names', result.reason)
+        self.assertEqual(path.read_bytes(), data)
+
+    # A Finder-locked file is skipped.
+    def test_a_locked_file_is_skipped(self):
+        path = self.files.copy(self.files.tail)
+        os.chflags(path, stat.UF_IMMUTABLE)
+        self.addCleanup(lambda: os.chflags(path, 0))
+        self.assertEqual(layout_repair.repair(path, self.said.append).code, 'locked')
+
+    # A folder that cannot be written to is skipped.
+    def test_an_unwritable_folder_is_skipped(self):
+        path = self.files.copy(self.files.tail)
+        os.chmod(path.parent, 0o500)
+        self.addCleanup(lambda: os.chmod(path.parent, 0o700))
+        self.assertEqual(layout_repair.repair(path, self.said.append).code, 'not writable')
+
+    # A link is skipped, and so are hidden names, leftovers, other types and folders.
+    def test_links_hidden_names_and_other_types_are_skipped(self):
+        path = self.files.copy(self.files.tail)
+        link = path.with_name('link.mp4')
+        link.symlink_to(path)
+        self.assertEqual(layout_repair.repair(link, self.said.append).code, 'link')
+        for name, code in (('.hidden.mp4', 'hidden'), ('.meedya-old.mp4', 'hidden'), ('.mm-1a2b.tmp', 'hidden'),
+                           ('film.mkv', 'type'), ('film.mp4.sidecar', 'type')):
+            other = path.with_name(name)
+            other.write_bytes(path.read_bytes()[:64])
+            self.assertEqual(layout_repair.repair(other, self.said.append).code, code, name)
+
+    # A cloud placeholder is never opened or read: only its flags are looked at.
+    def test_a_cloud_placeholder_is_skipped_and_never_opened(self):
+        path = self.files.copy(self.files.tail)
+        opened = []
+        real_open = builtins.open
+        real_os_open = os.open
+
+        # Record every path opened while repair runs.
+        def spy(name, *arguments, **keywords):
+            opened.append(str(name))
+            return real_open(name, *arguments, **keywords)
+
+        def spy_os(name, *arguments, **keywords):
+            opened.append(str(name))
+            return real_os_open(name, *arguments, **keywords)
+        with patch.object(layout_repair, '_flags', return_value=video_preservation.DATALESS_FLAG), \
+                patch.object(builtins, 'open', spy), patch.object(os, 'open', spy_os):
+            result = layout_repair.repair(path, self.said.append)
+        self.assertEqual((result.state, result.code), ('skipped', 'cloud only'))
+        self.assertIn('only in the cloud', result.reason)
+        self.assertNotIn(str(path), opened)
+
+    # The stub name a cloud service leaves for a file that is not on this Mac.
+    def test_a_cloud_stub_name_is_skipped(self):
+        path = self.files.copy(self.files.tail)
+        stub = path.with_name('.Film.mp4.icloud')
+        stub.write_bytes(b'stub')
+        self.assertEqual(layout_repair.repair(stub, self.said.append).code, 'cloud only')
+
+    # A file in a synced cloud folder is skipped without being read.
+    def test_a_file_in_a_cloud_folder_is_skipped(self):
+        folder = self.files.root / 'Library' / 'CloudStorage' / 'Dropbox'
+        folder.mkdir(parents=True, exist_ok=True)
+        path = folder / 'film.mp4'
+        path.write_bytes(self.files.tail.read_bytes())
+        result = layout_repair.repair(path, self.said.append)
+        self.assertEqual((result.state, result.code), ('skipped', 'cloud folder'))
+        self.assertIn('synced cloud folder', result.reason)
+
+    # Another MeedyaMuxer job holds the file.
+    def test_a_file_claimed_elsewhere_is_skipped(self):
+        path = self.files.copy(self.files.tail)
+        error = file_claims.ClaimedElsewhere('This file (film.mp4) is being used by another MeedyaMuxer job.')
+        with patch.object(file_claims, 'claim', side_effect=error):
+            result = layout_repair.repair(path, self.said.append)
+        self.assertEqual((result.state, result.code), ('skipped', 'in use'))
+        self.assertIn('being used', result.reason)
+
+    # The working folder kind is listed, so a leftover is found by clean-up (D-147).
+    def test_the_working_folder_is_a_listed_kind(self):
+        self.assertIn('.meedya-layout-', job_control.KINDS)
 
 
 if __name__ == '__main__':

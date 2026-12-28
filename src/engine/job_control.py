@@ -61,6 +61,8 @@ KINDS = {
     'mp4-offset-tool-': 'FLAC removal',
     # The scratch folder for writing MKV/MKA music tags (#391); kept in the job's staging area so a stop or failure cleans it.
     '.meedya-music-': 'Music tag copy',
+    # The scratch folder of Fix streaming layout (D-596): the repaired copy is built here, so clean-up finds a leftover.
+    '.meedya-layout-': 'Streaming layout fix',
 }
 # The name of the marker file written inside every working folder.
 MARKER = '.meedya-working.json'
