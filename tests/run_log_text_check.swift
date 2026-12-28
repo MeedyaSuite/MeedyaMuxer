@@ -30,6 +30,9 @@ struct RunLogTextCheck {
         check(RunLogText.tilde("Run log: /Users/lance/Library/Logs/x.log", home: home) == "Run log: ~/Library/Logs/x.log", "home before a slash")
         check(RunLogText.tilde("in /Users/lancelot/x and /Users/lance", home: home) == "in /Users/lancelot/x and ~", "another user's folder is kept; the end of text counts")
         check(RunLogText.tilde("nothing here", home: home) == "nothing here", "no home, no change")
+        check(RunLogText.tilde("/Volumes/Backup/Users/lance/x.mkv", home: home) == "/Volumes/Backup/Users/lance/x.mkv", "a folder that only ends in the home path is kept")
+        check(RunLogText.tilde("/Users/lance.manasse/x.mkv", home: home) == "/Users/lance.manasse/x.mkv", "a name that continues after a dot is kept")
+        check(RunLogText.tilde("saved to /Users/lance. Done", home: home) == "saved to ~. Done" && RunLogText.tilde("\"/Users/lance/x\"", home: home) == "\"~/x\"", "a sentence dot and a quote still count")
         check(RunLogText.tilde("/Users/lance/a /Users/lance/b", home: home) == "~/a ~/b", "every place")
         check(RunLogText.tilde("anything", home: "/") == "anything" && RunLogText.tilde("anything", home: "") == "anything", "a bare root is never replaced")
 

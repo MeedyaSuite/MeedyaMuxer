@@ -198,6 +198,17 @@ struct JoinReviewBuilderCheck {
         let refusedSequence = state.answer(JoinReviewBuilder.speakersID, option: 1) ?? 0
         if case .refused = await driver.recheck(answers: state.answers) { check(refusedSequence > 0, "a refusal after an answer is reported") } else { check(false, "a refusal after an answer is reported") }
 
+        // 8b. After a pairing change the worker's new result still carries the speaker question and says the drive is too full: the review
+        // must refuse it the way the first comparison would, never allow Join (b111, S3).
+        let fullJSON = #"{"ready":true,"differences":[],"options":[],"askSpeakers":true,"matrixStereo":[],"space":{"needed":9,"free":1,"finished":9,"enough":false,"message":"The drive is too full."}}"#
+        script = Script([answer(pairingJSON), answer(#"{"ready":true,"differences":[],"options":[]}"#), answer(fullJSON)])
+        driver = JoinReviewDriver(request: request(), runner: script.runner, context: context())
+        if case .opened(let opened) = await driver.begin() {
+            state = JoinReviewState(first: opened)
+            _ = state.answer(opened.pairing[0].id, option: 0)
+            if case .refused(let refusal) = await driver.recheck(answers: state.answers) { check(refusal.reason.contains("too full"), "the full drive is said") } else { check(false, "a recheck that carries the speaker question and a full drive is refused") }
+        } else { check(false, "the pairing review opens") }
+
         // 9. Pure helpers.
         check(JoinReviewBuilder.speakers(answers: [:]) == nil && JoinReviewBuilder.speakers(answers: ["speakers": 1]) == "mix" && JoinReviewBuilder.speakers(answers: ["speakers": 0]) == "keep", "the speaker words")
         check(JoinReviewBuilder.trackID(2) == "sound:2" && JoinReviewBuilder.pairingID(row: 1, clip: 2) == "pairing:1:2", "stable ids")

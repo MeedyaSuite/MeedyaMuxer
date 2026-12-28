@@ -336,7 +336,16 @@ final class JoinReviewDriver {
             workerRuns += 1
             switch await compare() {
             case .refused(let refusal): return .refused(refusal)
-            case .ready(let found), .review(let found): current = found
+            case .ready(let found), .review(let found):
+                current = found
+                // The same rule as begin(): a result still carrying the unasked speaker question is settled, so a join that cannot be made
+                // (for example "The drive is too full.") is refused here too and Join is never allowed.
+                if case .speakers? = found.pending {
+                    switch settled(found) {
+                    case .refused(let refusal): return .refused(refusal)
+                    case .ready(let done), .review(let done): current = done
+                    }
+                }
             }
             review = current
             lastKey = key
