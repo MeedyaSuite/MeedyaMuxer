@@ -1,6 +1,6 @@
 # D-595 · Apple's AAC encoder is not used for quad, 4.0, 6.0 and 6.1, because it silences speakers there; the built-in encoder makes those copies
 
-**Date:** 2026-12-30
+**Date:** 2026-12-28
 **Status:** in force
 
 **Question:** Apple's AAC encoder (called `aac_at`) turns some speakers into complete silence in the extra AAC copies the app makes: both back speakers of a quad layout, the back-centre speaker of 4.0, 6.0 and 6.1 (measured at minus infinity dB), and the job still says it succeeded. The original track is kept beside the copy. FFmpeg's built-in `aac` encoder keeps every speaker in those layouts. What should the app do for them?

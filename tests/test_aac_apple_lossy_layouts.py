@@ -31,7 +31,7 @@ os.execv(real, [real] + sys.argv[1:])
 '''
 
 # Channels in each tested layout, and the source codec used (AC-3 holds up to 5.1 only, so 6.0 and 6.1 use FLAC).
-LAYOUT_CHANNELS_UNDER_TEST = {'quad': 4, '4.0': 4, '6.0': 6, '6.1': 7, '5.1': 6, 'stereo': 2}
+LAYOUT_CHANNELS_UNDER_TEST = {'quad': 4, '4.0': 4, '6.0': 6, '6.1': 7, '5.1': 6, 'stereo': 2, 'octagonal': 8, '4.1': 5}
 # A speaker is "silent" below this level (dB RMS). The low-frequency channel of 5.1 is excluded: every encoder low-passes it.
 SILENT_BELOW_DB = -50.0
 
@@ -52,7 +52,7 @@ def make_tone_source(folder, layout, channels):
     inputs = []
     for number in range(channels):
         # LFE (the .1 speaker) gets a low tone so no encoder's low-pass removes it.
-        inputs += ['-f', 'lavfi', '-i', f'sine=f={60 if (layout in ("5.1", "6.1") and number == 3) else 300 + number * 130}:d=2:r=48000']
+        inputs += ['-f', 'lavfi', '-i', f'sine=f={60 if (layout in ("5.1", "6.1", "4.1") and number == 3) else 300 + number * 130}:d=2:r=48000']
     graph = ''.join(f'[{n + 1}:a]' for n in range(channels)) + f'amerge=inputs={channels},channelmap=channel_layout={layout}[a]'
     # AC-3 holds up to 5.1 only; 6.1 is carried by ALAC (which MP4 and MOV copy untouched) and 6.0 by FLAC (MKV only: MP4
     # and MOV cannot keep a true 6.0 label on a copy, so a 6.0 job there stops before any AAC is made).
@@ -124,6 +124,52 @@ class AppleLossyLayoutTests(unittest.TestCase):
                                         for line in lines), lines)
                     self.assertIn('-c:2 aac ', commands + ' ')
 
+    # Scenario: octagonal (eight speakers, no bass channel) FLAC in MKV: every speaker survives the AAC copy (D-599; before it
+    # Apple's encoder silenced channel 6).
+    def test_octagonal_keeps_every_speaker(self):
+        audio, levels, lines, commands = self.job('octagonal', '.mkv')
+        self.assertEqual(len(levels), 8, levels)
+        self.assertEqual([n for n, level in enumerate(levels) if level < SILENT_BELOW_DB], [], levels)
+        self.assertTrue(any("FFmpeg's built-in encoder was used" in line for line in lines), lines)
+
+    # Scenario: a 4.1 source mixed down to 4.0 (Advanced workflow approval) must not reach Apple's encoder as 4.0 (D-599): no
+    # silent speaker, the built-in encoder is named in the Run Log, and the general line does not claim Apple's encoder.
+    def test_mix_down_from_4_1_checks_the_final_layout(self):
+        with tempfile.TemporaryDirectory(prefix='d599-') as folder:
+            root = Path(folder)
+            (root / 'bin').mkdir()
+            log = make_logging_ffmpeg(root / 'bin')
+            source = make_tone_source(root, '4.1', 5)
+            output, lines = root / 'out.mkv', []
+            with unittest.mock.patch.dict(os.environ, {'MEEDYA_FFMPEG_DIR': str(root / 'bin'), 'MEEDYA_AAC_ENCODER': 'aac_at'}):
+                rh.available_aac_encoder.cache_clear()
+                try:
+                    movie = rh.probe(str(source))
+                    index = [s for s in movie['streams'] if s['codec_type'] == 'audio'][0]['index']
+                    target, why = rh.companion_parameters(movie['streams'][index], 'aac', rh.selected_aac_encoder()[2])
+                    self.assertIsNotNone(target, why)
+                    self.assertEqual((target['layout'], target['channels']), ('4.0', 4))
+                    with contextlib.redirect_stdout(io.StringIO()):
+                        rh.remux(str(source), str(output), lines.append, aac_actions={index: 'add'},
+                                 approved_audio_changes={(index, 'aac'): target})
+                finally:
+                    rh.available_aac_encoder.cache_clear()
+            data = json.loads(subprocess.run([str(REAL_FFPROBE), '-v', 'error', '-show_streams', '-of', 'json', str(output)],
+                                             capture_output=True, text=True, check=True).stdout)
+            audio = [s for s in data['streams'] if s['codec_type'] == 'audio']
+            aac = [i for i, s in enumerate(audio) if s['codec_name'] == 'aac']
+            self.assertEqual(len(aac), 1, [s['codec_name'] for s in audio])
+            levels = channel_levels(output, aac[0])
+            self.assertEqual(len(levels), 4, levels)
+            self.assertEqual([n for n, level in enumerate(levels) if level < SILENT_BELOW_DB], [], levels)
+            self.assertNotIn('aac_at', log.read_text() if log.exists() else '')
+            self.assertTrue(any("FFmpeg's built-in encoder was used" in line for line in lines), lines)
+            self.assertFalse(any('Apple AAC at its level' in line for line in lines), lines)
+
+    # Scenario: the encoder lines name only encoders really used (built-in only here) and say "AAC track" for a replacement.
+    def test_log_line_names_the_encoder_used(self):
+        self.assertIn('FFmpeg built-in AAC', rh.aac_copy_log_line('aac', '3'))
+
     # Scenario: stereo and 5.1 still use Apple's encoder (command line unchanged) and the log line is not written.
     def test_stereo_and_5_1_still_use_apples_encoder(self):
         for layout in ('stereo', '5.1'):
@@ -138,7 +184,7 @@ class AppleLossyLayoutTests(unittest.TestCase):
 
     # Scenario: the set is exactly the layouts that lose a speaker, in both spellings.
     def test_layout_set(self):
-        for name in ('quad', 'quad(side)', '4.0', '6.0', 'hexagonal', '6.1', '6.1(back)'):
+        for name in ('quad', 'quad(side)', '4.0', '6.0', 'hexagonal', '6.1', '6.1(back)', 'octagonal'):
             self.assertIn(name, rh.APPLE_AAC_LOSSY_LAYOUTS)
         for name in ('stereo', 'mono', '3.0', '5.0', '5.0(side)', '5.1', '5.1(side)', '7.0'):
             self.assertNotIn(name, rh.APPLE_AAC_LOSSY_LAYOUTS)

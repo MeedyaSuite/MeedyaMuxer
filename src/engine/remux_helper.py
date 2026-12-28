@@ -8544,8 +8544,19 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
                 # ...say which is used instead.
                 report(f'{AAC_ENCODER_NAMES[preference]} is unavailable. Using {AAC_ENCODER_NAMES[aac_encoder]}.')
             # Tell the user the encoder and mode.
-            report(f'{aac_copy_log_line(aac_encoder, fdk_vbr_mode())}.' if copies_aac
-                   else f'Encoding AAC-LC with {AAC_ENCODER_NAMES[aac_encoder]}.')
+            # The encoders really used: the selected one, plus the built-in one for tracks whose layout Apple's encoder empties.
+            used_encoders = [aac_encoder] + sorted({targets[i]['aac_encoder'] for i, (_, c, _) in enumerate(planned)
+                                                    if c == 'aac' and targets[i].get('aac_encoder')} - {aac_encoder})
+            # The selected encoder is named only when some AAC track really uses it.
+            if not any(c == 'aac' and (targets[i].get('aac_encoder') or aac_encoder) == aac_encoder
+                       for i, (_, c, _) in enumerate(planned)):
+                # Only the built-in encoder is used.
+                used_encoders = used_encoders[1:]
+            # One line per encoder that is really used.
+            for used in used_encoders:
+                # Copies get the level line; replacements name the encoder.
+                report(f'{aac_copy_log_line(used, fdk_vbr_mode())}.' if copies_aac
+                       else f'Encoding AAC-LC with {AAC_ENCODER_NAMES[used]}.')
         # Start the FFmpeg command: quiet, no keyboard, keep original times, optionally ignore edit lists, input 0 is
         # the source.
         command = [ffmpeg, '-v', 'error', '-nostdin', '-copyts',
@@ -8876,7 +8887,7 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
             track_encoder = targets.get(index, {}).get('aac_encoder') or aac_encoder
             # Say so plainly in the Run Log, once per such track.
             if codec == 'aac' and track_encoder != aac_encoder:
-                report(f"AAC copy of track {stream['index'] + 1} ({targets[index]['layout']}): FFmpeg's built-in encoder was used, "
+                report(f"AAC {'track' if targets[index].get('reencode') else 'copy of track'} {stream['index'] + 1} ({targets[index]['layout']}): FFmpeg's built-in encoder was used, "
                        f"because Apple's encoder loses speakers in this layout.")
             # An Apple ALAC input.
             if index in apple_inputs:
@@ -15037,15 +15048,16 @@ AAC_ENCODER_NAMES = {'libfdk_aac': 'Fraunhofer FDK AAC', 'aac_at': 'Apple AudioT
 # which is harmless (a source in that layout is simply mixed to a listed one).
 # 7.0 and hexagonal (a 6.0 labelled with back speakers) were test-encoded and read back with every speaker (D-595).
 NATIVE_AAC_LAYOUTS = {'mono', 'stereo', '3.0', '4.0', 'quad', 'quad(side)', '5.0', '5.0(side)', '5.1', '5.1(side)', '6.0', 'hexagonal', '6.1', '6.1(back)',
-                      '7.0', '7.1'}
+                      '7.0', '7.1', 'octagonal'}
 # The layouts Apple's AAC encoder (aac_at) must NOT encode, because it silently turns one or more speakers into total silence
 # (-inf dB) while the job reports success (D-595, measured on FFmpeg 9.1: the back pair of quad, the back-centre speaker of
 # 4.0, 6.0 and 6.1). FFmpeg's built-in AAC encoder keeps every speaker in all of them. Both spellings of each layout are
 # listed because FFmpeg names the same speakers differently on different tracks.
-APPLE_AAC_LOSSY_LAYOUTS = frozenset({'quad', 'quad(side)', '4.0', '6.0', 'hexagonal', '6.1', '6.1(back)'})
+# Octagonal (eight speakers, no bass channel) was added after a third review found Apple empties its back-centre speaker (D-599).
+APPLE_AAC_LOSSY_LAYOUTS = frozenset({'quad', 'quad(side)', '4.0', '6.0', 'hexagonal', '6.1', '6.1(back)', 'octagonal'})
 # Channels in each layout name the encoders use, so the built-in encoder's fixed bit rate can be sized per channel.
 LAYOUT_CHANNELS = {'mono': 1, 'stereo': 2, '3.0': 3, '4.0': 4, 'quad': 4, '5.0': 5, '5.0(side)': 5, '5.1': 6,
-                   '5.1(side)': 6, '6.0': 6, 'hexagonal': 6, '6.1': 7, '6.1(back)': 7, '7.1': 8, '7.1(wide)': 8}
+                   '5.1(side)': 6, '6.0': 6, 'hexagonal': 6, '6.1': 7, '6.1(back)': 7, '7.1': 8, '7.1(wide)': 8, 'octagonal': 8}
 
 
 # The sample format an AAC encoder is sent. FFmpeg's built-in encoder accepts only 32-bit float planar ('fltp') and refuses
@@ -15492,6 +15504,11 @@ def companion_parameters(track, codec, layouts, speaker_fallback=None):
             filters.append(f'aresample=out_chlayout={target_layout}:osf=s32p')
             # Record the new layout and channel count.
             layout, channels = target_layout, target_channels
+    # The layout can change in the steps above (a mix-down, for example 4.1 to 4.0), so Apple's list is checked again against the
+    # FINAL layout: a mix-down must not hand Apple's encoder a layout it empties (D-599).
+    if audio_toolbox and layout in APPLE_AAC_LOSSY_LAYOUTS:
+        # Switch this track to the built-in encoder for the final layout.
+        audio_toolbox, track_encoder, builtin_instead = False, 'aac', True
     # AAC branch (lossy).
     if codec == 'aac':
         # AudioToolbox with a low-depth source uses 8-bit input; otherwise 16-bit.

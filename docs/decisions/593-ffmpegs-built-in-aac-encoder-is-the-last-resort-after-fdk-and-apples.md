@@ -1,6 +1,6 @@
 # D-593 · FFmpeg's built-in AAC encoder is the last resort after FDK and Apple's
 
-**Date:** 2026-12-29
+**Date:** 2026-12-28
 **Status:** in force
 
 **Question:** FFmpeg's own built-in AAC encoder (called `aac`, part of the libavcodec library, LGPL, already inside every MeedyaMuxer build, normal and Plus) was never used: the app uses Fraunhofer FDK AAC where present (Plus only), otherwise Apple's AAC encoder. It gives lower sound quality than both at the same file size, and its variable-quality mode is experimental. Where should it sit in the order of AAC encoders to try?

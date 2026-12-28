@@ -5,6 +5,7 @@ Written 27 December 2026, evening. "Reported" means an earlier session said so a
 Note: this page is the b110 state. The older build-87 handoff text that `wip` (7adea2b1) carried was superseded and dropped in the consolidation merge (branch `consolidate-b110`).
 
 - **29 Dec 2026, branch `b112-aac-fallback` (not yet reviewed, not built):** D-593 FFmpeg's built-in AAC encoder is the last resort after FDK and Apple's (fallback when `aac_at` is missing, and a one-time retry with a Run Log line when it fails); tests in `tests/test_aac_last_resort.py`. **D-595 (same branch, not yet reviewed):** AAC copies of quad, 4.0, 6.0 and 6.1 use the built-in encoder because Apple's (`aac_at`) empties speakers there (#748); tests in `tests/test_aac_apple_lossy_layouts.py`.
+- **28 Dec 2026, `b112-aac-fallback` (not yet reviewed):** D-599 round-3 fixes: the Apple-AAC layout list is re-checked after any mix-down (4.1 to 4.0) and octagonal is added; Run Log names the encoder(s) really used; dates of D-593/D-595 corrected to 28 Dec.
 
 ## Build 111 (28 December 2026) - read this first; older sections below are the b110 state
 
