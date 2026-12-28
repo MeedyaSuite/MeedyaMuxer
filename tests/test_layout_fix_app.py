@@ -67,6 +67,53 @@ class RulesAndWalk(unittest.TestCase):
             self.assertEqual((ran.returncode, ran.stdout.strip().splitlines()[-1]), (0, 'OK'), ran.stdout)
 
 
+class WiredIntoTheApp(unittest.TestCase):
+    """The menu items, the sheet, the queue job and the build list."""
+
+    def test_the_files_are_built_into_the_app(self):
+        # Scenario: a file missing from the compile list would break the build.
+        for name in ('LayoutFix.swift', 'LayoutFixSheet.swift'):
+            self.assertIn(f'"$apple_src/{name}"', BUILD)
+
+    def test_the_jobs_menu_and_the_row_menu_offer_it(self):
+        # Scenario: Fix Streaming Layout… is in the Jobs menu and in a file's row menu (only for the types it repairs).
+        self.assertIn('Button("Fix Streaming Layout…")', APP)
+        self.assertEqual(APP.count('Button("Fix Streaming Layout…"'), 2)
+        menu = APP[APP.index('func fileMenu('):]
+        self.assertIn('LayoutFix.accepts(source)', menu[:6000])
+        self.assertIn('workflow.fixLayout(of: [source])', menu[:6000])
+
+    def test_the_choice_takes_files_and_folders_and_walks_off_the_main_thread(self):
+        # Scenario: the picker accepts several files and folders; the walk uses the shared scan with the layout option, off the main thread.
+        choose = function('func chooseLayoutFix()')
+        self.assertIn('pickMedia(multiple: true', choose)
+        start = function('func fixLayout(of')
+        self.assertIn('DroppedFiles.scan(', start)
+        self.assertIn('layout: DroppedFiles.LayoutWalk()', start)
+        self.assertIn('DispatchQueue.global(qos: .userInitiated)', start)
+        self.assertIn('--layout-scan', start)
+        self.assertIn('payload: LayoutFix.request(chunk)', start)
+        self.assertIn('LayoutFix.decodeScan(reply.lines, token: token)', start)
+        self.assertIn('LayoutFix.batch', start)
+
+    def test_the_sheet_has_labels_and_a_default_button(self):
+        # Scenario: both figures and every button are labelled, the question has Cancel, Add to Queue and Fix Now, and Return does not cancel.
+        for needed in ('"Add to Queue"', '"Fix Now"', 'Button(cancelTitle', '.keyboardShortcut(.defaultAction)', '.cancelAction',
+                       '.accessibilityLabel(sheet.spoken)', 'accessibilityLabel("Add the fix to the queue")',
+                       'accessibilityLabel("Fix the files now")', 'systemImage: "exclamationmark.triangle"'):
+            self.assertIn(needed, SHEET)
+        self.assertIn('.sheet(item: $workflow.layoutSession)', APP)
+
+    def test_cancel_changes_nothing_and_the_buttons_do_what_they_say(self):
+        # Scenario: Cancel ends the check and closes; Add to Queue does not start the queue; Fix Now does.
+        self.assertIn('stop.request()', function('func cancelLayout('))
+        finish = function('func finishLayout(')
+        self.assertIn('addLayoutJob(', finish)
+        self.assertIn('if start { runQueue() }', finish)
+        self.assertIn('finishLayout(start: false)', APP)
+        self.assertIn('finishLayout(start: true)', APP)
+
+
 class QueueJobWiring(unittest.TestCase):
     """The queue job: its kind, its files, its claims, its ending words."""
 

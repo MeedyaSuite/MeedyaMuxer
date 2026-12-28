@@ -3945,6 +3945,7 @@ final class Workflow: ObservableObject, ListUndoSource {
         // Title names the formats allowed for the calling tab.
         picker.title = types == MediaTypes.video ? "Choose MKV, MP4, M4V or MOV files"
             : types == MediaTypes.fileTabs ? "Choose MKV, MP4, M4V, MOV or television recording files"
+            : types == LayoutFix.typeList ? "Choose MP4, M4V, M4A or MOV files, or folders of them"
             : types == MediaTypes.joinTypes ? "Choose MKV, MP4, M4V, MOV, television recording or DVD and camcorder (VOB, MPG, MOD, TOD) files"
             : "Choose video or audio files"
         // Files, and folders where several things may be chosen (a folder adds the media in it).
@@ -4863,7 +4864,7 @@ final class Workflow: ObservableObject, ListUndoSource {
     /// True when a window or sheet is open over the lists, so a restore would change them under it.
     private var anySheetOpen: Bool {
         editor != nil || trimming != nil || trimmingRemux != nil || chapterTarget != nil || blackBarsShowing || discOpening != nil
-            || metadataDraft.editing || catalogAsk.question != nil
+            || metadataDraft.editing || catalogAsk.question != nil || layoutSession != nil
     }
 
     /// Command-Z outside the chapter editor: bring back the newest step. Says in one line why when it cannot (D-534).
@@ -5193,6 +5194,96 @@ final class Workflow: ObservableObject, ListUndoSource {
             return
         }
         NSWorkspace.shared.open(URL(fileURLWithPath: path))
+    }
+
+    // MARK: Fix Streaming Layout (D-596)
+
+    /// The sheet of a Fix Streaming Layout in progress; nil while none is open.
+    @Published fileprivate var layoutSession: LayoutFixSession?
+
+    /// True when Fix Streaming Layout may be started now: a job may join the queue, nothing is being read, and no such sheet is open.
+    var canFixLayout: Bool { canChangeWaitingJobs && !inspecting && !loadingDrop && layoutSession == nil && engine != nil }
+
+    /// The Jobs menu's Fix Streaming Layout…: choose files and folders, then check them (see `fixLayout`).
+    func chooseLayoutFix() {
+        guard canFixLayout else { return }
+        // Files and folders; a folder is walked for the files inside it.
+        let chosen = pickMedia(multiple: true, types: LayoutFix.typeList)
+        guard !chosen.isEmpty else { return }
+        fixLayout(of: chosen)
+    }
+
+    /// Looks for the MP4, M4V, M4A and MOV files in `urls` (folders are walked off the main thread and stay on one disk), checks them with
+    /// the worker a few at a time ("Checking 30 of 52…", Cancel works between and during), and shows the sheet that asks what to do.
+    /// Nothing is changed here; the repair itself is a queue job (`addLayoutJob`).
+    func fixLayout(of urls: [URL]) {
+        guard canFixLayout, let script = engine else { return }
+        let session = LayoutFixSession()
+        layoutSession = session
+        // The disk is read away from the main thread, so a big folder never freezes the window.
+        DispatchQueue.global(qos: .userInitiated).async {
+            let walked = DroppedFiles.scan(urls, accepts: LayoutFix.accepts, isDisc: { DiscRules.classify(url: $0) != nil },
+                                           layout: DroppedFiles.LayoutWalk())
+            DispatchQueue.main.async {
+                // Cancel was pressed while the folders were read.
+                guard self.layoutSession === session, !session.stop.requested else { return }
+                // One entry per file, even when a file and its folder were both chosen.
+                var seen = Set<String>()
+                let files = walked.files.filter { seen.insert(QueueJobRules.key($0)).inserted }
+                session.skippedNote = DroppedFiles.note(walked.skipped, accepted: "an MP4, M4V, M4A or MOV file")
+                guard !files.isEmpty else {
+                    session.phase = .message("No MP4, M4V, M4A or MOV files were found.")
+                    return
+                }
+                session.phase = .checking(done: 0, total: files.count)
+                Task {
+                    var parts: [LayoutFix.Scan] = []
+                    var done = 0
+                    var start = 0
+                    // A few files at a time, so the count moves and Cancel is quick.
+                    while start < files.count {
+                        let chunk = Array(files[start..<min(start + LayoutFix.batch, files.count)])
+                        let token = EngineCall.newToken()
+                        let reply = await EngineCall.run(script: script, arguments: ["--layout-scan"], name: "Layout scan", token: token,
+                                                         withCatalogs: false, stop: session.stop, payload: LayoutFix.request(chunk))
+                        // Cancelled: the sheet has already gone and nothing was changed.
+                        if reply.stopped || session.stop.requested || self.layoutSession !== session { return }
+                        guard reply.status == 0, let part = LayoutFix.decodeScan(reply.lines, token: token) else {
+                            session.phase = .message((EngineCall.failureReason(in: reply.lines) ?? "The files could not be checked.") + " Nothing was changed.")
+                            return
+                        }
+                        parts.append(part)
+                        done += chunk.count
+                        start += LayoutFix.batch
+                        session.phase = .checking(done: done, total: files.count)
+                    }
+                    let scan = LayoutFix.merged(parts)
+                    session.toFix = LayoutFix.filesToFix(scan)
+                    session.folderName = LayoutFix.folderName(of: session.toFix)
+                    session.phase = .ready(LayoutFix.sheet(scan))
+                }
+            }
+        }
+    }
+
+    /// Cancel on the sheet: ends the check if it runs, and closes the sheet. Nothing was changed.
+    func cancelLayout() {
+        layoutSession?.stop.request()
+        layoutSession = nil
+    }
+
+    /// Add to Queue or Fix Now on the sheet: adds the job, closes the sheet and, for Fix Now, starts the queue (jobs already waiting run too).
+    /// A refusal is shown in the sheet in one plain sentence and nothing is added.
+    func finishLayout(start: Bool) {
+        guard let session = layoutSession, case .ready = session.phase else { return }
+        if let words = addLayoutJob(session.toFix, folderName: session.folderName) {
+            session.phase = .message(words)
+            return
+        }
+        let count = session.toFix.count
+        layoutSession = nil
+        showDroppedNote("Streaming layout: \(LayoutFix.files(count)) added to the queue.")
+        if start { runQueue() }
     }
 
     /// Adds one Fix Streaming Layout job holding all of `files` to the waiting queue (D-596). Returns nil when it was added, otherwise one
@@ -11603,6 +11694,10 @@ private struct AppCommands: Commands {
                 .keyboardShortcut("j")
                 // Needs clips, a valid order (joinOrderProblem == nil) and an idle app.
                 .disabled(editing || workflow.running || workflow.inspecting || workflow.joinSources.isEmpty || workflow.joinOrderProblem != nil)
+            // Rewrites existing MP4, M4V, M4A and MOV files, one by one, so players start quickly (D-596); a question comes first.
+            Button("Fix Streaming Layout…") { workflow.chooseLayoutFix() }
+                .disabled(editing || !workflow.canFixLayout)
+                .help("Choose MP4, M4V, M4A or MOV files, or folders of them. Pictures, sound and subtitles stay exactly the same; only the order they are stored in changes, so players start quickly and do not stall. You are asked before anything is changed.")
             // Visual separator line between groups of items.
             Divider()
             // Ask to stop the running job (the app confirms and removes the unfinished output).
@@ -11869,6 +11964,12 @@ struct MacRemuxHelperApp: App {
             .disabled(!workflow.canAdvanced(source))
             // What it does and does not do.
             .help(AdvancedHelp.tooltip)
+        // Repairs this one file's streaming layout after a question (D-596); only for the types it can repair.
+        if LayoutFix.accepts(source) {
+            Button("Fix Streaming Layout…") { workflow.fixLayout(of: [source]) }
+                .disabled(!workflow.canFixLayout)
+                .help("Rewrite this file so players start quickly and do not stall. Pictures, sound and subtitles stay exactly the same. You are asked before anything is changed.")
+        }
         }
         // Opens the file in the Metadata tab (read-only view unless the user edits).
         Button("View Metadata") { workflow.showMetadata(of: source) }
@@ -13451,6 +13552,11 @@ struct MacRemuxHelperApp: App {
                         Button("Done") { workflow.discOpening = nil }.keyboardShortcut(.defaultAction)
                     }.padding(20)
                 }
+            }
+            // Fix Streaming Layout (D-596): reading, checking and the question. Cancel ends the check and changes nothing.
+            .sheet(item: $workflow.layoutSession) { session in
+                LayoutFixSheet(session: session, canAdd: workflow.canChangeWaitingJobs, cancel: { workflow.cancelLayout() },
+                               addToQueue: { workflow.finishLayout(start: false) }, fixNow: { workflow.finishLayout(start: true) })
             }
             // "Use Options for Other Files…" from a row menu (D-532).
             .sheet(item: $workflow.copyOfferFromMenu) { selection in

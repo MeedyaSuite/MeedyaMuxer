@@ -19,7 +19,7 @@ APP_FILES = ('MacRemuxHelperApp.swift', 'QueueOptions.swift', 'QueueInspection.s
 APP_FILES = APP_FILES + ('EngineLines.swift', 'EngineCall.swift', 'CoverRules.swift', 'CoverPicture.swift', 'LookUpModel.swift', 'LookUpSession.swift', 'LookUpWindow.swift')
 
 # Fix Streaming Layout (D-596): the rules and the confirmation sheet.
-APP_FILES = APP_FILES + ('LayoutFix.swift',)
+APP_FILES = APP_FILES + ('LayoutFix.swift', 'LayoutFixSheet.swift')
 
 
 def app_source() -> str:

@@ -141,6 +141,27 @@ class LayoutLinesFormat(unittest.TestCase):
         self.assertEqual(set(result), {'fixed', 'fine', 'skipped', 'failed', 'notReached', 'stopped', 'reasons'})
         self.assertEqual((result['fixed'], result['fine']), (1, 1))
         self.assertTrue(line_with(job_text, f'MEEDYA_RUN_SUMMARY={TOKEN}:'))
+        self.assert_the_apps_decoders_read_these_lines(files, scan, result, scan_text, job_text)
+
+    @unittest.skipUnless(shutil.which('swiftc'), 'swiftc is needed')
+    def assert_the_apps_decoders_read_these_lines(self, files, scan, result, scan_text, job_text):
+        """The worker's real lines go through the app's real decoders (src/apple/LayoutFix.swift) and its result sentence is checked."""
+        fixture = {'token': TOKEN, 'scanLines': scan_text.splitlines(), 'resultLines': job_text.splitlines(), 'scan': scan, 'result': result,
+                   'expectedNote': '1 fixed, 1 already fine.'}
+        with tempfile.TemporaryDirectory() as made:
+            folder = Path(made).resolve()
+            fixture_file = folder / 'layout-fixture.json'
+            fixture_file.write_text(json.dumps(fixture))
+            program = folder / 'layout-check'
+            apple = ROOT / 'src' / 'apple'
+            built = subprocess.run(
+                ['/usr/bin/xcrun', 'swiftc', '-parse-as-library', '-swift-version', '5', '-suppress-warnings', '-module-cache-path', str(folder / 'cache'),
+                 str(apple / 'LayoutFix.swift'), str(apple / 'DroppedFiles.swift'), str(apple / 'EngineLines.swift'),
+                 str(ROOT / 'tests' / 'layout_fix_check.swift'), '-o', str(program)], capture_output=True, text=True, timeout=900)
+            self.assertEqual(built.returncode, 0, built.stderr[-3000:])
+            ran = subprocess.run([str(program), '-', str(fixture_file)], capture_output=True, text=True, timeout=120)
+            self.assertEqual(ran.returncode, 0, ran.stdout + ran.stderr)
+            self.assertTrue(ran.stdout.strip().endswith('OK'), ran.stdout)
 
 
 if __name__ == '__main__':

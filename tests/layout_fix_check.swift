@@ -93,9 +93,9 @@ struct LayoutFixCheck {
         check(LayoutFix.decodeScan(["MEEDYA_LAYOUT_SCAN=other:{}"], token: "mine") == nil, "a scan line with another token is ignored")
         check(LayoutFix.decodeResult(line: "MEEDYA_LAYOUT_RESULT=other:{}", token: "mine") == nil, "a result line with another token is ignored")
 
-        // MARK: The walk (argument 1)
+        // MARK: The walk (argument 1; "-" skips it)
 
-        if CommandLine.arguments.count > 1 {
+        if CommandLine.arguments.count > 1, CommandLine.arguments[1] != "-" {
             let root = URL(fileURLWithPath: CommandLine.arguments[1], isDirectory: true)
             func kept(_ s: DroppedFiles.Scan) -> [String] { s.files.map(\.lastPathComponent) }
             func skippedNames(_ s: DroppedFiles.Scan, _ reason: DroppedFiles.Reason) -> [String] { s.skipped.filter { $0.reason == reason }.map { $0.url.lastPathComponent } }
