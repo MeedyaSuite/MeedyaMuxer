@@ -193,7 +193,7 @@ def packet_digest(path, tools, keep_times=False):
                      and item['index'] not in skip]
     # Bad JSON or unexpected shape.
     except (ValueError, KeyError, TypeError):
-        # Then nothing is skipped.
+        # Then nothing is skipped and no stream is hashed whole.
         skip, whole = [], []
     # PCM streams are left out of the packet lines and hashed whole below.
     skip = skip + whole
@@ -224,7 +224,7 @@ def packet_digest(path, tools, keep_times=False):
     # Each PCM stream: one hash of all its bytes, whatever the packet boundaries (D-601).
     for index in whole:
         # Copy the stream's bytes to FFmpeg's hash muxer.
-        done = subprocess.run([tools['ffmpeg'], '-v', 'error', '-nostdin', '-i', str(path), '-map', f'0:{index}', '-c', 'copy',
+        done = subprocess.run([tools['ffmpeg'], '-v', 'error', '-nostdin', '-ignore_editlist', '1', '-i', str(path), '-map', f'0:{index}', '-c', 'copy',
                                '-f', 'hash', '-hash', 'sha256', '-'], capture_output=True)
         # A failure means the check could not be done.
         if done.returncode:

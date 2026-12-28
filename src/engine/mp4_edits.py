@@ -3763,6 +3763,8 @@ SLACK_LIMIT = 1 << 20
 # track: a chunk of sound frames is moved as one block, so a 2-hour sound track costs a few thousand units, not 345 million
 # samples (D-604). The number is the one that was always safe for memory (about a gigabyte of per-sample lists).
 SAMPLE_LIMIT = 12_000_000
+# The plain reason a trimmed uncompressed sound track keeps the old order (D-605); a stable sentence other code may show.
+TRIMMED_PCM_REASON = 'its uncompressed sound has been trimmed (cut at the start or end)'
 
 
 # The delay of a track in seconds: a first edit with media time -1 is an empty edit that delays the track. Inputs: the
@@ -3784,6 +3786,38 @@ def _track_delay(parts, movie_scale):
             delay = length / movie_scale
     # Hand it back.
     return delay
+
+
+# Whether a track's edit list plays the whole sound from its very start, optionally after one empty (delay) edit. A track with
+# no edit list does. Anything else (a start or end cut off, several pieces, a speed change) is a trimmed track (D-605). Inputs:
+# the child boxes of the 'trak' as a dict, the movie timescale, the media timescale and the media duration in media ticks.
+def _plays_whole_sound(parts, movie_scale, media_scale, media_duration):
+    """True when the edits are none, or one edit from media time 0 covering the whole sound, optionally after a delay."""
+    # No edit list: the whole sound plays.
+    edits = dict(library.atoms(parts[b'edts'])) if b'edts' in parts else {}
+    # An edit box without a list, or an empty list, changes nothing.
+    if b'elst' not in edits or not struct.unpack_from('>I', edits[b'elst'], 4)[0]:
+        # Whole.
+        return True
+    # Version 1 has 64-bit fields (20 bytes an entry), version 0 32-bit ones (12 bytes an entry).
+    form, size = ('>QqI', 20) if edits[b'elst'][0] == 1 else ('>IiI', 12)
+    # Every entry as (length in movie ticks, media time, speed).
+    entries = [struct.unpack_from(form, edits[b'elst'], 8 + size * number)
+               for number in range(struct.unpack_from('>I', edits[b'elst'], 4)[0])]
+    # A leading empty edit is only a delay.
+    if entries[0][1] == -1:
+        # Drop it.
+        entries = entries[1:]
+    # Exactly one edit must remain, starting at the first sample.
+    if len(entries) != 1 or entries[0][1] != 0:
+        # Trimmed or cut in pieces.
+        return False
+    # Its length in seconds against the sound's length (a millisecond and a tick of either clock are allowed for rounding).
+    played, whole = entries[0][0] / movie_scale, media_duration / media_scale
+    # The tolerance.
+    slack = 0.001 + 1.0 / movie_scale + 1.0 / media_scale
+    # Not shorter than the sound (a longer edit just ends with the sound).
+    return played >= whole - slack
 
 
 # The first sample at or after a media time, for a time-to-sample table kept as rows. Inputs: the rows as
@@ -4004,6 +4038,14 @@ def _layout_tracks(body, data_ranges):
                 raise ValueError(doubt)
             # Uncompressed sound with a believed uniform frame size.
             if isinstance(sizes, _SameSizes):
+                # D-605: a trimmed track (its edit list starts or ends part-way through the sound) is never re-ordered: FFmpeg
+                # drops and cuts its packets by chunk, so a changed chunk layout changes what a comparison sees. The file
+                # keeps the old box-by-box move (index to the front, data in its old order), as build 111 did.
+                if not _plays_whole_sound(parts, movie_scale, scale,
+                                          struct.unpack_from('>Q', mdhd, 24)[0] if mdhd[0] == 1
+                                          else struct.unpack_from('>I', mdhd, 16)[0]):
+                    # The plain reason (also shown for the repair scan).
+                    raise ValueError(TRIMMED_PCM_REASON)
                 # Count the chunks, not the frames, against the limit.
                 total += struct.unpack_from('>I', table[b'co64'] if b'co64' in table else table[b'stco'], 4)[0]
                 # Too many units for this method.
