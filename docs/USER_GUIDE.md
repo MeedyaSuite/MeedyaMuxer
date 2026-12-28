@@ -180,6 +180,21 @@ A web-optimised file has its index (the part that says where every picture and s
 - **MKV.** MKV needs no such step. Its seek head near the start names the cues (its index) and every MKV the app writes has them.
 - **Tried.** On generated files, for every MP4, M4A and MOV output path. Not tried: a streaming server, real over-the-network playback, files over 4 GB written by the app (the 64-bit offset step was tried on a generated sparse file only), and any player.
 
+### Fix Streaming Layout
+
+Files made by other programs, and files this app wrote before it fixed the layout, may keep their index at the end of the file, or keep subtitle, caption or chapter data far from the picture. Plex and similar players then jump around the file and can stall. **Jobs → Fix Streaming Layout…** (and the same item in a file's right-click menu) repairs such MP4, M4V, M4A and MOV files in place. It does not need the original source files.
+
+- **How to use it.** Choose files, or folders (the files inside are used, in sub-folders too). The app checks them ("Checking 30 of 52…", with Cancel) and then asks: how many need fixing, how much space the largest needs and how much is free. Choose **Add to Queue** to leave the fix waiting, **Fix Now** to put it in the queue and start the queue, or **Cancel** to change nothing. It works even when **Make MP4 and MOV files web-optimised** is off, because you asked for it.
+- **What changes.** Only the order the data is stored in. Pictures, sound and subtitles stay exactly the same, and tags, dates and permissions are kept. A file that is already fine is left alone.
+- **Safety checks.** Each file is written as a new copy beside it, the copy is compared packet by packet with the original, and only then does it replace the original. If anything does not match, or there is not enough room, the original stays and the Run Log says why. The original does not go to the Trash, because the copy has been checked. Files are fixed one at a time.
+- **Space.** Each file needs about its own size free on the same drive for a moment. The question warns you when a drive has less room than its largest file needs; files that do not fit are left unchanged.
+- **Stop.** Files already fixed stay fixed. The copy of the file in progress is removed and that file is not changed. The job goes back to the front of the queue; running it again carries on, and files already fixed count as fine.
+- **Skipped files.** Links, hidden files, files inside a package (for example a Photos library), locked files, files in a folder that cannot be written to and files another job is using are skipped and listed. A file with two names (a hard link, as some download tools make) is skipped, because fixing one name would leave the other name pointing at the old copy and the film would then take up space twice. A folder on another disk inside a chosen folder is named and not entered; choose it on its own to include it.
+- **Cloud files.** Not supported in this version. A file that is only in the cloud (not on this Mac) and a file in a synced cloud folder (iCloud Drive, OneDrive, Dropbox, Google Drive) are not opened, not downloaded and not changed; they are shown as skipped. Support for them is planned (issue #750).
+- **The queue row** reads, for example, "Streaming layout · 12 files in Films". It cannot be edited; remove it and choose the files again to change the list. It is kept when the app is closed, and each file is looked at again when the job runs.
+- **If a film still stalls** after this, use **Analyze in Plex** (Plex's own tool, in the film's menu) to see what it is waiting for; the cause may be the network or the picture or sound format rather than the layout.
+- **Tried.** Generated files of each layout state, through the app's own readers of the worker's lines. Not tried: the app windows on screen, a real library of thousands of files, hard-linked files, Plex playback on a real TV.
+
 ### Auro-3D when remuxing
 
 The app examines lossless 24-bit sound for Auro-3D when a file is added, and a line under the file says **Auro-3D detected** or **Auro-3D not checked**. The limits are those described under Joining. It has been tried on one real Auro-3D film.
