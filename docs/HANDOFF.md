@@ -37,6 +37,7 @@ Written 27 December 2026, evening. "Reported" means an earlier session said so a
 - Step 5 (D-588, #740d): Mix between speakers FFmpeg's surround filter cannot upmix (53 pairs, measured on both FFmpeg builds) gives a plain sentence and is not offered.
 - Review fix S1 (D-589, #740): a converted PCM track whose layout was only restored in the plan (trimmed or paired MOV clips) is decoded with its real speakers (`channelmap` first), so the 3.0 centre and quad(side) surrounds no longer go silent. Not yet reviewed.
 - Review fix S2 (D-591, #736): tracks the person paired are matched by their slot; only an unpaired clip takes the exact match first (paired rows were crossed in MKV). Not yet reviewed.
+- Review fix S3 (D-592, #736/#737): PCM 5.1(side) and 5.0(side) agree with unstated PCM of the same size (an MKV states neither name), so the 14 joins that worked before are made again; 7.1(wide) still does not agree. Not yet reviewed.
 
 ## What each review round found and fixed (Opus, same company's AI)
 

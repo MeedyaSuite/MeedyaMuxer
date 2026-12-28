@@ -414,12 +414,12 @@ class StatedPcmMeetsUnstatedPcmTests(unittest.TestCase):
                 self.assertFalse(out.exists())
 
     def test_signature_leniency_only_for_guessed_layouts(self):
-        """join_signatures_agree (D-586): unstated agrees with 5.0, 5.1 and 7.1 (what a player guesses) but not with 7.1(wide), 5.0(side), 5.1(side) or 3.0;
+        """join_signatures_agree (D-586): unstated agrees with 5.0, 5.1 and 7.1 (what a player guesses) and, since D-592, with 5.0(side) and 5.1(side), but not with 7.1(wide) or 3.0;
         two stated layouts agree when they are in the same row of PCM_GUESSED_RIGHT_LAYOUTS; only PCM."""
         base = {'codec_type': 'audio', 'codec_name': 'pcm_s24le', 'sample_rate': '48000'}
         agree = worker.join_signatures_agree
         for layout, channels, expected in (('5.0', 5, True), ('5.1', 6, True), ('7.1', 8, True), ('7.1(wide)', 8, False), ('3.0', 3, False),
-                                           ('5.1(side)', 6, False), ('5.0(side)', 5, False), ('quad', 4, False)):
+                                           ('5.1(side)', 6, True), ('5.0(side)', 5, True), ('quad', 4, False)):
             stated = dict(base, channels=channels, channel_layout=layout)
             unstated = dict(base, channels=channels, channel_layout=None)
             self.assertEqual((agree(stated, unstated), agree(unstated, stated)), (expected, expected), layout)
@@ -985,6 +985,58 @@ class PairedSameLanguageTracksStayPairedTests(unittest.TestCase):
         with unittest.mock.patch.object(worker, 'agree_to_losses'):
             _, result = worker.convert_join_audio(source, movie, [(track, target)], source, folder)
         self.assertEqual([t.get('slot') for t in result['streams']], [t.get('slot') for t in movie['streams']])
+
+
+@unittest.skipUnless(per_track.READY, 'FFmpeg with the needed encoders and mkvmerge are required')
+class SideNamedPcmJoinsIntoMkvTests(unittest.TestCase):
+    """D-592: PCM 5.1(side) and 5.0(side) from MOV, joined into MKV with an unstated clip, is made as it was before D-586: MKV states neither name."""
+
+    @classmethod
+    def setUpClass(cls):
+        folder = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(folder.cleanup)
+        cls.folder = Path(folder.name)
+        cls.pair = {'layout': [{'type': 'audio', 'template': [0, 1], 'cells': [1, 1]}]}
+
+    def made(self, name, clips, answer, extra=None):
+        """Check, then run the join into MKV; the output path (the test fails when the choice is not offered or the job refuses)."""
+        out = self.folder / f'{name}.mkv'
+        job = {'sources': [str(c) for c in clips], 'destination': str(out), 'trims': [{} for _ in clips], 'acceptDetailLoss': True, **(extra or {})}
+        checked = pick(printed_lines(worker.run_join_check, dict(job), self.folder), 'MEEDYA_JOIN_CHECK=')
+        # No answer: the clips already hold the same sound, so the check offers nothing to convert and the join is made as it is.
+        option = next((o for o in (checked or {}).get('options') or [] if o and o['reference'] == answer), None) if answer is not None else {'losses': []}
+        self.assertIsNotNone(option, f'{name}: answer {answer} not offered: {checked}')
+        job.update(acceptedLosses=sorted({i['id'] for i in checked['losses']} | {i['id'] for i in option['losses']}), **({} if answer is None else {'convertAudioTo': answer}))
+        lines = printed_lines(worker.run_join_job, job, self.folder)
+        self.assertTrue(out.exists(), pick(lines, 'MEEDYA_JOIN_REFUSED='))
+        return out
+
+    def test_the_fourteen_joins_are_made(self):
+        """Per layout: a copied second PCM track beside a converted first track (both orders), PCM paired with PCM in MKV (both orders), with AC-3 (both orders), with FLAC."""
+        P = 'pcm_s24le'
+        for layout, channels in (('5.1(side)', 6), ('5.0(side)', 5)):
+            key = layout.replace('(', '_').replace(')', '')
+            a = make_tracks_clip(self.folder / f'a-{key}.mov', [('ac3', 'stereo', 2), (P, layout, channels)], 4)
+            b = make_tracks_clip(self.folder / f'b-{key}.mkv', [('eac3', 'stereo', 2), (P, layout, channels)], 5)
+            mov = make_tracks_clip(self.folder / f'c-{key}.mov', [(P, layout, channels)], 4)
+            mkv = make_tracks_clip(self.folder / f'd-{key}.mkv', [(P, layout, channels)], 5)
+            dolby = make_tracks_clip(self.folder / f'e-{key}.mkv', [('ac3', layout, channels)], 5)
+            flac = make_tracks_clip(self.folder / f'f-{key}.mkv', [('flac', layout, channels)], 5)
+            for name, clips, extra in (('second', [a, b], None), ('second-rev', [b, a], None), ('pair', [mov, mkv], self.pair), ('pair-rev', [mkv, mov], self.pair),
+                                       ('ac3', [mov, dolby], self.pair), ('ac3-rev', [dolby, mov], self.pair), ('flac', [mov, flac], self.pair)):
+                with self.subTest(layout=layout, case=name):
+                    out = self.made(f'{name}-{key}', clips, None if name.startswith('pair') else worker.LOSSLESS_AUDIO, extra)
+                    tracks = [t for t in worker.join_probe(out)['streams'] if t['codec_type'] == 'audio']
+                    self.assertEqual(tracks[-1]['channels'], channels)
+
+    def test_wide_seven_one_is_still_refused_against_unstated(self):
+        """Only the same speakers under another name agree: 7.1(wide) against unstated 7.1 is not offered and is refused."""
+        base = {'codec_type': 'audio', 'codec_name': 'pcm_s24le', 'sample_rate': '48000', 'channels': 8}
+        wide, unstated = dict(base, channel_layout='7.1(wide)'), dict(base, channel_layout=None)
+        self.assertFalse(worker.join_signatures_agree(wide, unstated))
+        for layout, channels in (('5.1(side)', 6), ('5.0(side)', 5)):
+            stated, none = dict(base, channels=channels, channel_layout=layout), dict(base, channels=channels, channel_layout=None)
+            self.assertTrue(worker.join_signatures_agree(stated, none) and worker.join_signatures_agree(none, stated), layout)
 
 
 if __name__ == '__main__':

@@ -31692,9 +31692,8 @@ PCM_UNSTATED_MEANS = {5: '5.0', 6: '5.1', 8: '7.1'}
 
 
 # join_signatures_agree: True when two track signatures are equal, or are PCM sound equal except for how the speakers are named (D-586): one side states
-# no layout and the other states the layout a player guesses for that many channels (5.0, 5.1, 7.1; R1 of the review of D-583), or both state
-# layouts from the same row of PCM_GUESSED_RIGHT_LAYOUTS (5.1 and 5.1(side), 5.0 and 5.0(side): the same channels in the same order). Never 7.1(wide),
-# 5.1(side) against unstated, or 3 and 4 channel layouts. Inputs: two signature dicts. Output: bool. No side effects.
+# no layout and the other states a layout from the row of PCM_GUESSED_RIGHT_LAYOUTS for 5, 6 or 8 channels (5.0, 5.0(side), 5.1, 5.1(side), 7.1; D-592), or both
+# state layouts from the same row (5.1 and 5.1(side), 5.0 and 5.0(side): the same channels in the same order). Never 7.1(wide) or 3 and 4 channel layouts. Inputs: two signature dicts. Output: bool. No side effects.
 def join_signatures_agree(actual, expected):
     # Equal signatures agree.
     if actual == expected:
@@ -31711,8 +31710,10 @@ def join_signatures_agree(actual, expected):
     if None not in pair:
         # Both in the one row for this channel count.
         return all(layout in PCM_GUESSED_RIGHT_LAYOUTS.get(actual.get('channels'), ()) for layout in pair)
-    # One side states nothing and the other states the layout a player guesses for this many channels (R1).
-    return any(none is None and stated == PCM_UNSTATED_MEANS.get(actual.get('channels')) for none, stated in (pair, pair[::-1]))
+    # One side states nothing and the other states a layout a player plays the same way as the one it guesses for this many channels: 5.0, 5.1 or 7.1, and also
+    # 5.0(side) and 5.1(side), the same speakers under another name that a Matroska file cannot state either (R1, D-592).
+    return any(none is None and actual.get('channels') in PCM_UNSTATED_MEANS and stated in PCM_GUESSED_RIGHT_LAYOUTS.get(actual.get('channels'), ())
+               for none, stated in (pair, pair[::-1]))
 
 
 # Match tracks across clips even if their container order is different.
