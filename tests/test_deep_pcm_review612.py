@@ -1,4 +1,4 @@
-# Tests for D-612: the second review of D-603 (names with PCM in them, track order, unreadable edit lists, hidden sound, plain failure words).
+# Tests for D-612: the second review of D-603 (names with PCM in them, track order, unreadable edit lists, stored-sound wording, plain failure words).
 # Copyright © 2026 MWBM Partners. All rights reserved.
 
 # How it fits: run_native_job, sort_planned_audio, trimmed_sound, store_joined_deep_pcm and peak_above_full_scale are run on small generated
@@ -160,25 +160,7 @@ class UnreadableEditListTests(unittest.TestCase):
 
 
 class HiddenSoundWordsTests(unittest.TestCase):
-    """Item 3: the Run Log says plainly that a trim hides sound that the new file does not keep."""
-
-    def test_a_trimmed_sound_track_is_named_in_the_run_log(self):
-        base = Path(tempfile.mkdtemp(prefix='deep612-hidden-'))
-        self.addCleanup(shutil.rmtree, base, True)
-        data = bytearray(make_movie(base / 's.mov', 'pcm_s24le', seconds=8, kind='sine').read_bytes())
-        at = data.rindex(b'elst') + 8
-        data[at + 4:at + 8] = struct.pack('>I', struct.unpack_from('>I', data, at + 4)[0] // 2)
-        (base / 'trimmed.mov').write_bytes(bytes(data))
-        code, log = run_job(base / 'trimmed.mov', base / 'o.mov')
-        self.assertEqual(code, 0, log[-900:])
-        self.assertIn('hidden part is not kept', log)
-
-    def test_an_untrimmed_file_has_no_such_line(self):
-        base = Path(tempfile.mkdtemp(prefix='deep612-whole-'))
-        self.addCleanup(shutil.rmtree, base, True)
-        code, log = run_job(make_movie(base / 's.mov', 'pcm_s24le', seconds=2, kind='sine'), base / 'o.mov')
-        self.assertEqual(code, 0, log[-900:])
-        self.assertNotIn('hidden part is not kept', log)
+    """The stored-sound wording after a trim (the hidden-sound line was removed by D-613)."""
 
     def test_a_trimmed_remux_does_not_say_copied_exactly_for_stored_sound(self):
         base = Path(tempfile.mkdtemp(prefix='deep612-words-'))

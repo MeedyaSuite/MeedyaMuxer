@@ -14,6 +14,7 @@
 **Where:** `_remux`, `matroska_track_plan`, `sort_planned_audio`, `trimmed_sound`, `deep_pcm_edit_lists_block`, `edit_list_reason`, `check_trimmed_audio`, `peak_above_full_scale`, `store_joined_deep_pcm` and `stored_failure_words` in `src/engine/remux_helper.py`; the guide's "Sound an editor trimmed" paragraph in `docs/USER_GUIDE.md`; tests in `tests/test_deep_pcm_review612.py`.
 **Not done (listed, not changed):** `o.m4a` (the owner decides); the exact count of hidden samples that remain at the edges of a trimmed track in MP4 and MOV is not stated (the Run Log says a few may remain).
 **Refines:** D-603, D-611.
+**Refined by:** D-613 (the hidden-sound Run Log line and the guide's promise about it were removed).
 **Supersedes:** none. (Where the earlier decision promises that no hidden sound can be lost, the "Hidden sound, said plainly" paragraph above is what holds.)
 
 **Issue:** [#739](https://github.com/MeedyaSuite/MeedyaMuxer/issues/739), [#753](https://github.com/MeedyaSuite/MeedyaMuxer/issues/753)

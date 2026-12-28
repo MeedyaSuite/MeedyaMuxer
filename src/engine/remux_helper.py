@@ -8255,12 +8255,6 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
         elif deep_candidates:
             deep_forms = plan_deep_pcm(source, before, deep_candidates, extension, deep_choice,
                                        original_leaves or replace_revision is not None, report)
-    # A sound track that an editor trimmed hides part of its sound; the new file keeps only the part that plays (D-612).
-    hidden_sound = trimmed_sound(source) or set()
-    for stream in before['streams']:
-        if stream['codec_type'] == 'audio' and stream['index'] in hidden_sound and stream['index'] not in excluded:
-            report(f'Track {stream["index"] + 1}: this sound is trimmed in the original, so part of it is hidden and never plays. '
-                   'The new file keeps only the part that plays; the hidden part is not kept (a few hidden samples may remain at its edges).')
     # The output plan: (stream, new codec or None, replaces the original) in output order.
     planned = []
     # Encoding parameters for planned entries, by position in the plan.
@@ -15139,6 +15133,11 @@ def sort_planned_audio(planned, targets):
         codec = encoded or track['codec_name']
         # Companions are lossless only when ALAC or FLAC; copies are judged by their source codec.
         lossless = codec in {'alac', 'flac'} if encoded else is_lossless_source(track)
+        # Deep PCM (24-bit, 32-bit and float) is lossless whether it is stored as ALAC or FLAC or kept as PCM, so a stored track and a
+        # kept one rank alike and neither moves past the other (D-613).
+        if not encoded and plain_copy.is_deep_pcm(track):
+            # Float PCM is not in the codec list above, so it is said here.
+            lossless = True
         # Channel count of the output: from the target description if there is one, else from the track.
         channels = targets.get(index, track).get('channels') or 0
         # Companions (a new codec, ALAC or AAC) sort after copies of the original.
@@ -40381,9 +40380,17 @@ def stored_failure_words(problem):
     # No room on the drive, either from the app's own check or from the system.
     if isinstance(problem, NoRoom) or (isinstance(problem, OSError) and problem.errno == errno.ENOSPC):
         return 'there is not enough free space on the drive to store it as ALAC or FLAC'
-    # The app's own messages are already plain words.
+    # Memory ran out.
+    if isinstance(problem, MemoryError):
+        return 'there is not enough memory to store it as ALAC or FLAC'
+    # The app's own messages are plain words: one short line that holds no command or code.
     if isinstance(problem, (RuntimeError, ValueError)) and not isinstance(problem, subprocess.SubprocessError):
-        return str(problem).rstrip('.')
+        # One line of text.
+        text = ' '.join(str(problem).split()).rstrip('.')
+        # Python's own words (a failed number or data read), command lines and codes are never shown.
+        if (text and len(text) <= 200 and not re.search(
+                r'invalid literal|Expecting |line \d+ column|Traceback|Errno|\bffmpeg\b|\bffprobe\b|\bmkvmerge\b| -[a-z]\b|[{}\[\]]', text)):
+            return text
     # A tool that failed, a drive error or a file that could not be read: no command lines or codes for the person.
     return 'the check of the stored sound could not be completed (see the technical details in the Run Log)'
 
@@ -40427,7 +40434,7 @@ def store_joined_deep_pcm(output, folder, destination, extension, choice, leaves
         # The same remux every file gets, on the finished join.
         remux(output, stored, progress, make_chapter_pictures=False, deep_pcm='compress', original_leaves=leaves)
     # Not possible (no room, a full or failing drive, a tool that failed): keep the finished join, as it is.
-    except (RuntimeError, ValueError, OSError, subprocess.SubprocessError, KeyError, IndexError, struct.error) as problem:
+    except Exception as problem:  # noqa: BLE001 - any ordinary failure keeps the join; Ctrl-C and exit requests are not caught (D-613)
         # Remove any half-made file (a missing file is fine).
         if stored.exists():
             stored.unlink()
