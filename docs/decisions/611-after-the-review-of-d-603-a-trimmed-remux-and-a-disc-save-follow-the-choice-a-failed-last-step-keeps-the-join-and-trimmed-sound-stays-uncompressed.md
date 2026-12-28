@@ -16,6 +16,7 @@
 **Where:** `cut_for_trim`, `check_trimmed_audio`, `run_disc_save_job`, `finish_disc_save_with_pictures`, `store_joined_deep_pcm`, `plan_deep_pcm`, `deep_pcm_edit_lists_block`, `trimmed_sound`, `join_stored_words` and the companion skip test in `src/engine/remux_helper.py`; `trimmed_sound_tracks` in `src/engine/mp4_edits.py`; the MOV advice in `deep_pcm_form` in `src/engine/plain_copy.py`; the tooltip in `src/apple/OptionApplicability.swift`; tests in `tests/test_deep_pcm_review611.py`.
 **Not done (listed, not changed):** M4V stays a name in D-603's text and in the app's applicability list (the app writes no M4V; D-603 is not edited except for its "Refined by" line); protected Auro-3D tracks inside a join to MKV are examined only where the finished file is examined.
 **Refines:** D-603.
+**Refined by D-612** (its promise that no hidden sound can be lost is replaced).
 **Supersedes:** none.
 
 **Issue:** [#739](https://github.com/MeedyaSuite/MeedyaMuxer/issues/739), [#753](https://github.com/MeedyaSuite/MeedyaMuxer/issues/753)
