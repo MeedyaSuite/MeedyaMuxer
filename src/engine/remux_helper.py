@@ -6532,7 +6532,8 @@ def copy_spliced(source, destination, report, found, picture_shape=None, data_si
             # The job description: the sources and destination as text, and one empty trim for each clip (no trimming);
             # nested=True says it runs inside this job.
             run_join_job({'sources': [str(path) for path in copies], 'destination': str(destination),
-                          'trims': [{} for _ in copies]}, nested=True)
+                          'trims': [{} for _ in copies], 'deepPCM': deep_pcm,
+                          'deepPCMOriginalsLeave': bool(original_leaves)}, nested=True)
         # run_join_job exits with SystemExit when it fails (its reason is already shown).
         except SystemExit:
             # Say what happened; 'from None' hides the exit exception.
@@ -7027,9 +7028,7 @@ def copy_plain(source, destination, report, update_progress=None, splice=True, p
         # The deep PCM sound tracks that will be copied.
         deep_candidates = [t for t in plain_copy.media_tracks(before) if t['codec_type'] == 'audio' and plain_copy.is_deep_pcm(t)]
         # Edit lists on a picture or on one of these sound tracks are written back only for sound that is left as it is.
-        if deep_candidates and (any(mp4_edits.hides(t) for t in picture_edits(source) or ())
-                                or any(t['kind'] == 'sound' and t['track'] in {c['index'] for c in deep_candidates}
-                                       for t in uneven_edits(source))):
+        if deep_candidates and deep_pcm_edit_lists_block(source, deep_candidates):
             for stream in deep_candidates:
                 report(deep_pcm_kept_line(stream, 'the file has edit lists (a trimmed or hidden part) that are only kept with the sound left as it is'))
         elif deep_candidates:
@@ -15786,6 +15785,16 @@ def exact_at_24_bits(path, index):
 def deep_pcm_kept_line(stream, reason):
     # Plain words, the track counted from 1.
     return f'Track {stream["index"] + 1}: the {stream.get("codec_name", "PCM").upper()} sound is kept uncompressed, because {reason}.'
+
+
+def deep_pcm_edit_lists_block(path, candidates):
+    """True when the file at `path` has edit lists (a trimmed or hidden part) on a picture or on one of the deep PCM sound
+    `candidates`: they are written back only for sound left as it is, so those tracks stay PCM for now (D-603)."""
+    # The candidates' stream numbers.
+    numbers = {track['index'] for track in candidates}
+    # A hidden picture, or an uneven edit list on one of the sound tracks.
+    return (any(mp4_edits.hides(track) for track in picture_edits(path) or ())
+            or any(track['kind'] == 'sound' and track['track'] in numbers for track in uneven_edits(path)))
 
 
 def plan_deep_pcm(source, movie, tracks, extension, setting, original_leaves, report, protected=None):
@@ -39755,6 +39764,9 @@ def run_join_job(job, nested=False, staged=False, batch=False):
                     # Refuse, since they cannot be merged with chapter sets in other clips.
                     raise ValueError(f'{source.name} has chapters that cannot be combined with chapter sets.')
         # The speaker-layout choice, 'keep' when the job names none.
+        # What happens to 24-bit, 32-bit and float PCM in the finished join (D-603): stored as ALAC or FLAC in a last step, or kept.
+        # An unknown word is refused here, before any work. 'deepPCMOriginalsLeave' says the clips are moved to the Trash afterwards.
+        deep_choice = deep_pcm_choice(job.get('deepPCM'))
         speakers = job.get('speakers') or 'keep'
         # Mark the Auro-3D tracks the user chose.
         mark_auro_clips(job, sources, movies)
@@ -39996,7 +40008,10 @@ def run_join_job(job, nested=False, staged=False, batch=False):
                         # Kept for the last step of the join.
                         picture_places[:] = places
                         # Write the MP4 or MOV, with Apple-compatible HEVC and the options worked out above.
+                        # The sound stays PCM here: the join lines it up to the exact sample, which ALAC and FLAC cannot do in MP4 and
+                        # MOV. The finished sound is stored as ALAC or FLAC in the last step below (D-603).
                         remux(output, exported, progress, apple_hevc=True, make_chapter_pictures=False, remove_added_setup=remove_setup,
+                              deep_pcm='keep',
                               remove_added_sei=remove_setup and not own_sei, sound_placed_later=sound_led,
                               stream_hdr=False if hdr_skip else None, approved_layouts=join_stated_layouts(movies[0], extension),
                               update_progress=lambda fraction: job_progress.inner(fraction) or print(
@@ -40041,6 +40056,9 @@ def run_join_job(job, nested=False, staged=False, batch=False):
                         # The laid-out file has been checked against the plain export.
                         # Delete the old staged file to free space.
                         join_space.release_staged(unlaid, folder, sources)
+                # The finished sound: 24-bit, 32-bit and float PCM is stored as ALAC or FLAC (D-603).
+                output = store_joined_deep_pcm(output, folder, destination, extension, deep_choice, job.get('deepPCMOriginalsLeave') is True,
+                                               sources, progress, at)
                 # Shape join: every clip keeps its own picture shape description.
                 if SHAPE_JOIN:
                     # Record the step name, so a failure message can say where the join stopped.
@@ -40241,6 +40259,56 @@ def run_join_job(job, nested=False, staged=False, batch=False):
                                    last_line=None)
             # Flush and close the log file and its handler.
             close_run_log(handler)
+
+
+# The last step of a join (D-603): the finished file's 24-bit, 32-bit and float PCM sound is stored as ALAC or FLAC. The join itself works
+# in PCM, which lines up to the exact sample; this runs once, on the finished file. If it cannot be done the finished PCM join is kept and
+# the Run Log says why: a good join is never lost over this.
+# Inputs: the finished file, the attempt folder, the destination (its name), the extension, the job's choice, whether the clips go to the
+# Trash afterwards, the clips, the progress function and the step-naming function. Returns the file to carry on with.
+def store_joined_deep_pcm(output, folder, destination, extension, choice, leaves, sources, progress, at):
+    # Only where the setting says so, and only for outputs that can hold ALAC or FLAC.
+    if choice != 'compress' or extension not in {'.mkv', '.mp4', '.m4v', '.mov'}:
+        return output
+    # The deep PCM sound tracks of the finished file.
+    held = [track for track in probe(output)['streams'] if track['codec_type'] == 'audio' and plain_copy.is_deep_pcm(track)]
+    # Nothing to store.
+    if not held:
+        return output
+    # The speaker names ALAC and FLAC could use, decided without decoding: nothing can be stored when no track has a form.
+    fillable = {1: 'mono', 2: 'stereo', **PCM_UNSTATED_MEANS}
+    if not any(plain_copy.deep_pcm_form(dict(track, channel_layout=track.get('channel_layout') or fillable.get(track.get('channels'))),
+                                        extension, FLAC_MP4_LAYOUTS)[0] for track in held):
+        # Say why for each, and keep the PCM.
+        for track in held:
+            progress(deep_pcm_kept_line(track, plain_copy.deep_pcm_form(dict(
+                track, channel_layout=track.get('channel_layout') or fillable.get(track.get('channels'))), extension, FLAC_MP4_LAYOUTS)[1]))
+        return output
+    # Edit lists (a hidden lead-in picture, or sound placed by an edit) are written back only for sound left as it is.
+    if extension in QUICKTIME_EXTENSIONS and deep_pcm_edit_lists_block(output, held):
+        for track in held:
+            progress(deep_pcm_kept_line(track, 'the joined file has edit lists (a hidden or trimmed part) that are only kept with the sound left as it is'))
+        return output
+    # Record the step name, so a failure message can say where the join stopped.
+    at('Storing the finished sound as ALAC or FLAC')
+    # Stop with a clear message if the drive cannot hold a second copy.
+    require_room(folder, file_bytes(output), 'storing the sound as ALAC or FLAC')
+    progress('Storing the joined 24-bit sound as ALAC or FLAC and checking it…')
+    # The new file, with a name of its own.
+    stored = folder / f'stored-{destination.name}'
+    try:
+        # The same remux every file gets, on the finished join.
+        remux(output, stored, progress, make_chapter_pictures=False, deep_pcm='compress', original_leaves=leaves)
+    # Not possible: keep the finished join, as it is.
+    except (RuntimeError, ValueError) as problem:
+        # Remove any half-made file (a missing file is fine).
+        if stored.exists():
+            stored.unlink()
+        progress(f'The joined sound is kept uncompressed, because {str(problem).rstrip(".")}.')
+        return output
+    # The old file has been checked against the new one, which nothing else reads.
+    join_space.release_staged(output, folder, sources)
+    return stored
 
 
 # ---------------------------------------------------------------------------------------------------------------------
