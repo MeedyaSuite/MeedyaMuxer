@@ -8,6 +8,13 @@ Note: this page is the b110 state. The older build-87 handoff text that `wip` (7
 
 - Web-optimised step now stores all tracks' samples in playing-time order (D-594, issue #747); `already_web_optimised` also checks it. Tests: `tests/test_mp4_layout_interleave.py`. NOT RUN: players/Plex, Codex review, the full suite.
 
+## Branch b113-fix-layout (30 December 2026, engine half built, not yet reviewed)
+
+- **Fix streaming layout** (D-596, issues #749 and #750; cause #747), engine side from `b113-mp4-layout` `67232d07`: `layout_state` in `src/engine/mp4_edits.py`; `src/engine/layout_repair.py` (`refusal`, `repair`); worker commands `--layout-scan` and `--fix-layout` in `src/engine/remux_helper.py` (files come as `{"files": [...]}` in the settings' `metadataEdits`; lines `MEEDYA_LAYOUT_SCAN=<token>:<json>` and `MEEDYA_LAYOUT_RESULT=<token>:<json>`); `.meedya-layout-` working folder kind; `layout_repair.py` added to `BuildApp.command`. Tests: `tests/test_layout_repair.py`, `tests/test_layout_worker.py`, `LayoutLinesFormat` in `tests/test_worker_app_contract.py`.
+- Two-name files and all cloud files (placeholders, synced folders) are skipped and listed; cloud support is #750.
+- **Next:** app side Steps 5-7 (Swift folder walk that leaves out hidden items, links and packages; the screen; reading the two lines; user guide wording).
+- **NOT RUN:** the full test suite; Codex review (rule A6); a real Plex or player check of a repaired file; the Swift reader of the two lines; a run on a very large file or a real cloud folder.
+
 ## Build 111 (28 December 2026) - read this first; older sections below are the b110 state
 
 - **Made, notarised and stapled, NOT YET VERIFIED:** version 0.38.0 build 111, from branch `b111-build-final` (`b111-fixes` `1317373c` plus the one-line `app_build=111`). Normal app `build/test/MeedyaMuxer.app` and private Plus `build/test/MeedyaMuxerPlus.app` in the main checkout (build 110 is in `build/test/build110/`). The Plus copy is never published (D-333).

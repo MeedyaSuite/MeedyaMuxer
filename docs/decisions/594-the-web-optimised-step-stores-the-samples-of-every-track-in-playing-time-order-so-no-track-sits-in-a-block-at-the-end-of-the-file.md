@@ -10,4 +10,6 @@
 **Refines:** D-116 and D-122 (what "web-optimised" means), by back-pointer only.
 **Supersedes:** none.
 
+**Refined by:** D-596 (the same layout applied to existing files by the Fix streaming layout action)
+
 **Issue:** [#747](https://github.com/MeedyaSuite/MeedyaMuxer/issues/747)

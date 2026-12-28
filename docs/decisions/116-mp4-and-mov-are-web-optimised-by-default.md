@@ -9,6 +9,8 @@
 **Where:** `src/mp4_edits.py` (`make_fast_start`), the output paths listed in `docs/plans/chapter-editor-and-release-items.md` section 1.1, the setting in `src/MacRemuxHelperApp.swift`, tests in `tests/test_fast_start_paths.py` (built in packages F1 and F2 of the plan).
 **Supersedes:** nothing.
 
+**Refined by:** D-596 (the explicit Fix streaming layout action repairs existing files in place; it does not follow this decision's setting)
+
 **Issue:** [#225](https://github.com/MeedyaSuite/MacRemuxHelper/issues/225)
 
 **Superseded in part by:** D-122 (its sentence that edits of an existing file keep their layout; everything else in this decision stands)

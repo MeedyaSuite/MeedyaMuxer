@@ -10,4 +10,6 @@
 **Supersedes:** none.
 **Refines:** none (this changes only the skip rule of #478, which had no decision of its own; D-296 is not touched).
 
+**Refined by:** D-596 (the cloud check is reused by Fix streaming layout to skip cloud files, not to read them)
+
 **Issue:** [#478](https://github.com/MeedyaSuite/MacRemuxHelper/issues/478)
