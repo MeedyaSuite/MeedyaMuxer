@@ -5454,6 +5454,40 @@ def hides(track):
     return bool(track['hidden'] or track['stretches'] > 1 or track['speed_change'] or track['unknown'])
 
 
+# The sound tracks of an MP4 or MOV whose edit list does not play the whole sound from its start: a start or end cut off by an editor
+# (D-611, D-605). Input: the file's path. Output: a set of track numbers (the position among all the file's tracks, as uneven_tracks counts).
+# A file that is not an ISO media file gives an empty set. Raises ValueError, KeyError, IndexError or struct.error for a damaged index.
+@plain_damage('movie index of the file')
+def trimmed_sound_tracks(path):
+    """The numbers of the sound tracks whose edit list plays only part of the sound (a trim), as an editor leaves them."""
+    # The movie index.
+    movie = read_movie(path)
+    # Not an ISO media file.
+    if movie is None:
+        # Nothing to report.
+        return set()
+    # The movie clock.
+    movie_scale = _timed(dict(movie)[b'mvhd'])[0]
+    # The result.
+    found = set()
+    # Visit each track.
+    for number, (_, handler, boxes) in enumerate(_tracks(movie)):
+        # Only sound.
+        if handler != b'soun':
+            # Skip others.
+            continue
+        # The media clock and the media length of the track.
+        mdhd = _children(boxes[b'mdia'])[b'mdhd']
+        scale = struct.unpack_from('>I', mdhd, 20 if mdhd[0] == 1 else 12)[0] or 1
+        length = struct.unpack_from('>Q', mdhd, 24)[0] if mdhd[0] == 1 else struct.unpack_from('>I', mdhd, 16)[0]
+        # A track that plays less than all of its sound.
+        if not _plays_whole_sound(boxes, movie_scale or 1, scale, length):
+            # Remember it.
+            found.add(number)
+    # Hand back the set.
+    return found
+
+
 # What a track other than video holds, by its handler.
 TRACK_KINDS = {b'soun': 'sound', b'sbtl': 'subtitle', b'text': 'subtitle', b'subt': 'subtitle', b'clcp': 'subtitle'}
 

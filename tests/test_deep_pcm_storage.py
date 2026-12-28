@@ -323,7 +323,7 @@ class StaysPcmTests(MediaTestCase):
 
     def test_seven_one_in_mov(self):
         source = make_movie(self.folder / 'seven.mov', 'pcm_s24le', '7.1', 8, seconds=1, kind='sine')
-        self.kept(source, '.mov', ('7.1', 'MKV'))
+        self.kept(source, '.mov', ('7.1', 'choose MP4'))
 
     def test_two_point_one_in_mp4(self):
         source = make_movie(self.folder / 'twoone.mov', 'pcm_s24le', '2.1', 3, seconds=1, kind='sine')

@@ -647,7 +647,13 @@ def deep_pcm_form(stream, extension, flac_mp4_layouts, protected=False):
         why = f'ALAC{"" if extension == ".mov" else " and FLAC"} in {name} cannot state the layout {layout} without naming the speakers wrongly'
         if layout in SIDE_RENAMES and protected:
             why = f'storing it as ALAC would rename its speakers ({layout}), which protected Auro-3D sound does not allow'
-        return None, why + ('; MKV keeps every layout, so choose MKV to store it as FLAC' if not protected else '')
+        # The advice must not send a person round in a circle (D-611): an MKV join says MP4 keeps these speakers, so a MOV says MP4 too
+        # where MP4 can store them as FLAC; otherwise MKV, which keeps every layout.
+        if protected:
+            return None, why
+        if extension == '.mov' and layout in flac_mp4_layouts.get(channels, ()):
+            return None, why + '; MP4 stores it as FLAC, so choose MP4'
+        return None, why + '; MKV keeps every layout, so choose MKV to store it as FLAC'
     # MKV: FLAC keeps every layout of up to eight channels.
     if extension == '.mkv':
         return build('flac', layout, '', ()), None

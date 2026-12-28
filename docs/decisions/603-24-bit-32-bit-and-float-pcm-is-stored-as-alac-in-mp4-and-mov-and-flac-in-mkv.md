@@ -18,6 +18,7 @@
 **Guide wording (for the User Guide and Settings text, written by the documentation task):** "Uncompressed sound (PCM) of 24 bits or more makes very large files. When the app writes a new file it stores such a track in a lossless format instead: ALAC (Apple's lossless format) in MP4 and MOV, and FLAC in MKV; an MP4 uses FLAC when ALAC has no place for the speaker layout, such as ordinary 7.1. Nothing is lost from 24-bit sound: the app decodes the new track and compares it with the original. 32-bit and float sound is stored at 24 bits and the Run Log says 'rounded to 24 bits' if that rounds anything. 16-bit sound stays as it is. Sometimes the track stays uncompressed, and the Run Log says why. To keep PCM choose Keep uncompressed under Settings, Audio, Large uncompressed sound, or for one file in Edit Options. Changing chapters, tags or the streaming layout of an existing file never changes its sound. The optional Eclipsa Audio copy still stores 24-bit sound uncompressed."
 **Refines:** D-583 and D-584 (where they say PCM is the answer for a file the app writes: for 24-bit sound and deeper the finished file stores ALAC or FLAC, and for a join PCM is only the working form); D-012, D-069 and D-490 (the Auro-3D "ends as 24-bit PCM" ending only).
 **Supersedes:** none.
+**Refined by:** D-611.
 **Related:** D-109, D-489, D-492, D-494, D-499, D-517, D-518, D-582 to D-592, D-601, D-605, issue #739.
 
 **Issue:** [#739](https://github.com/MeedyaSuite/MeedyaMuxer/issues/739)

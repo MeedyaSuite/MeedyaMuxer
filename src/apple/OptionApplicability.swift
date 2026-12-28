@@ -655,7 +655,7 @@ enum OptionRules {
     /// Speaker setting with nothing to choose.
     static let noSpeakerChoice = "No lossless track here has speakers ALAC cannot hold." // Speaker reason text
     static let noDeepPCM = "This file has no uncompressed sound of more than 16 bits." // Large uncompressed sound reason text (D-603)
-    static let deepPCMOutput = "Only MKV, MP4, M4V and MOV outputs store large uncompressed sound as ALAC or FLAC." // reason text (D-603)
+    static let deepPCMOutput = "Only MKV, MP4 and MOV outputs store large uncompressed sound as ALAC or FLAC." // reason text (D-603)
     /// Channels with one channel.
     static let oneChannel = "This file holds one channel." // Channels reason text
     /// HDR: no HDR video.
