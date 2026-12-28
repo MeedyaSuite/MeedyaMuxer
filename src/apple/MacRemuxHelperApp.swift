@@ -112,6 +112,8 @@ private struct AudioSettings: View {
     @AppStorage(Self.protectUncheckedKey) var protectUnchecked = true
     // What to do when a speaker layout does not fit ALAC (Apple Lossless); see SpeakerFallback.
     @AppStorage(SpeakerFallback.key) private var speakerFallback = SpeakerFallback.standard
+    // What to do with uncompressed sound of 24 bits or more (D-603); see DeepPCMChoice.
+    @AppStorage(DeepPCMChoice.key) private var deepPCM = DeepPCMChoice.standard
     // Stereo Dolby Digital replacement: off until switched on (#434, D-276).
     @AppStorage(Self.replaceStereoDolbyKey) private var replaceStereoDolby = false
     // The hint about sound tracks that may be larger than needed: on until switched off (#512).
@@ -206,6 +208,22 @@ private struct AudioSettings: View {
                         + "FLAC copy with exactly the same speakers and an ALAC copy marked 7.1 wide, whose side surrounds "
                         + "play from the front on Apple players. MOV cannot hold FLAC, so it gets the ALAC copy only. Nothing "
                         + "is mixed down unless you choose that. Each file can override this in Edit Options.")
+            // What a new file does with uncompressed sound of 24 bits or more (D-603). The Binding guards against a stored value that is no longer offered.
+            Picker("Large uncompressed sound (24-bit and above)", selection: Binding(
+                // Read: show the stored choice only if it is still a known option, otherwise show the standard one.
+                get: { DeepPCMChoice.all.contains(deepPCM) ? deepPCM : DeepPCMChoice.standard },
+                // Write: store whatever the user picked.
+                set: { deepPCM = $0 })) {
+                // One menu entry per known choice, titled by DeepPCMChoice.title.
+                ForEach(DeepPCMChoice.all, id: \.self) { Text(DeepPCMChoice.title($0)).tag($0) }
+            }
+            // Says the rule, what it never changes, and where each file can override it.
+            SettingNote(summary: "24-bit, 32-bit and float PCM is stored as ALAC (MP4, MOV) or FLAC (MKV).",
+                        detail: "Uncompressed sound (PCM) of 24 bits or more makes very large files. ALAC (Apple's lossless format) and FLAC hold "
+                        + "exactly the same sound in less space, and the app compares the decoded sound with the original before saving. 32-bit and float "
+                        + "sound is stored at 24 bits, and the Run Log says \"rounded to 24 bits\" when that changes anything. 16-bit PCM is not changed. "
+                        + "A track whose speakers neither format can name, or whose sound would be damaged, stays uncompressed, and the Run Log says why. "
+                        + "Choose Keep uncompressed if you edit the file in software that needs PCM. Each file can override this in Edit Options.")
             // Opt-in automatic replacement of plain stereo Dolby Digital by its AAC copy (#434).
             Toggle("Replace stereo Dolby Digital with AAC automatically", isOn: $replaceStereoDolby)
             // Describes exactly which tracks qualify and that the original file is never changed.
@@ -1218,6 +1236,8 @@ private struct RemuxJob: Encodable {
     let accept_losses: [LossItem]
     /// What to do for a track whose speakers ALAC cannot hold (D-109). A worker without this field ignores it.
     let speaker_fallback: String
+    /// What to do with uncompressed sound of 24 bits or more: "compress" (ALAC or FLAC) or "keep" (D-603). A worker without this field uses "compress".
+    let deep_pcm: String
     // Look up catalog metadata for this file.
     let lookup: Bool
     // Create trickplay (seek preview) images; the exact format is defined in the worker.
@@ -7584,6 +7604,8 @@ final class Workflow: ObservableObject, ListUndoSource {
                                accept_losses: agreed,
                                // Speaker layout to fall back on when a channel layout is not known.
                                speaker_fallback: selected.effectiveSpeakerFallback,
+                               // Uncompressed sound of 24 bits or more: stored as ALAC or FLAC unless this file or the setting says keep it (D-603).
+                               deep_pcm: selected.effectiveDeepPCM,
                                // Catalog lookup for video, or the music lookup for audio exports (#391).
                                lookup: selected.isAudio ? selected.musicLookup && CatalogChoices.musicBrainzOn(in: UserDefaults.standard) : selected.lookup, trickplay: selected.trickplay, catalog_artwork: selected.catalogArtwork,
                                // Whether a stereo Dolby track is replaced (Settings).
@@ -8713,6 +8735,8 @@ final class Workflow: ObservableObject, ListUndoSource {
                                       "lookup": JoinLookup.isOn(in: UserDefaults.standard),
                                       // Whether the joined file is only partly checked (D-330); off unless turned on.
                                       "quickCheck": UserDefaults.standard.bool(forKey: JoinQuickCheck.key),
+                                      // What to do with the finished join's uncompressed sound of 24 bits or more (D-603): the Settings choice.
+                                      "deepPCM": DeepPCMChoice.setting(),
                                       // How far the sound of an MP4 or MOV join may drift from its pictures, in ms (D-496); older saved jobs lack it and read as 0.
                                       "mp4SoundDriftLimitMs": JoinSoundDrift.limit,
                                       // What to do when the sound would drift more than that (D-497); older saved jobs lack it and read as "refuse".

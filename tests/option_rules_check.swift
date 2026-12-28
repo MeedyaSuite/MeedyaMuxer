@@ -333,6 +333,13 @@ struct OptionRulesCheck {
         let noPlan = facts(#"{"capabilities":["audio","companion-alac"]}"#)
         // Without a plan both options fall back to "unknown": enabled, no note.
         expect(judge(.alac, noPlan, alacOn) == .unknown("") && judge(.speakerFallback, noPlan, alacOn) == .unknown(""), "no plan: fall back to the capability")
+        // D-603: the choice for large uncompressed sound applies only to a file that has such sound and an MKV, MP4, M4V or MOV output.
+        let deepFacts = facts(#"{"capabilities":["audio","deep-pcm"],"container":"MOV"}"#)
+        let plainFacts = facts(#"{"capabilities":["audio"],"container":"MOV"}"#)
+        expect(judge(.deepPCM, deepFacts) == .applies, "a file with 24-bit PCM can store it as ALAC or FLAC")
+        expect(judge(.deepPCM, plainFacts) == .doesNotApply(OptionRules.noDeepPCM), "no large PCM: nothing to choose")
+        expect(judge(.deepPCM, deepFacts, webm) == .doesNotApply(OptionRules.deepPCMOutput), "WebM never stores it this way")
+        expect(judge(.deepPCM, deepFacts, mov) == .applies, "MOV stores it as ALAC")
         // D-517: a copy that only renames the side surrounds is offered, enabled, with the worker's note under the option.
         let sideNote = "Speaker labels: 5.1(side) → 5.1. Every channel is kept."
         // A plan whose ALAC copy carries that note (the same plan for every setting).

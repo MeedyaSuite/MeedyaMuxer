@@ -276,7 +276,9 @@ class SevenPointOneCompanionTests(unittest.TestCase):
         output = folder / (name or f'out.{extension}')
         # The job dictionary the app would send the worker.
         job = {'source': str(source), 'destination': str(output), 'subtitles': True, 'aac': False,
-               'audio_changes': False, 'titles': [], 'lossless_codecs': codecs, **more}
+               'audio_changes': False, 'titles': [], 'lossless_codecs': codecs,
+               # These tests are about the companion copies beside an original PCM track, so the PCM stays as it is (D-603 has its own tests).
+               'deep_pcm': 'keep', **more}
         # Only set the setting when given, so 'no setting' (older app) can be tested.
         if fallback:
             # Set the 7.1 setting on the job dictionary, as the app would.
@@ -946,7 +948,9 @@ class SideSurroundLabelTests(unittest.TestCase):
         output = folder / f'out.{extension}'
         # The job the app would send.
         job = {'source': str(source), 'destination': str(output), 'subtitles': True, 'aac': False,
-               'audio_changes': False, 'titles': [], 'lossless_codecs': list(codecs), **more}
+               'audio_changes': False, 'titles': [], 'lossless_codecs': list(codecs),
+               # These tests are about the companion copies beside an original PCM track, so the PCM stays as it is (D-603 has its own tests).
+               'deep_pcm': 'keep', **more}
         # Everything the worker prints.
         printed = io.StringIO()
         # 0 unless the worker exits with a code.

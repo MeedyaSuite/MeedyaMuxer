@@ -410,6 +410,8 @@ class WiringRules(unittest.TestCase):
         self.assertIn('.disabled(!judge(.pictureShape).enabled)', editor)
         # So is the speaker setting.
         self.assertIn('.disabled(!judge(.speakerFallback).enabled)', editor)
+        # The choice for large uncompressed sound (D-603) is greyed the same way.
+        self.assertIn('.disabled(!judge(.deepPCM).enabled)', editor)
 
     # Scenario: the app decodes the worker's inspection a second time into rule facts. A failure means the rules would get no facts.
     def test_the_inspection_is_read_a_second_time_into_the_facts(self):

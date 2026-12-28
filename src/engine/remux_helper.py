@@ -23174,6 +23174,10 @@ def queue_inspection(movie, path=None):
                and not needs_spatial_render(track, spatial) for track in streams):
             # Add "companion-alac" or "companion-flac".
             capabilities.add(f'companion-{codec}')
+    # The file has uncompressed sound of more than 16 bits, which the new file stores as ALAC or FLAC (D-603): the app shows the choice.
+    if any(plain_copy.is_deep_pcm(track) for track in streams if track.get('codec_type') == 'audio'):
+        # Capability word read by the app's option rules.
+        capabilities.add('deep-pcm')
     # HDR summaries for each video track.
     hdr_streams = []
     # HDR analysis reads the file, so it is skipped when only the probe result is known.

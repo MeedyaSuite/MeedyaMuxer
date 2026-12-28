@@ -407,7 +407,8 @@ class RealJoinTests(unittest.TestCase):
         output, printed = self.run_job('lossless', clips, {'convertAudioTracks': {
             '2': worker.LOSSLESS_ALAC, '3': worker.LOSSLESS_FLAC, '4': worker.LOSSLESS_AUDIO}})
         self.assertTrue(output.exists(), printed[-3000:])
-        self.assertEqual(codecs_of(output), ['alac', 'flac', 'pcm_s24le'])
+        # The PCM answer is the working form: the finished 24-bit track is stored as FLAC in an MKV (D-603).
+        self.assertEqual(codecs_of(output), ['alac', 'flac', 'flac'])
         for number in range(3):
             self.assert_in_step(output, number, *clips)
 
