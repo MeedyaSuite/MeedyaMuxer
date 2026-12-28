@@ -107,7 +107,7 @@ def _cell_absent(cell, total):
 # Input: the list of palette words. Output: text. No side effects.
 def _palette_key(palette):
     """Twelve hex digits."""
-    return hashlib.sha1(",".join("%08x" % word for word in palette).encode("ascii")).hexdigest()[:12]
+    return hashlib.sha1(",".join("%08x" % word for word in palette).encode("ascii"), usedforsecurity=False).hexdigest()[:12]  # nosem: python.lang.security.insecure-hash-algorithms.insecure-hash-algorithm-sha1 (only makes a short name, not security)
 
 
 # Build the pool of a DVD: one group per title set that a distinct version uses, one section per program chain, one scene per cell

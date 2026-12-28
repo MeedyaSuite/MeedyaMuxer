@@ -259,7 +259,8 @@ def list_disc(spec, extra=None):
         kind, description = describe(source["root"])
         name = disc_name(spec, source["root"])
         if extra is not None:
-            pool = extra(kind, source["root"], description)
+            # "extra" is our own callback, not a database query (bandit B610 is a false alarm here).
+            pool = extra(kind, source["root"], description)  # nosec B610
         if spec.get("type") == "iso":
             description = _rewrite_paths(description, [source["mount"], source["root"], os.path.realpath(source["mount"] or "")],
                                          source["display"])

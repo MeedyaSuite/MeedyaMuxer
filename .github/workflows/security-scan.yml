@@ -101,7 +101,7 @@ jobs:
         run: python -m pip install "semgrep==${SEMGREP_VERSION}"
       # Two reviewed false alarms (read by hand, 14 December 2026), so the scan
       # is split in two to silence each rule on its own file ONLY:
-      #  * src/chapter_signals.py, os.chmod(work, 0o700): this makes the work
+      #  * src/engine/chapter_signals.py, os.chmod(work, 0o700): this makes the work
       #    folder private to the owner (the safe direction); the rule only
       #    dislikes any chmod. 0o700 is not world-writable.
       #  * tools/ocr_eval/make_set.py, subprocess.run([... 'swiftc' ...]): a
@@ -112,16 +112,16 @@ jobs:
       - name: Scan (all files except the two reviewed ones)
         # --metrics=off: send nothing about this code to the tool's makers.
         run: >-
-          semgrep scan --config p/python --config p/github-actions
+          semgrep scan --config p/python --config p/github-actions --max-target-bytes 0
           --error --metrics=off
-          --exclude src/chapter_signals.py --exclude tools/ocr_eval/make_set.py
+          --exclude src/engine/chapter_signals.py --exclude tools/ocr_eval/make_set.py
           src tools tests .github/workflows
       - name: Scan (the two reviewed files, minus their reviewed rule)
         # A branch that does not hold one of the two files yet (an older channel branch) simply has nothing to scan for it,
         # so only the files that exist are given to semgrep; with none, this step does nothing.
         run: |
           files=""
-          for f in src/chapter_signals.py tools/ocr_eval/make_set.py; do
+          for f in src/engine/chapter_signals.py tools/ocr_eval/make_set.py; do
             if [ -f "$f" ]; then files="$files $f"; fi
           done
           if [ -z "$files" ]; then
