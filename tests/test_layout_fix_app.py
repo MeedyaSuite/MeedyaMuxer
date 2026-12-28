@@ -67,5 +67,40 @@ class RulesAndWalk(unittest.TestCase):
             self.assertEqual((ran.returncode, ran.stdout.strip().splitlines()[-1]), (0, 'OK'), ran.stdout)
 
 
+class QueueJobWiring(unittest.TestCase):
+    """The queue job: its kind, its files, its claims, its ending words."""
+
+    def test_the_job_is_a_queue_kind_with_its_own_rules(self):
+        # Scenario: the kind is saved as version 2, never claims every file at once, and is not editable.
+        self.assertIn('case layoutFix', (APPLE / 'QueueJobs.swift').read_text(encoding='utf-8'))
+        self.assertIn('QueueJobKind.layoutFix.rawValue', (APPLE / 'QueueStore.swift').read_text(encoding='utf-8'))
+        self.assertIn('case .layoutFix: return []', function('private func claimWants('))
+        self.assertIn('.layoutFix', function('func editPendingJob('))
+        self.assertIn('job.jobKind != .layoutFix', (APPLE / 'QueuePane.swift').read_text(encoding='utf-8'))
+
+    def test_its_files_are_both_read_and_replaced(self):
+        # Scenario: the clash and order rules protect every file of the job.
+        self.assertIn('QueueFiles(inputs: layoutFiles, removes: layoutFiles)', APP)
+        self.assertIn('jobKind == .layoutFix ? layoutFiles', APP)
+
+    def test_the_run_reads_the_result_line_with_the_runs_token(self):
+        # Scenario: only a result line carrying this run's token is believed, and a stop never says "Nothing was saved".
+        self.assertIn('LayoutFix.decodeResult(line: line, token: runToken)', APP)
+        self.assertIn('LayoutFix.stoppedNote(layoutResultByWorker)', APP)
+        self.assertIn('LayoutFix.failureNote(layoutResultByWorker)', APP)
+
+    def test_adding_refuses_files_open_in_an_editor_and_clashes(self):
+        # Scenario: a file open in the chapter or metadata editor is refused with the shared sentence, and the clash rule is applied.
+        add = function('fileprivate func addLayoutJob(')
+        self.assertIn('QueueJobRules.clash(', add)
+        self.assertIn('FileUseRules.goneWords(', add)
+        self.assertIn('chapterTarget?.source', add)
+        self.assertIn('metadataSource', add)
+
+    def test_the_stop_question_says_what_stays(self):
+        # Scenario: stopping a layout fix says files already fixed stay fixed.
+        self.assertIn('Files already fixed stay fixed.', function('func stopJob('))
+
+
 if __name__ == '__main__':
     unittest.main()

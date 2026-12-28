@@ -225,6 +225,29 @@ struct QueueStoreCheck {
         try store.save(waiting: [disc], running: nil)
         if case .loaded(let reread) = store.load() { check(reread.waiting.first?.kind == "discSave", "a disc job is read back as a disc job") }
         else { check(false, "the disc queue is read back") }
+        // D-596: a Fix Streaming Layout job makes version 2, reads back with its file list, protects all its files in the clash rules,
+        // and a changed or missing file does not block its restore (the worker judges each file again when it reaches it).
+        var layout = job(a, name: "Films", kind: "layoutFix")
+        layout.inputs = [facts.saved(a.path), facts.saved(b.path)]
+        layout.metadataEdits = LayoutFix.request([a, b])
+        check(try versionWritten(waiting: [layout]) == 2, "a layout job makes version 2")
+        check(try versionWritten(waiting: [one], putBack: [SavedPutBack(job: layout, note: "x")]) == 2, "a put-back layout job makes version 2")
+        try store.save(waiting: [layout], running: nil)
+        if case .loaded(let reread) = store.load() {
+            check(reread.waiting.first?.kind == "layoutFix" && reread.waiting.first == layout, "a layout job is read back whole")
+            check(LayoutFix.files(inRequest: reread.waiting.first?.metadataEdits) == [a, b], "its file list reads back in order")
+        } else { check(false, "the layout queue is read back") }
+        let layoutFiles = QueueRestore.files(layout)
+        check(layoutFiles.inputs == [a, b] && layoutFiles.removes == [a, b], "every file of a layout job is both read and replaced")
+        check(QueueJobRules.clash(new: QueueFiles(inputs: [b]), existing: [layoutFiles]) == b, "a reader of its second file is refused")
+        try Data("changed contents".utf8).write(to: b)
+        check(QueueRestore.recheck(layout, facts: facts) == nil, "a changed file does not stop a layout job from running")
+        let keptChanged = QueueRestore.settle(SavedQueue(version: 2, waiting: [layout], running: nil), facts: facts)
+        check(keptChanged.waiting == [layout] && keptChanged.failed.isEmpty, "a layout job whose file changed is still waiting after a restore")
+        try fm.removeItem(at: b)
+        let keptGone = QueueRestore.settle(SavedQueue(version: 2, waiting: [layout], running: nil), facts: facts)
+        check(keptGone.waiting == [layout] && keptGone.failed.isEmpty, "a layout job whose file has gone is still waiting after a restore")
+        try Data("bbbbbb".utf8).write(to: b)
         let alien = job(a, name: "alien-out.mkv", kind: "somethingNew")
         let strange = QueueRestore.settle(SavedQueue(version: 2, waiting: [alien, two], running: alien), facts: facts)
         check(strange.waiting == [two], "an unknown kind does not wait")

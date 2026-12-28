@@ -31,7 +31,9 @@ class SavedQueueProgram(unittest.TestCase):
             built = subprocess.run(
                 ['/usr/bin/xcrun', 'swiftc', '-parse-as-library', '-swift-version', '5', '-suppress-warnings',
                  '-module-cache-path', str(folder / 'cache'), str(ROOT / 'src' / 'apple' / 'QueueJobs.swift'),
-                 str(ROOT / 'src' / 'apple' / 'QueueStore.swift'), str(ROOT / 'tests' / 'queue_store_check.swift'),
+                 str(ROOT / 'src' / 'apple' / 'QueueStore.swift'), str(ROOT / 'src' / 'apple' / 'LayoutFix.swift'),
+                 str(ROOT / 'src' / 'apple' / 'DroppedFiles.swift'), str(ROOT / 'src' / 'apple' / 'EngineLines.swift'),
+                 str(ROOT / 'tests' / 'queue_store_check.swift'),
                  '-o', str(program)], capture_output=True, text=True, timeout=600)
             self.assertEqual(built.returncode, 0, built.stderr[-3000:])
             scratch = folder / 'scratch'
