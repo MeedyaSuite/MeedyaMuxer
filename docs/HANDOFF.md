@@ -9,6 +9,8 @@ Note: this page is the b110 state. The older build-87 handoff text that `wip` (7
 - Web-optimised step now stores all tracks' samples in playing-time order (D-594, issue #747); `already_web_optimised` also checks it. Tests: `tests/test_mp4_layout_interleave.py`. NOT RUN: players/Plex, Codex review, the full suite.
 - Review round 1 fixes (D-597, issue #747): old QuickTime sound with a wrong sample size is no longer cut (size comes from the sound description; media bytes must be kept); sparse-picture files are judged against the writer's own order and fall back to the box move instead of giving up. Tests: `tests/test_mp4_layout_sparse_and_pcm.py`. NOT RUN: round 2 review, players/Plex, the full suite.
 
+- Review round 2 fixes (D-601, issue #747): chapter saves of MOV files with PCM sound are no longer refused (PCM compared as one hash of its bytes after the re-order); µ-law/A-law format sets no longer clash; 24-bit `ipcm`/`fpcm` take their size from `pcmC`. Tests: `tests/test_mp4_layout_pcm_compare.py`. Not done: `stsc` comparison, 12M-sample log when the index is already in front. NOT RUN: round 3 review, players/Plex, the full suite.
+
 ## Build 111 (28 December 2026) - read this first; older sections below are the b110 state
 
 - **Made, notarised and stapled, NOT YET VERIFIED:** version 0.38.0 build 111, from branch `b111-build-final` (`b111-fixes` `1317373c` plus the one-line `app_build=111`). Normal app `build/test/MeedyaMuxer.app` and private Plus `build/test/MeedyaMuxerPlus.app` in the main checkout (build 110 is in `build/test/build110/`). The Plus copy is never published (D-333).

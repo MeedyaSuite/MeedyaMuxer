@@ -3056,6 +3056,30 @@ PCM_FORMATS = {b'sowt', b'twos', b'in24', b'in32', b'fl32', b'fl64', b'raw ', b'
 SLACK_SHARE = 0.01
 
 
+# The bits in one value of ISO uncompressed sound ('ipcm', 'fpcm'), read from the 'pcmC' box among the child boxes that
+# follow the 36-byte sound entry header, or None when there is no readable 'pcmC' (D-601). Input: those child boxes.
+def _pcm_box_bits(children):
+    """Bits per sample from the 'pcmC' box (size, type, version and flags, format flags, sample size), or None."""
+    # Walk the child boxes.
+    at = 0
+    # Each needs its 8-byte header.
+    while at + 8 <= len(children):
+        # Size and type.
+        size, kind = struct.unpack_from('>I4s', children, at)
+        # A broken size ends the search.
+        if size < 8 or at + size > len(children):
+            # Not found.
+            return None
+        # The box wanted: 4 bytes of version and flags, 1 of format flags, 1 of sample size.
+        if kind == b'pcmC' and size >= 14:
+            # The sample size in bits (16, 24 or 32; 32 or 64 for floating point).
+            return children[at + 13] or None
+        # Next box.
+        at += size
+    # Not found.
+    return None
+
+
 # The size in bytes of one frame of uncompressed sound, from the sample description (stsd) of a sound track, or None when
 # the track is not uncompressed sound or its entries do not agree (S1, D-597). Input: the 'stsd' payload. Reads the QuickTime
 # sound description version 0 (channels and bits per sample), version 1 (bytes per frame) and version 2 (bytes per packet).
@@ -3081,8 +3105,18 @@ def _pcm_frame_size(stsd):
         version = struct.unpack_from('>H', stsd, at + 16)[0]
         # Channels and bits per sample (version 0 and 1 fields).
         channels, bits = struct.unpack_from('>HH', stsd, at + 24)
+        # D-601: ISO 'ipcm' and 'fpcm' entries keep the real bits per sample in their 'pcmC' box, not in the fixed 16 above.
+        wide = _pcm_box_bits(stsd[at + 36:at + size]) if kind in (b'ipcm', b'fpcm') else None
+        # Only 'ipcm' and 'fpcm' look there, and a missing box is no answer.
+        if kind in (b'ipcm', b'fpcm') and wide is None:
+            # Not sure.
+            return None
         # Version 2 keeps its own fields further on.
-        if version == 2 and size >= 72:
+        if wide:
+            # Whole bytes of one value for each channel.
+            frame = channels * ((wide + 7) // 8)
+        # Version 2 of the QuickTime description.
+        elif version == 2 and size >= 72:
             # Bytes per audio packet (a packet of this format holds frames_per_packet frames).
             per_packet, frames = struct.unpack_from('>II', stsd, at + 64)
             # One frame is the packet divided by its frames.
@@ -5205,9 +5239,10 @@ def _stored(ffprobe, path):
     return result
 
 
-# The formats of a sample description for uncompressed sound.
-PCM_FORMATS = {b'sowt', b'twos', b'in24', b'in32', b'fl32', b'fl64', b'lpcm', b'raw ', b'NONE', b'ipcm', b'fpcm',
-               b'ulaw', b'alaw'}
+# The formats of a sample description whose sound is compared as one hash of all its bytes when a copy is verified. A
+# different set from PCM_FORMATS above, which is only for the frame size (D-601: the two shared a name and the later won).
+PCM_COMPARE_FORMATS = {b'sowt', b'twos', b'in24', b'in32', b'fl32', b'fl64', b'lpcm', b'raw ', b'NONE', b'ipcm', b'fpcm',
+                       b'ulaw', b'alaw'}
 
 
 # Hash all the stored bytes of one track with ffmpeg, ignoring edit lists. Output: the hash as text (SHA-256).
@@ -5246,7 +5281,7 @@ def verify_carried(source, destination, sources, ffprobe, ffmpeg):
                     samples.pop()
         # Uncompressed (PCM) sound is compared as one hash of all its bytes, not packet by packet. Reason not recorded.
         if (originals[origin][1] == b'soun'
-                and _table(originals[origin][2]).get(b'stsd', b'')[12:16] in PCM_FORMATS):
+                and _table(originals[origin][2]).get(b'stsd', b'')[12:16] in PCM_COMPARE_FORMATS):
             # Compare a hash of all stored bytes.
             same = bool(held.get(origin)) and (_track_bytes(ffmpeg, source, origin)
                                                == _track_bytes(ffmpeg, destination, number))

@@ -173,19 +173,30 @@ def packet_digest(path, tools, keep_times=False):
     The hidden picture track of chapter pictures (FFmpeg lists it as a picture stream marked timed_thumbnails) is not
     part of the film: it is checked on its own by `verify_pictures`."""
     # Ask ffprobe (the media inspector) for each stream's index and whether it is flagged timed_thumbnails.
-    probe = subprocess.run([tools['ffprobe'], '-v', 'error', '-show_entries', 'stream=index:stream_disposition=timed_thumbnails',
+    probe = subprocess.run([tools['ffprobe'], '-v', 'error', '-show_entries', 'stream=index,codec_name:stream_disposition=timed_thumbnails',
                             '-of', 'json', str(path)], capture_output=True)
     # Stream numbers to leave out.
     skip = []
+    # Uncompressed (PCM) sound streams of an MP4 or MOV: compared as one hash of all their bytes (D-601).
+    whole = []
     # The JSON may be malformed.
     try:
+        # The streams as listed.
+        streams = json.loads(probe.stdout or b'{}').get('streams', [])
         # Collect streams flagged as timed thumbnails (the hidden chapter picture track).
-        skip = [item['index'] for item in json.loads(probe.stdout or b'{}').get('streams', [])
-                if (item.get('disposition') or {}).get('timed_thumbnails')]
+        skip = [item['index'] for item in streams if (item.get('disposition') or {}).get('timed_thumbnails')]
+        # D-601: the web-optimised re-order may group PCM sound into other chunks, and FFmpeg cuts PCM packets by chunk, so
+        # the packets differ in number while every byte and every sound is the same. Only for MP4 and MOV (keep_times).
+        if keep_times:
+            # Stream numbers of PCM sound.
+            whole = [item['index'] for item in streams if str(item.get('codec_name', '')).startswith('pcm_')
+                     and item['index'] not in skip]
     # Bad JSON or unexpected shape.
     except (ValueError, KeyError, TypeError):
         # Then nothing is skipped.
-        skip = []
+        skip, whole = [], []
+    # PCM streams are left out of the packet lines and hashed whole below.
+    skip = skip + whole
     # Select all video, audio and subtitle streams ('?' means "if any"), then remove each skipped stream with a negative map
     # ('-0:N').
     maps = ['-map', '0:v?', '-map', '0:a?', '-map', '0:s?'] + [part for index in skip for part in ('-map', f'-0:{index}')]
@@ -210,6 +221,17 @@ def packet_digest(path, tools, keep_times=False):
     if process.wait():
         # Refuse: the check could not be done.
         raise ValueError('The packets of the file could not be read to check the copy.')
+    # Each PCM stream: one hash of all its bytes, whatever the packet boundaries (D-601).
+    for index in whole:
+        # Copy the stream's bytes to FFmpeg's hash muxer.
+        done = subprocess.run([tools['ffmpeg'], '-v', 'error', '-nostdin', '-i', str(path), '-map', f'0:{index}', '-c', 'copy',
+                               '-f', 'hash', '-hash', 'sha256', '-'], capture_output=True)
+        # A failure means the check could not be done.
+        if done.returncode:
+            # Refuse.
+            raise ValueError('The packets of the file could not be read to check the copy.')
+        # Feed the stream number and its hash into the digest.
+        digest.update(f'pcm {index} '.encode() + done.stdout)
     # The hash as hexadecimal text.
     return digest.hexdigest()
 

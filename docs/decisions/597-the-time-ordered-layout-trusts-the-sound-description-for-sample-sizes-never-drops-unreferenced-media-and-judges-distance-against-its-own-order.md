@@ -9,5 +9,6 @@
 **Where:** `_sample_sizes`, `_pcm_frame_size`, `_layout_verdict`, `_reference_track`, `_ordered_pieces`, `_make_fast_start` and `_check_fast_start` in `src/engine/mp4_edits.py`; `media_bytes`, `media_bytes_kept` and `_same_samples` in `src/engine/library_metadata.py`; `left_as_is` in `src/engine/web_optimised.py`; the chapter rewrite in `src/engine/chapter_mp4.py`; tests in `tests/test_mp4_layout_sparse_and_pcm.py`.
 **Refines:** D-594 (by this record only; D-594 is not edited).
 **Supersedes:** none.
+**Refined by:** D-601.
 
 **Issue:** [#747](https://github.com/MeedyaSuite/MeedyaMuxer/issues/747)
