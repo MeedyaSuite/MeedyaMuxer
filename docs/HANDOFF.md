@@ -10,6 +10,8 @@ Note: this page is the b110 state. The older build-87 handoff text that `wip` (7
 - Added here (D-607, not reviewed): `layout_state` now says "left in its old order: <reason>" (state `not supported`) for an index-first file whose data cannot be re-ordered (trimmed PCM D-605, unit limit D-602/D-604); `layout_repair.repair` skips it with code `old order`; a trimmed file with the index at the end still gets the index move. Tests: `tests/test_layout_state_old_order.py`.
 - NOT reviewed: the repair action after the fixes, the `layout_state` wiring. NOT RUN: full suite, a build, players/Plex, Codex review.
 - Next: the PCM to ALAC/FLAC rule (D-603, plan `/private/tmp/claude-501/s/905453578315/scratchpad/plan-pcm/PLAN.md`), help and guide text for it, then build 112 with `app_build=112`.
+- Docs (branch `b114-docs`, not yet reviewed): User Guide and README cover the Plex layout, Fix Streaming Layout, AAC order and rare layouts, long PCM, and the 24-bit rule (D-603 text marked `check against D-603 when merged`).
+- No CHANGELOG file exists, so the user-visible changes are in the guide's "New since build 111" line.
 
 ## Branch b113-mp4-layout (28 December 2026, not yet reviewed)
 
