@@ -9,5 +9,6 @@
 **Where:** `QUICKTIME_PCM_LAYOUTS`, `join_target_layout_is_guessed_right` (now takes the output extension), `join_stated_layouts`, the speaker-layout check in `convert_join_audio`, `verify_join_output`, `_remux` (`approved_layouts`) and `run_join_job`, in `src/engine/remux_helper.py`; `tests/test_join_pcm_speaker_layout.py`.
 **Refines:** [D-582](582-pcm-with-no-stated-speaker-layout-is-allowed-only-for-layouts-a-player-guesses-right-from-the-channel-count.md).
 **Supersedes:** none.
+**Refined by:** [D-603](603-24-bit-32-bit-and-float-pcm-is-stored-as-alac-in-mp4-and-mov-and-flac-in-mkv.md)
 
 **Issue:** [#734](https://github.com/MeedyaSuite/MeedyaMuxer/issues/734), [#735](https://github.com/MeedyaSuite/MeedyaMuxer/issues/735), [#736](https://github.com/MeedyaSuite/MeedyaMuxer/issues/736), [#737](https://github.com/MeedyaSuite/MeedyaMuxer/issues/737)

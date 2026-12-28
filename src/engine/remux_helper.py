@@ -30846,7 +30846,7 @@ def plan_join_tracks(sources, movies, staged, tracks, speakers, container, limit
 # clips already match), 'differences' (plain-English lines), 'options' (conversion choices) and 'askSpeakers'. `container` is
 # the output's extension, because FLAC can only be offered where that container holds it (#661).
 # Does not write anything; it only compares.
-def check_join_clips(sources, movies, durations, speakers='keep', container='.mkv', only=None, limit=0, trims=None):
+def check_join_clips(sources, movies, durations, speakers='keep', container='.mkv', only=None, limit=0, trims=None, deep_pcm='compress'):
     # `only` is None for the whole join, or an output track number (the per-track menu's key, D-494): then just that track is judged
     # and the clips are known to differ there, so the 'already ready' answer is skipped.
     peers = join_audio_peers(movies, only) if only is not None else None
@@ -31136,6 +31136,10 @@ def check_join_clips(sources, movies, durations, speakers='keep', container='.mk
             # Drift above the person's limit that this answer would leave, shown with its figure (D-497).
             'drift': (forecast or {}).get('items', []),
             'title': ('Convert to lossless audio (ALAC)' if alac else 'Convert to lossless audio (FLAC)' if flac
+                      # PCM above 16 bits is stored as ALAC (MP4, MOV) or FLAC (MKV) when the join is finished, unless the setting says keep it (D-603).
+                      else f'Convert to lossless audio (stored as {"FLAC" if container == ".mkv" else "ALAC"})'
+                      if deep_pcm_choice(deep_pcm) == 'compress' and container in {'.mkv', '.mp4', '.m4v', '.mov'}
+                      and any(plain_copy.is_deep_pcm(target) for conversions in plans for _, target in conversions)
                       else 'Convert to uncompressed audio (PCM)'),
             'button': f'Convert to {name}',
             'summary': reencoded_summary({i for i, found in enumerate(plans) if found}, durations)
@@ -38433,7 +38437,8 @@ def run_join_check(job):
                 movies = [planned_clip(movies, rows, i) for i in range(len(movies))]
             # Describe the differences and safe choices, with the user's speaker-layout choice (default 'keep').
             result = check_join_clips(sources, movies, durations, job.get('speakers') or 'keep',
-                                      Path(job.get('destination') or 'x.mkv').suffix.lower(), limit=limit, trims=trims)
+                                      Path(job.get('destination') or 'x.mkv').suffix.lower(), limit=limit, trims=trims,
+                                      deep_pcm=job.get('deepPCM'))
             # A join that needs no conversion is forecast as it stands (D-496): more drift than the limit stops it now, less is said.
             if limit > 0 and result.get('ready') and (forecast := predict_join_drift(
                     sources, movies, trims, None, Path(job.get('destination') or 'x.mkv').suffix.lower(), limit)):
