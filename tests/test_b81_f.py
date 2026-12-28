@@ -7,7 +7,7 @@ from pathlib import Path
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT / 'src'))
+sys.path.insert(0, str(ROOT / 'src' / 'engine'))
 import remux_helper  # noqa: E402
 
 
@@ -19,12 +19,12 @@ class Minors(unittest.TestCase):
             self.assertEqual(remux_helper.app_version_line(), 'MeedyaMuxer (version unknown)')
 
     def test_answer_channel_only_for_job_and_join(self):
-        text = (ROOT / 'src' / 'MacRemuxHelperApp.swift').read_text(encoding='utf-8')
+        text = (ROOT / 'src' / 'apple' / 'MacRemuxHelperApp.swift').read_text(encoding='utf-8')
         self.assertIn('request.first == "--job" || request.first == "--join"', text)
         self.assertIn('CatalogNeed.asksInApp(arguments: arguments)', text)
 
     def test_season_zero_failure_is_not_a_failed_search(self):
-        text = (ROOT / 'src' / 'remux_helper.py').read_text(encoding='utf-8')
+        text = (ROOT / 'src' / 'engine' / 'remux_helper.py').read_text(encoding='utf-8')
         at = text.index("library.tvdb_episodes(token, row['tvdb_id'], 0, number)")
         self.assertIn('except (OSError, ValueError, KeyError):', text[at:at + 200])
 

@@ -2,7 +2,7 @@
 
 Plan of 11 December 2026 (Opus), under D-338 and D-339. Terminal line to add when it lands.
 
-**Already built:** worker commands `--chapter-analyse` (`chapter_signals.analyse_job`) and `--chapter-suggest` (`chapter_suggest.suggest_job`, also `action:"add"`), in `run_chapter_command` and `CHAPTER_COMMANDS` in `src/remux_helper.py`; `ChapterWorker.stream` in `src/ChapterEditor.swift` and `src/ChapterWorkerStream.swift`; progress, Stop, partial results, 60 s stall limit, cache. **Missing:** the sheet, settings, ways in.
+**Already built:** worker commands `--chapter-analyse` (`chapter_signals.analyse_job`) and `--chapter-suggest` (`chapter_suggest.suggest_job`, also `action:"add"`), in `run_chapter_command` and `CHAPTER_COMMANDS` in `src/engine/remux_helper.py`; `ChapterWorker.stream` in `src/apple/ChapterEditor.swift` and `src/apple/ChapterWorkerStream.swift`; progress, Stop, partial results, 60 s stall limit, cache. **Missing:** the sheet, settings, ways in.
 
 ## What the owner sees
 - "Suggest Chapters…" in four places: menu-bar Chapters menu, editor Edit menu and right-click menu (`ChapterMenuContent`), a toolbar button beside "Add Chapter at Player Position", and the empty-list sentence. Only when the list is loaded, not locked or busy, and the file has pictures or sound.
@@ -19,13 +19,13 @@ Plan of 11 December 2026 (Opus), under D-338 and D-339. Terminal line to add whe
 - Job shapes: analyse `{source, cache, soundTrack?, threads?, stallSeconds?}`; suggest `{cache, key, settings, existing:[ns]}`; add `{action:"add", document, edition, rows:[{ns,name}], mode, language, parentPath, endNs}`. "New set": app appends an empty plain edition to a copy and sends the copy.
 
 ## Swift
-- New `src/SuggestChaptersSheet.swift`: job/reply Codable types, `SuggestSettings` (UserDefaults), `SuggestChaptersModel`, the sheet view, `ChapterSession.addSuggestedChapters(_:count:)` through one `change(...)` call like `addGeneratedEdition`. No `URLSession`/`NWConnection`/`Network` (D-272).
-- `src/ChapterEditor.swift`: `@Published var suggest: SuggestOpening?`, `.sheet(item:)`, menu items, `ChapterMenuActions` fields, empty-list sentence.
-- `ChapterSettings` in `src/MacRemuxHelperApp.swift`: "Suggest Chapters" group, Advanced disclosure (flash distance), "Clear Analysis Cache".
+- New `src/apple/SuggestChaptersSheet.swift`: job/reply Codable types, `SuggestSettings` (UserDefaults), `SuggestChaptersModel`, the sheet view, `ChapterSession.addSuggestedChapters(_:count:)` through one `change(...)` call like `addGeneratedEdition`. No `URLSession`/`NWConnection`/`Network` (D-272).
+- `src/apple/ChapterEditor.swift`: `@Published var suggest: SuggestOpening?`, `.sheet(item:)`, menu items, `ChapterMenuActions` fields, empty-list sentence.
+- `ChapterSettings` in `src/apple/MacRemuxHelperApp.swift`: "Suggest Chapters" group, Advanced disclosure (flash distance), "Clear Analysis Cache".
 - Add the file to the swiftc line of `BuildApp.command`, and to every test list that names `EditionFilterSheet.swift` (`test_chapter_editor_contract.NEW_FILES`, `test_chapter_editor_session.FILES`, `test_language_field`, `test_player_layout`, `test_build_module_list`, others found by grep) and `SWIFT_FILES` in `test_chapter_suggest_local_only.py`.
 
 ## Credits (D-339, #531)
-Credits page in `src/CatalogSettings.swift`: a "Bundled tools" section (MKVToolNix, MediaInfo, IAMF decoder, HDR tools, Auro-3D detection; licence and notices folder each), plus a marked FDK AAC line shown only when the encoder file (`ffmpeg-fdk`) is really in the app. Standard build never shows it.
+Credits page in `src/apple/CatalogSettings.swift`: a "Bundled tools" section (MKVToolNix, MediaInfo, IAMF decoder, HDR tools, Auro-3D detection; licence and notices folder each), plus a marked FDK AAC line shown only when the encoder file (`ffmpeg-fdk`) is really in the app. Standard build never shows it.
 
 ## Tests
 Extend `tests/test_chapter_suggest_commands.py` (frame, clear, overlap); new `tests/test_suggest_chapters_sheet.py` (text checks like `test_edition_filter_sheet.py`: defaults equal `DEFAULTS`, weaker hidden, Keep default, Undo name, one `change`, Cancel stops worker, menu entries); `tests/chapter_editor_check.swift` contract cases; session test that one Undo removes all added chapters; Credits text test. Full suite (`python3 -m unittest discover -s tests -q`, HOME/TMPDIR in scratch), guide tests, `check_decisions_recorded.py`. Python is 3.9.6.

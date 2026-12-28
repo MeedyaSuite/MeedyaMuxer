@@ -1,9 +1,9 @@
 # The chapter model, reading, checks and exact frame times (package C1, D-119, D-120, D-121).
 # Copyright © 2026 MWBM Partners. All rights reserved.
-# How this file fits: the main unit and integration test of the chapter feature. src/chapters.py is the chapter model
+# How this file fits: the main unit and integration test of the chapter feature. src/engine/chapters.py is the chapter model
 # (editions, chapters, names, languages, times), the Matroska XML reader and writer, the checker that finds problems,
-# the loss reporter and the bulk modifications. src/chapter_files.py reads real files (MKV, MP4, MOV, M4A, MP3, FLAC,
-# Opus), runs the checks and the modify and frame-time jobs, and src/remux_helper.py exposes them on the command line as
+# the loss reporter and the bulk modifications. src/engine/chapter_files.py reads real files (MKV, MP4, MOV, M4A, MP3, FLAC,
+# Opus), runs the checks and the modify and frame-time jobs, and src/engine/remux_helper.py exposes them on the command line as
 # --read-chapters, --check-chapters and --modify-chapters. This file tests all three layers. Tests that need real media
 # use generated clips and are skipped when FFmpeg or MKVToolNix is missing.
 """Generated clips only; real FFmpeg and MKVToolNix. Nothing is played and no app is launched."""
@@ -23,7 +23,7 @@ import tempfile
 import unittest
 
 # Make src importable without installing.
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src' / 'engine'))
 # Make the sibling fixture modules importable.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 # Job level chapter functions: read, check, modify, frame times.
@@ -989,7 +989,7 @@ class CommandTests(unittest.TestCase):
     # finished process (stdout, stderr and return code are captured as text).
     def call(self, *arguments):
         # Path of the worker script.
-        script = Path(__file__).resolve().parents[1] / 'src' / 'remux_helper.py'
+        script = Path(__file__).resolve().parents[1] / 'src' / 'engine' / 'remux_helper.py'
         # map(str, ...) turns Path arguments into text.
         return subprocess.run([sys.executable, str(script), *map(str, arguments)], capture_output=True, text=True,
                               env={'PATH': '/opt/homebrew/bin:/usr/bin:/bin', 'HOME': str(self.folder),

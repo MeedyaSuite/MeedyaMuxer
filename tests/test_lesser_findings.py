@@ -19,7 +19,7 @@ import unittest
 from unittest.mock import patch
 
 # Put src/ on the import path so the worker modules load without installing anything.
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src' / 'engine'))
 # Put tests/ on the path for the shared helpers.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 # Library module: provides the MP4 atom (box) builder.

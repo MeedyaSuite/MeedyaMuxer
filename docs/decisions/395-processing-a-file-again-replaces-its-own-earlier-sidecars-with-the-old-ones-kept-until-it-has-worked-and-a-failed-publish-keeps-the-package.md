@@ -9,3 +9,4 @@
 **Where:** `publish_flat_package` in `src/library_metadata.py`; the call in `src/remux_helper.py` (the "Publishing the verified library package" step); `tests/test_publish_republish.py`.
 **Refines:** [D-375](375-season-artwork-is-named-for-the-season-and-sidecar-artwork-is-never-shrunk-and-is-fetched-at-full-size.md), [D-376](376-artwork-is-always-the-biggest-available-never-a-small-copy-it-is-embedded-too-and-a-new-lookup-replaces-earlier-sidecar-artwork.md).
 **Refined by:** D-399
+**Refined by:** D-553

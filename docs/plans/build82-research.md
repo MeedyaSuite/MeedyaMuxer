@@ -6,7 +6,7 @@ Model output from 10 December 2026, saved as written. Terminal line to add when 
 
 MeedyaMuxer join performance: findings and ranked plan (read-only, nothing in the repo changed)
 
-**What I did.** I traced the code in `src/remux_helper.py` and `src/exact_sections.py`. I read the live job's run log (`~/Library/Logs/MacRemuxHelper/remux-154zcr4z.log`) and the working folder's file dates. I never touched process 26346 and never read its media files.
+**What I did.** I traced the code in `src/engine/remux_helper.py` and `src/engine/exact_sections.py`. I read the live job's run log (`~/Library/Logs/MacRemuxHelper/remux-154zcr4z.log`) and the working folder's file dates. I never touched process 26346 and never read its media files.
 
 I then ran the app's own `run_join_job` on generated clips in my scratch folder (1080p25 HEVC plus AC-3 with chapters, about 540 MB each, the same three-trim shape as the real job). A wrapper logged every ffmpeg, ffprobe and mkvmerge call. The large test files are deleted. The tracer, the job files and the trace are left in `/private/tmp/claude-501/s/905453578315/scratchpad/perf/`.
 

@@ -1,11 +1,11 @@
-// Runs the message and answer rules of src/CatalogQuestion.swift without any window.
+// Runs the message and answer rules of src/apple/CatalogQuestion.swift without any window.
 // Copyright © 2026 MWBM Partners. All rights reserved.
 
 // What it protects: the unsure-lookup question (D-305). The app opens a question only from a line that carries this
 // run's secret token (D-216), so a file whose tags contain a forged question line can never open one; the answer lines
 // the app writes back must be exactly what the worker reads; an old question number must never be answered or reopen
 // anything; and a question dropped without an answer must produce the skip line the worker is waiting for.
-// Built with src/CatalogQuestion.swift, src/CatalogChoices.swift, src/SettingsStore.swift and tests/memory_settings.swift
+// Built with src/apple/CatalogQuestion.swift, src/apple/CatalogChoices.swift, src/apple/SettingsStore.swift and tests/memory_settings.swift
 // by test_catalog_question.py. Prints "FAIL ..." for each wrong answer and "DONE".
 
 import Foundation

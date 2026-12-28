@@ -12,7 +12,7 @@ ROOT = Path(__file__).resolve().parent.parent
 # The in-app user guide text (Markdown).
 GUIDE = (ROOT / 'docs' / 'USER_GUIDE.md').read_text(encoding='utf-8')
 # The app source, searched for tabs and guide buttons.
-APP = (ROOT / 'src' / 'MacRemuxHelperApp.swift').read_text(encoding='utf-8')
+APP = (ROOT / 'src' / 'apple' / 'MacRemuxHelperApp.swift').read_text(encoding='utf-8')
 # Every second-level heading of the guide is a topic title (re.M makes ^ and $ match per line).
 TOPICS = re.findall(r'^## (.+)$', GUIDE, re.M)
 
@@ -103,7 +103,7 @@ class UserGuideTests(unittest.TestCase):
         # Next, check the Settings topic against the Settings layout source.
         # The Settings topic names every Settings tab, and the new tabs have words of their own.
         # Read the settings layout Swift.
-        layout = (ROOT / 'src' / 'SettingsLayout.swift').read_text(encoding='utf-8')
+        layout = (ROOT / 'src' / 'apple' / 'SettingsLayout.swift').read_text(encoding='utf-8')
         # Every 'return "Name"' between the title and symbol properties is a tab title.
         tabs = re.findall(r'return "([^"]+)"', layout[layout.index('var title'):layout.index('var symbol')])
         # There are 11 tabs; if one is added this number must be updated deliberately along with the guide.

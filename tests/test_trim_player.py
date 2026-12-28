@@ -1,7 +1,7 @@
 # Check that the trim player ends every FFmpeg process it starts.
 # Copyright © 2026 MWBM Partners. All rights reserved.
 
-"""Builds src/TrimPlayer.swift with a check program and runs it on generated clips. No window is opened.
+"""Builds src/apple/TrimPlayer.swift with a check program and runs it on generated clips. No window is opened.
 
 Skipped without swiftc, FFmpeg and ffprobe. The sound in the clips is silence.
 """
@@ -31,7 +31,7 @@ import unittest
 # The repository root; used to find the Swift sources.
 ROOT = Path(__file__).resolve().parents[1]
 # Make src importable.
-sys.path.insert(0, str(ROOT / 'src'))
+sys.path.insert(0, str(ROOT / 'src' / 'engine'))
 # Make the tests folder importable for the shared fixtures.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 # The worker's rules for choosing how a cut section starts (copy, lead-in, recompress, keyframe).
@@ -56,7 +56,7 @@ def command_of(pid):
     return subprocess.run(['/bin/ps', '-o', 'command=', '-p', pid], capture_output=True, text=True).stdout.strip()
 
 
-# Protects: the trim player (src/TrimPlayer.swift) ends every FFmpeg process it starts when
+# Protects: the trim player (src/apple/TrimPlayer.swift) ends every FFmpeg process it starts when
 # stopping, switching clips, closing or quitting. A failure means leaked ffmpeg processes keep
 # running and use CPU after the player is gone. The Swift code is compiled with a small check
 # program and run for real, but no window opens. Skipped without swiftc, ffmpeg and ffprobe.
@@ -79,7 +79,7 @@ class TrimPlayerProcessTests(unittest.TestCase):
         # Compile TrimPlayer.swift, its two helper sources and the check program into one executable with swiftc
         # (timeout 300 s; check=True raises if compilation fails; output is captured, not shown).
         subprocess.run(['/usr/bin/xcrun', 'swiftc', '-parse-as-library', '-swift-version', '5', '-suppress-warnings',
-                        str(ROOT / 'src/TrimPlayer.swift'), str(ROOT / 'src/FFmpegSide.swift'), str(ROOT / 'src/ResizableSheet.swift'), str(ROOT / 'src/SettingsStore.swift'), str(ROOT / 'tests/trim_player_check.swift'),
+                        str(ROOT / 'src/apple/TrimPlayer.swift'), str(ROOT / 'src/apple/FFmpegSide.swift'), str(ROOT / 'src/apple/ResizableSheet.swift'), str(ROOT / 'src/apple/SettingsStore.swift'), str(ROOT / 'src/apple/TrimText.swift'), str(ROOT / 'src/apple/KeptPart.swift'), str(ROOT / 'src/apple/ClipLengths.swift'), str(ROOT / 'src/apple/JoinClipRows.swift'), str(ROOT / 'tests/trim_player_check.swift'),
                         '-o', str(cls.program)], check=True, capture_output=True, timeout=300)
         # Unpack three file names in the folder: two normal clips and one for the pipe.
         one, two, endless = (cls.folder / name for name in ('one.mp4', 'two.mp4', 'endless.mp4'))
@@ -178,7 +178,7 @@ class TrimPlayerStartTests(unittest.TestCase):
         cls.program = cls.folder / 'start-method-check'
         # Compile the same player sources with start_method_check.swift (timeout 300 s; raises on failure).
         subprocess.run(['/usr/bin/xcrun', 'swiftc', '-parse-as-library', '-swift-version', '5', '-suppress-warnings',
-                        str(ROOT / 'src/TrimPlayer.swift'), str(ROOT / 'src/FFmpegSide.swift'), str(ROOT / 'src/ResizableSheet.swift'), str(ROOT / 'src/SettingsStore.swift'), str(ROOT / 'tests/start_method_check.swift'),
+                        str(ROOT / 'src/apple/TrimPlayer.swift'), str(ROOT / 'src/apple/FFmpegSide.swift'), str(ROOT / 'src/apple/ResizableSheet.swift'), str(ROOT / 'src/apple/SettingsStore.swift'), str(ROOT / 'src/apple/TrimText.swift'), str(ROOT / 'src/apple/KeptPart.swift'), str(ROOT / 'src/apple/ClipLengths.swift'), str(ROOT / 'src/apple/JoinClipRows.swift'), str(ROOT / 'tests/start_method_check.swift'),
                         '-o', str(cls.program)], check=True, capture_output=True, timeout=300)
 
     # Helper: gives the Swift program a JSON list of cases and returns its answers.

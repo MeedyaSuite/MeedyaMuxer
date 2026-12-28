@@ -29,12 +29,12 @@ Other runs: margin 15% plus solid background 3.9% / 57.5% (worse). Enlarging 2x 
   The closest, enlarging 2x under 60 px, raised overall exact from 62.1% to 62.6% and plain to 0.0% but music CER rose from 8.0%
   to 8.4% (one character in a few pictures). It fails the "no category rises" rule, so it is not on. Plain black on white made
   Vision read a few music notes (note recall 2.5% on the 720x480 canvas), but CER still rose.
-- The code for all four is still in `src/pgs_ocr.swift`, OFF by default, behind the `PGS_OCR_PREP` environment variable (for
+- The code for all four is still in `src/apple/pgs_ocr.swift`, OFF by default, behind the `PGS_OCR_PREP` environment variable (for
   example `PGS_OCR_PREP="margin=0.15,solid,scale=2:60"`). The app never sets it. It exists so the owner's real discs can be
   measured the same way, because clean synthetic text may not behave like real disc pictures. Boxes are mapped back onto the
   original picture (`boxInOriginal`) and tested in `tests/test_ocr_step2.py`.
 - **Language passing: kept.** `pgs_ocr` takes an optional second argument (for example `en-US`); the app passes it when the
-  track's language is known and covered (`vision_language` in `src/remux_helper.py`). Codes this Mac's Vision does not support
+  track's language is known and covered (`vision_language` in `src/engine/remux_helper.py`). Codes this Mac's Vision does not support
   are dropped; with none left, automatic detection is used as before. On the synthetic set (all English) the result with
   `--languages en-US` is identical to the baseline (3.0% / 62.1%), so it costs nothing here; its benefit (stopping Vision
   guessing the wrong language on short lines) is for real discs and is not yet measured.

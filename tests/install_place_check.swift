@@ -1,13 +1,13 @@
 // Runs the install-folder rules, the move and the order of the questions on a made-up Applications folder.
 // Copyright © 2026 MWBM Partners. All rights reserved.
 
-// Built with src/AppIdentity.swift, src/SettingsStore.swift, src/InstallPlace.swift and tests/memory_settings.swift by
+// Built with src/apple/AppIdentity.swift, src/apple/SettingsStore.swift, src/apple/InstallPlace.swift and tests/memory_settings.swift by
 // tests/test_install_place.py. Arguments: the test's scratch folder, and the mode. Everything happens inside a folder
 // made there; the program refuses to start if that folder would be anywhere else, and every rename and trash the move
 // asks for is checked to stay inside it. The real Applications folder, the real Trash and real settings are never used.
 
 // How it fits the project: the app offers to move itself into /Applications/MeedyaSuite (InstallPlace in
-// src/InstallPlace.swift). Getting that wrong could delete or damage a person's app, so this program drives the real
+// src/apple/InstallPlace.swift). Getting that wrong could delete or damage a person's app, so this program drives the real
 // logic against a made-up Applications folder, Trash and Temporary folder, injects faults (copy fails, rename refused,
 // disk full style errors) through a fake InstallSystem, and checks that after every failure the files are exactly as
 // they were. It prints "FAIL ..." for each failed expectation and ends with a PASSED or FAILED style line by mode.

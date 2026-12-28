@@ -1,7 +1,7 @@
 # Exercise Auro-3D detection and what the app does with its result.
 # Copyright © 2026 MWBM Partners. All rights reserved.
 #
-# Purpose: guards src/auro_detect.py and the worker code that acts on its
+# Purpose: guards src/engine/auro_detect.py and the worker code that acts on its
 # result. Auro-3D is a 3D-sound format that hides its extra channels inside
 # the lowest bits of ordinary lossless audio samples (blocks with a header and
 # a checksum), so any lossy conversion or re-labelling destroys it. The
@@ -43,7 +43,7 @@ import unittest
 from unittest.mock import patch
 
 # Repository src/ on the import path (parents[1] of tests/x.py is the repo root).
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src' / 'engine'))
 # The tests folder, for the shared fixture modules.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 # Module under test: the Auro-3D detector.
@@ -671,7 +671,7 @@ class DecodedTrackTests(unittest.TestCase):
         # Folder listing before, to prove nothing is created.
         before = sorted(self.folder.iterdir())
         # -B stops Python writing .pyc files into the source folder.
-        result = subprocess.run((sys.executable, '-B', str(SOURCE / 'remux_helper.py'), '--auro-detect', str(path)),
+        result = subprocess.run((sys.executable, '-B', str(SOURCE / 'engine' / 'remux_helper.py'), '--auro-detect', str(path)),
                                 capture_output=True, text=True, check=True)
         # The program printed JSON on standard output; parse it and compare with the one expected track entry.
         self.assertEqual(json.loads(result.stdout), [{'index': 0, 'state': 'detected'}])
@@ -1013,7 +1013,7 @@ class StopTests(unittest.TestCase):
                    'except job_control.Cancelled:\n'
                    '    job_control.finish(); raise SystemExit(job_control.STOPPED)\n')
         # Start it; arguments are the src path, the fake tool and a file name (never opened).
-        child = subprocess.Popen((sys.executable, '-B', '-c', program, str(SOURCE), str(self.tool), 'x.mkv'),
+        child = subprocess.Popen((sys.executable, '-B', '-c', program, str(SOURCE / 'engine'), str(self.tool), 'x.mkv'),
                                  stdout=subprocess.DEVNULL)
         # Safety net: kill the child if the test fails before it ends.
         self.addCleanup(lambda: child.poll() is None and child.kill())
@@ -1396,7 +1396,10 @@ class DetectedTrackJobTests(unittest.TestCase):
         # Run the check.
         result = self.checked()
         # Only the lossless option may be offered.
-        self.assertEqual([option['reference'] for option in result['options']], [worker.LOSSLESS_AUDIO])
+        # Beside PCM, the Dolby clip may be matched to the Auro clip's FLAC, or both made FLAC, because the Auro track itself is
+        # left as it is (#661); no lossy choice is offered.
+        self.assertEqual([option['reference'] for option in result['options']],
+                         [worker.LOSSLESS_AUDIO, 0, worker.LOSSLESS_FLAC])
         # The information names clip 1 as protected.
         self.assertIn('Clip 1 (carried.mkv): Auro-3D detected on track 2. It is protected.', result['information'])
 
@@ -1426,7 +1429,9 @@ class DetectedTrackJobTests(unittest.TestCase):
         output = self.folder / 'lossless.mkv'
         # A join with the lossless conversion.
         job = {'sources': [str(self.carried), str(self.dolby)], 'destination': str(output), 'trims': [{}, {}],
-               'convertAudioTo': worker.LOSSLESS_AUDIO}
+               'convertAudioTo': worker.LOSSLESS_AUDIO,
+               # The Dolby clip's night-mode values cannot be kept in PCM: an agreed loss (D-486).
+               'acceptedLosses': ['audio track 2: night-mode values (dynamic range) in clip 2']}
         # Capture standard output so the test run stays quiet, with the run log mocked away.
         with self.quiet(), patch('sys.stdout', new_callable=io.StringIO):
             # Run the real join job with the printed output captured; it writes the joined file.
@@ -1489,7 +1494,7 @@ class DetectedTrackJobTests(unittest.TestCase):
         # A faked check result of not checked.
         not_checked = {1: (detect.NOT_CHECKED, 'the time limit was reached')}
         # protect '1' = setting on, '0' = off; expected is the exact option list or None for 'must include option 1'.
-        for protect, expected in (('1', [worker.LOSSLESS_AUDIO]), ('0', None)):
+        for protect, expected in (('1', [worker.LOSSLESS_AUDIO, 0, worker.LOSSLESS_FLAC]), ('0', None)):
             # Set the setting and fake the check for each case.
             with self.subTest(protect), self.quiet(), patch.dict(os.environ,
                                                                  {'MEEDYA_PROTECT_UNCHECKED_AURO': protect}), \

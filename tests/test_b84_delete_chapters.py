@@ -8,13 +8,14 @@ and `losses`, run by tests/test_chapter_editor_session.py). Nothing here opens t
 from pathlib import Path
 # sys extends the import path.
 import sys
+from srclayout import src_folder  # which src/ folder holds a file name (D-440)
 # unittest is the test framework.
 import unittest
 
 # The repository root.
 ROOT = Path(__file__).resolve().parents[1]
 # The worker source folder is not a package, so add it to the import path first.
-sys.path.insert(0, str(ROOT / 'src'))
+sys.path.insert(0, str(ROOT / 'src' / 'engine'))
 # The code under test.
 import chapters
 
@@ -22,7 +23,7 @@ import chapters
 # Reads one source file as text.
 def source(name):
     # UTF-8 text of src/<name>.
-    return (ROOT / 'src' / name).read_text(encoding='utf-8')
+    return (ROOT / 'src' / src_folder(name) / name).read_text(encoding='utf-8')
 
 
 # Protects P14 (D-346): the delete path uses the one pure rule, once, and the worker sees no gap afterwards.

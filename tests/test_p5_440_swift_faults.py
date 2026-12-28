@@ -42,7 +42,7 @@ def compile_swift(case, files, library=True):
 class PreviewShapeTests(unittest.TestCase):
     # Pulls the scale filter out of TrimPlayer.swift so the test runs the filter the app really uses.
     def filter_text(self):
-        source = (SRC / 'TrimPlayer.swift').read_text(encoding='utf-8')
+        source = (SRC / 'apple' / 'TrimPlayer.swift').read_text(encoding='utf-8')
         found = re.search(r'select \+ "(scale=\'trunc\(iw\*max\(sar,1\).*?)", "-c:v"', source)
         self.assertIsNotNone(found, 'the preview filter was not found')
         return found.group(1).replace('\\(width)', '640')
@@ -77,21 +77,21 @@ class PreviewShapeTests(unittest.TestCase):
 class SwiftCheckTests(unittest.TestCase):
     # Scenario: a clock set back does not give time back to the finish countdown. Failure: the wait would be extended.
     def test_a_clock_set_back_does_not_extend_the_countdown(self):
-        program = compile_swift(self, [SRC / 'CompletionAction.swift', SRC / 'SettingsStore.swift', ROOT / 'tests' / 'p5_440_countdown_check.swift'])
+        program = compile_swift(self, [SRC / 'apple' / 'CompletionAction.swift', SRC / 'apple' / 'SettingsStore.swift', ROOT / 'tests' / 'p5_440_countdown_check.swift'])
         ran = subprocess.run([str(program)], capture_output=True, text=True, timeout=60)
         self.assertEqual(ran.returncode, 0, ran.stdout + ran.stderr)
         self.assertIn('DONE', ran.stdout)
 
     # Scenario: removing a chapter at a position outside the list is refused. Failure: the app would crash.
     def test_removing_a_chapter_outside_the_list_is_refused(self):
-        program = compile_swift(self, [SRC / 'ChapterModel.swift', SRC / 'LossNotice.swift', SRC / 'SettingsStore.swift', ROOT / 'tests' / 'p5_440_remove_check.swift'])
+        program = compile_swift(self, [SRC / 'apple' / 'ChapterModel.swift', SRC / 'apple' / 'LossNotice.swift', SRC / 'apple' / 'SettingsStore.swift', ROOT / 'tests' / 'p5_440_remove_check.swift'])
         ran = subprocess.run([str(program)], capture_output=True, text=True, timeout=60)
         self.assertEqual(ran.returncode, 0, ran.stdout + ran.stderr)
         self.assertIn('DONE', ran.stdout)
 
     # Scenario: the picture reader is started without its folder. Failure: it crashed with an index error instead of a usage line.
     def test_pgs_ocr_without_its_folder_says_how_to_use_it(self):
-        program = compile_swift(self, [SRC / 'pgs_ocr.swift'], library=False)
+        program = compile_swift(self, [SRC / 'apple' / 'pgs_ocr.swift'], library=False)
         ran = subprocess.run([str(program)], capture_output=True, text=True, timeout=60)
         self.assertEqual(ran.returncode, 2)
         self.assertIn('usage', ran.stderr)
@@ -109,7 +109,7 @@ class SwiftCheckTests(unittest.TestCase):
 class SourceTextTests(unittest.TestCase):
     # Scenario: the output pump tests the same prefixes as its published list. Failure: the two could drift apart.
     def test_the_output_pump_uses_its_prefix_list(self):
-        text = (SRC / 'OutputPump.swift').read_text(encoding='utf-8')
+        text = (SRC / 'apple' / 'OutputPump.swift').read_text(encoding='utf-8')
         self.assertIn('static let coalesced = [progressPrefix, stepPrefix, statisticsPrefix, beatPrefix]', text)
         self.assertNotIn('line.hasPrefix("MEEDYA_PROGRESS=")', text)
 

@@ -1,6 +1,6 @@
 # OCR step 3: the versioned correction table, measured (D-300, D-302)
 
-Measured on 2026-12-09, macOS 27.2.1, `src/pgs_ocr.swift` unchanged, table version 1 (`src/ocr_corrections.json`). The set now has
+Measured on 2026-12-09, macOS 27.2.1, `src/apple/pgs_ocr.swift` unchanged, table version 1 (`src/engine/ocr_corrections.json`). The set now has
 261 synthetic pictures: the 219 of earlier steps plus 42 NEGATIVE pictures (14 lines that must never change: `J. Smith`,
 `Mr J Smith is here`, `S&P 500`, `Q&A`, `AT&T`, `Jack`, `I love you`, `fl oz`, `Thanks, J`, and so on). Same reader, one run each;
 "after" runs `score.py --cleanup`, which applies the table to each line Vision returned, exactly as the app does. Each cell is

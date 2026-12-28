@@ -1,7 +1,7 @@
 # Checks for the MusicBrainz client: header, one request a second, retry, request cap, query text and answer parsing.
 # Copyright © 2026 MWBM Partners. All rights reserved.
 
-"""Tests for src/music_catalog.py. Everything runs against hand-written answers in tests/catalog_responses and a fake
+"""Tests for src/engine/music_catalog.py. Everything runs against hand-written answers in tests/catalog_responses and a fake
 opener: no test calls the network (a guard makes any real connection fail the test)."""
 # io.BytesIO is the base for the fake HTTP response and the empty body of an error.
 import io
@@ -29,7 +29,7 @@ from unittest.mock import patch
 # The repository root: this file is tests/<name>.py, so parents[1] is the folder above tests.
 ROOT = Path(__file__).resolve().parents[1]
 # Put src on the import path so the real client is imported.
-sys.path.insert(0, str(ROOT / 'src'))
+sys.path.insert(0, str(ROOT / 'src' / 'engine'))
 # Put the audit-checks tools on the path so the User-Agent audit script can be tested too.
 sys.path.insert(0, str(ROOT / 'tools' / 'audit-checks'))
 # music_catalog is the module under test: the MusicBrainz client.
@@ -220,9 +220,9 @@ class HeaderTests(NoNetwork):
         self.assertTrue(check_user_agent.scan_text('src/Other.swift',
                                                    'r.setValue("x", forHTTPHeaderField: "User-Agent")\n'))
         # Even in music_catalog.py the header value must not be a text literal.
-        self.assertTrue(check_user_agent.scan_text('src/music_catalog.py', "h = {'User-Agent': 'x'}\n"))
+        self.assertTrue(check_user_agent.scan_text('src/engine/music_catalog.py', "h = {'User-Agent': 'x'}\n"))
         # A mail address as the contact is reported (only the GitHub address is allowed).
-        self.assertTrue(check_user_agent.scan_text('src/music_catalog.py', "CONTACT_URL = 'mailto:a@b.c'\n"))
+        self.assertTrue(check_user_agent.scan_text('src/engine/music_catalog.py', "CONTACT_URL = 'mailto:a@b.c'\n"))
         # Comments and docstrings are not code: no finding.
         self.assertEqual(check_user_agent.scan_text('src/other.py', '# User-Agent in a comment\n"""User-Agent"""\n'), [])
 
@@ -443,7 +443,7 @@ class LimiterTests(NoNetwork):
                   # Make a limiter on the lock path given as the first argument.
                   'limiter = mb.RequestLimiter(path=sys.argv[1])\n'
                   # Take two turns and print the time after each; %r is filled with the src path.
-                  'for _ in range(2):\n    limiter.wait_turn()\n    print(repr(time.time()), flush=True)\n') % str(ROOT / 'src')
+                  'for _ in range(2):\n    limiter.wait_turn()\n    print(repr(time.time()), flush=True)\n') % str(ROOT / 'src' / 'engine')
         with tempfile.TemporaryDirectory() as directory:
             # The lock file shared by both processes.
             lock = str(Path(directory) / 'shared.lock')

@@ -12,7 +12,7 @@ from pathlib import Path
 from unittest import mock
 
 # Make src importable.
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'src'))
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'src' / 'engine'))
 import audio_export  # noqa: E402
 import catalog_lookup  # noqa: E402
 import chapter_files  # noqa: E402

@@ -5,6 +5,7 @@
 # Standard library imports: io.StringIO captures printed text, json parses the progress lines, Path for file paths, shutil.which finds swiftc,
 # subprocess runs the compiler and the check programs, sys for the import path and stderr, tempfile for scratch folders, unittest as the framework, patch to replace functions.
 import io
+from srclayout import src_folder  # which src/ folder holds a file name (D-440)
 # json.loads turns the step lines the worker prints into dictionaries.
 import json
 # Path is the object-style file path.
@@ -23,7 +24,7 @@ import unittest
 from unittest.mock import patch
 
 # Put the project src folder first so the code under test is imported.
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src' / 'engine'))
 # Put the tests folder on the path as well.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 # job_progress is the Python progress tracker: percentage, steps and time left.
@@ -281,7 +282,7 @@ class Estimates(unittest.TestCase):
             built = subprocess.run(
                 ['/usr/bin/xcrun', 'swiftc', '-parse-as-library', '-swift-version', '5', '-suppress-warnings',
                  '-target', f'{ARCH}-apple-macos13.0', '-module-cache-path', str(Path(folder, 'cache')),
-                 str(SRC / 'ProgressEstimate.swift'), str(SRC / 'SettingsStore.swift'),
+                 str(SRC / 'apple' / 'ProgressEstimate.swift'), str(SRC / 'apple' / 'SettingsStore.swift'),
                  str(ROOT / 'tests' / 'memory_settings.swift'), str(ROOT / 'tests' / 'progress_estimate_check.swift'),
                  '-o', str(program)], capture_output=True, text=True, timeout=900)
             # Compilation must succeed; the last 3000 characters of the error are shown if not.
@@ -301,7 +302,7 @@ class Estimates(unittest.TestCase):
         built = subprocess.run(
             ['/usr/bin/xcrun', 'swiftc', '-parse-as-library', '-swift-version', '5', '-O', '-suppress-warnings',
              '-target', f'{ARCH}-apple-macos13.0', '-module-cache-path', str(Path(folder, 'cache')),
-             *[str(SRC / name) for name in names], str(ROOT / 'tests' / 'memory_settings.swift'),
+             *[str(SRC / src_folder(name) / name) for name in names], str(ROOT / 'tests' / 'memory_settings.swift'),
              str(ROOT / 'tests' / 'progress_flood_check.swift'), '-o', str(program)],
             capture_output=True, text=True, timeout=900)
         # Compilation must succeed.
@@ -314,7 +315,7 @@ class Estimates(unittest.TestCase):
         # A scratch folder for the build.
         with tempfile.TemporaryDirectory() as folder:
             # Build the flood check with the output pump and the estimate code.
-            program = self.build(folder, 'OutputPump.swift', 'ProgressEstimate.swift', 'SettingsStore.swift')
+            program = self.build(folder, 'OutputPump.swift', 'ProgressEstimate.swift', 'SettingsStore.swift', 'RunLogText.swift', 'RunLogDock.swift', 'PaneSplit.swift')
             # Run it with a scratch HOME and a 300 second limit.
             ran = preference_guard.run(self, [program], timeout=300)
             # It must exit 0.
@@ -346,7 +347,7 @@ class Estimates(unittest.TestCase):
                  ('readabilityHandler = {', 'readabilityHandler = nil'), ('makeTimerSource', '.cancel()'),
                  ('.sink', '.cancel()'), ('Task.detached', '.cancel()'))
         # Look at every Swift source file in a fixed order.
-        for path in sorted(SRC.glob('*.swift')):
+        for path in sorted((SRC / 'apple').glob('*.swift')):
             # Read the file text.
             text = path.read_text(encoding='utf-8')
             # Check each pair.
@@ -362,7 +363,7 @@ class Estimates(unittest.TestCase):
                     # They must capture self weakly so they do not keep the object alive.
                     self.assertIn('[weak ', line, f'{path.name}: {line.strip()}')
         # The whole app source as text; this test pins source text so keep comments out of pinned Swift snippets.
-        app = (SRC / 'MacRemuxHelperApp.swift').read_text(encoding='utf-8')
+        app = (SRC / 'apple' / 'MacRemuxHelperApp.swift').read_text(encoding='utf-8')
         # The output is read away from the window, handed over in batches, and the reader stops with the job.
         # Output is handed to the window in batches.
         self.assertIn('OutputBatcher()', app)
@@ -376,13 +377,13 @@ class Estimates(unittest.TestCase):
     # Scenario: the app shows every job bar through JobProgressView with percentage and time left. A failure means a job screen shows a bare bar.
     def test_every_job_bar_has_the_percentage_and_the_time(self):
         # The app source as text.
-        app = (SRC / 'MacRemuxHelperApp.swift').read_text(encoding='utf-8')
+        app = (SRC / 'apple' / 'MacRemuxHelperApp.swift').read_text(encoding='utf-8')
         # At least five job screens use the shared view.
         self.assertGreaterEqual(app.count('JobProgressView('), 5)
         # The plain bar is no longer used directly.
         self.assertNotIn('ProgressView(value: workflow.jobFraction)', app)
         # The progress views source as text.
-        views = (SRC / 'ProgressViews.swift').read_text(encoding='utf-8')
+        views = (SRC / 'apple' / 'ProgressViews.swift').read_text(encoding='utf-8')
         # Features the shared view must have: a once-a-second refresh, accessibility value, announcements, a stalled notice, the queue total and an estimating label.
         for needed in ('.periodic(from: .now, by: 1)', 'accessibilityValue(', 'announcementRequested', 'saidStalled',
                        'Whole queue', 'Estimating…'):
@@ -391,7 +392,7 @@ class Estimates(unittest.TestCase):
         # The build script text.
         build = (ROOT / 'BuildApp.command').read_text(encoding='utf-8')
         # The elapsed-time note view lives in ResizableSheet.swift.
-        self.assertIn('struct ElapsedNote', (SRC / 'ResizableSheet.swift').read_text(encoding='utf-8'))
+        self.assertIn('struct ElapsedNote', (SRC / 'apple' / 'ResizableSheet.swift').read_text(encoding='utf-8'))
         # Files the build must include.
         for name in ('job_progress.py', 'ProgressEstimate.swift', 'ProgressViews.swift', 'OutputPump.swift'):
             # Each must be named in BuildApp.command.

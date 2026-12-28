@@ -5,8 +5,8 @@
 # Purpose: guards the automatic catalog lookup, the feature that fills in a
 # film, episode or song's details (title, ids, year) from online catalogs
 # (Apple TV/iTunes, TMDb, TheTVDB, MusicBrainz) while a job runs. The pure
-# decision rules live in src/catalog_lookup.py; the worker glue (dialogs, run
-# log, batch handling) lives in src/remux_helper.py. This file tests both,
+# decision rules live in src/engine/catalog_lookup.py; the worker glue (dialogs, run
+# log, batch handling) lives in src/engine/remux_helper.py. This file tests both,
 # with every catalog reply faked, so it runs offline.
 
 """No network and no dialogs. Provider replies are the hand-written samples in tests/catalog_responses (each in its
@@ -29,7 +29,7 @@ import unittest
 from unittest.mock import patch
 
 # Repository src/ on the import path (parents[1] of tests/x.py is the repo root).
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src' / 'engine'))
 # The pure decision rules (scoring, sure/ask/none, settings).
 import catalog_lookup as rules
 # The catalog clients; its catalog_json function is what the tests replace.
@@ -969,7 +969,7 @@ class AlwaysUseTests(Base):
     # A failure means the app was changed to accept these lines without a token.
     def test_the_app_reads_the_message_only_with_its_token(self):
         # The Swift rules are run for real in test_catalog_choices.py; here, that the app routes the lines through them.
-        app = (Path(__file__).resolve().parents[1] / 'src' / 'MacRemuxHelperApp.swift').read_text()
+        app = (Path(__file__).resolve().parents[1] / 'src' / 'apple' / 'MacRemuxHelperApp.swift').read_text()
         # The app must pass each remember line through CatalogChoices.remember with the run token.
         self.assertIn('CatalogChoices.remember(line: line, token: runToken', app)
         # It must do the same for held lines.

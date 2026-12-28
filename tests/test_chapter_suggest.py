@@ -4,6 +4,7 @@
 sets, and adding rows as Keep or Replace. Pure functions only: nothing here opens a file or starts a program."""
 # copy.deepcopy makes an independent copy of a document to prove a refused request changed nothing.
 import copy
+from srclayout import src_folder  # which src/ folder holds a file name (D-440)
 import random
 from bisect import bisect_left
 # Path builds the repository root path used to find src/.
@@ -16,7 +17,7 @@ import unittest
 # Repository root.
 ROOT = Path(__file__).resolve().parents[1]
 # src/ holds chapter_signals, chapter_suggest and chapters. No media or tools are needed for this file.
-sys.path.insert(0, str(ROOT / 'src'))
+sys.path.insert(0, str(ROOT / 'src' / 'engine'))
 # The module that defines the Signals objects, which make() builds by hand.
 import chapter_signals
 # The module under test, imported as suggest.
@@ -1191,7 +1192,7 @@ class JobAndLimits(unittest.TestCase):
         # Both modules.
         for name in ('chapter_signals.py', 'chapter_suggest.py'):
             # Parsing with feature_version (3, 9) rejects newer syntax.
-            ast.parse((ROOT / 'src' / name).read_text(encoding='utf-8'), feature_version=(3, 9))
+            ast.parse((ROOT / 'src' / src_folder(name) / name).read_text(encoding='utf-8'), feature_version=(3, 9))
 
 
 # Lets the file be run directly with python3 as well as through unittest discovery.

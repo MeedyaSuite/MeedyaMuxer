@@ -17,3 +17,5 @@ the assistant's suggestion for how to apply this, not part of the owner's words.
 **Supersedes:** nothing.
 
 **Issue:** [#33](https://github.com/MeedyaSuite/MacRemuxHelper/issues/33)
+
+**Extended by:** D-513

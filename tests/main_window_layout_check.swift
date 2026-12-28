@@ -1,12 +1,12 @@
 // Hosts the Remuxing tab's three-part column in windows that are never shown, and measures it (D-185).
 // Copyright © 2026 MWBM Partners. All rights reserved.
 
-// Built by tests/test_main_window_layout.py with src/MainWindowLayout.swift, PaneSplit.swift and the settings store.
+// Built by tests/test_main_window_layout.py with src/apple/MainWindowLayout.swift, PaneSplit.swift and the settings store.
 // Stand-in views have the size of the real ones: a row of a file name, a status line and a name box is 96 points.
 // Nothing is ordered front, dragged or clicked; a person's drag is stood in for by a remembered size in memory.
 
 // How it fits the project: the Remuxing tab lays out an input list, Batch Defaults and a bottom block (controls plus
-// Run Log) in one column (ThreePartColumn in src/MainWindowLayout.swift). Layout bugs (a row cut off, two parts
+// Run Log) in one column (ThreePartColumn in src/apple/MainWindowLayout.swift). Layout bugs (a row cut off, two parts
 // overlapping, a part running past the window) only show up when real SwiftUI views are measured, so this program
 // builds the column inside an AppKit window that is never shown, reads back the frames the column reports, and prints
 // "FAIL: ..." lines plus a final PASSED or FAILED. Exit status 0 only when every expectation held.

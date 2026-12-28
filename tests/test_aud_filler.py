@@ -29,7 +29,7 @@ import unittest
 from unittest.mock import patch
 
 # The worker's source folder is not a package.
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src' / 'engine'))
 # The tests folder, for media_fixtures (makes clips and finds encoders).
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 # Makes generated clips and runs FFmpeg.

@@ -1,10 +1,10 @@
-// Runs the rules of src/OutputName.swift against the shared table, without opening a window.
+// Runs the rules of src/apple/OutputName.swift against the shared table, without opening a window.
 // Copyright © 2026 MWBM Partners. All rights reserved.
 
-// Built with src/OutputName.swift, src/SettingsStore.swift and tests/memory_settings.swift by test_output_names.py,
+// Built with src/apple/OutputName.swift, src/apple/SettingsStore.swift and tests/memory_settings.swift by test_output_names.py,
 // which passes tests/output_name_cases.json and a scratch folder. Prints "FAIL ..." for each wrong answer and "DONE".
 
-// Why this is a Swift program and not a Python test: the naming rules live in Swift (src/OutputName.swift) and the
+// Why this is a Swift program and not a Python test: the naming rules live in Swift (src/apple/OutputName.swift) and the
 // app has no other way to run them outside its window. test_output_names.py compiles this file, runs it and fails
 // if "FAIL" appears in the output or the exit status is not 0. The rules and the expected answers are kept in one
 // JSON table (tests/output_name_cases.json) so the cases are data, not code.
@@ -146,6 +146,13 @@ struct OutputNameCheck {
         expect(tagged.name.hasSuffix(".3D.HSBS_remux.mkv") && tagged.canUse, "3D word survives a shortened name")
         expect(OutputNamer.defaultPlan(pattern: "{name}_remux", source: "Film", extension: "mkv", folder: folder.path,
                                        tag: ".3D.MVC", taken: { _ in false }).name == "Film.3D.MVC_remux.mkv", "3D word placed after the name")
+        // MKV to MKV with replace the original when the format stays the same off (D-519): the copy gets a new free name, so the source's own name is never taken.
+        let sourceTaken: (String) -> Bool = { $0 == "Film.mkv" }
+        let freshCopy = OutputNamer.defaultPlan(pattern: "{name}_remux", source: "Film", extension: "mkv", folder: folder.path, taken: sourceTaken)
+        expect(freshCopy.name == "Film_remux.mkv" && freshCopy.canUse, "a same-format copy is a new name beside the source")
+        let nextCopy = OutputNamer.defaultPlan(pattern: "{name}_remux", source: "Film", extension: "mkv", folder: folder.path,
+                                               taken: { $0 == "Film.mkv" || $0 == "Film_remux.mkv" })
+        expect(nextCopy.name != "Film.mkv" && nextCopy.name != "Film_remux.mkv" && nextCopy.canUse, "a taken copy name gets the next free name")
         // Same for a typed name.
         let exhausted = OutputNamer.typedPlan("x", extension: "mkv", folder: folder.path, taken: everything)
         // An unusable typed plan must also have no suggestion to offer.

@@ -10,3 +10,4 @@
 **Supersedes:** none.
 
 **Issue:** [#440](https://github.com/MeedyaSuite/MacRemuxHelper/issues/440)
+**Refined by:** D-540

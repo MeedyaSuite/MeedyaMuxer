@@ -12,7 +12,7 @@ import tempfile  # Makes a scratch folder.
 import unittest  # The test framework.
 
 # The worker's source folder is not a package, so put it on the import path first.
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src' / 'engine'))
 import caption_tracks  # The module that holds cea_plan.
 import remux_helper as worker  # The worker, for the inspection and the run.
 
@@ -130,6 +130,22 @@ class CeaPlanRules(unittest.TestCase):
         self.assertEqual(self.sources(plan, 608)['kinds']['1'], 'bitmap')
         # The English SubRip track is classed as text.
         self.assertEqual(self.sources(plan, 608)['kinds']['4'], 'text')
+
+    # A DVB broadcast subtitle for the deaf and hard of hearing is skipped too, and sdh_picture_track says so (D-457).
+    def test_sdh_dvb_subtitle_is_skipped(self):
+        # A plain DVB track, one flagged SDH and one with SDH in its title.
+        plan = caption_tracks.cea_plan(movie(
+            VIDEO, stream(1, 'subtitle', 'dvb_subtitle', 'eng'),
+            stream(2, 'subtitle', 'dvb_subtitle', 'eng', disposition={'hearing_impaired': 1}),
+            stream(3, 'subtitle', 'dvb_subtitle', 'eng', tags={'title': 'English SDH'})))
+        # Only the plain track is a source.
+        self.assertEqual(self.sources(plan, 608)['from'], [1])
+        # The two SDH tracks are skipped.
+        self.assertEqual(sorted(self.sources(plan, 608)['skipped']), ['2', '3'])
+        # The helper agrees, and a text SDH track is not a picture track.
+        self.assertFalse(caption_tracks.sdh_picture_track(stream(1, 'subtitle', 'dvb_subtitle', 'eng')))
+        self.assertTrue(caption_tracks.sdh_picture_track(stream(2, 'subtitle', 'dvb_subtitle', 'eng', disposition={'hearing_impaired': 1})))
+        self.assertFalse(caption_tracks.sdh_picture_track(stream(4, 'subtitle', 'subrip', 'eng', disposition={'hearing_impaired': 1})))
 
     # An SDH TEXT subtitle is still a source (only bitmap SDH stays a sidecar).
     def test_sdh_text_subtitle_is_a_source(self):

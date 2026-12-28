@@ -1,4 +1,4 @@
-# Tests for D-300 step 4: the music-note matcher in src/pgs_ocr.swift and its font licences.
+# Tests for D-300 step 4: the music-note matcher in src/apple/pgs_ocr.swift and its font licences.
 # Copyright © 2026 MWBM Partners. All rights reserved.
 # How it fits: the reader is compiled with swiftc and run on pictures this file draws itself from the note templates stored in
 # the reader (no system font, no film frame). The numbers measured on the evaluation set are in tools/ocr_eval/STEP4.md.
@@ -17,7 +17,7 @@ from pathlib import Path
 # The repository folder.
 ROOT = Path(__file__).resolve().parents[1]
 # The reader's source.
-SOURCE = ROOT / 'src' / 'pgs_ocr.swift'
+SOURCE = ROOT / 'src' / 'apple' / 'pgs_ocr.swift'
 # swiftc, or None when this machine lacks it (the picture tests are then skipped).
 SWIFTC = shutil.which('swiftc')
 

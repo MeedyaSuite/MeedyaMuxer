@@ -1,7 +1,7 @@
 # The exact picture times of the chapter editor's player and the Join player, against the worker's own arithmetic (#390 WP4).
 # Copyright © 2026 MWBM Partners. All rights reserved.
 """A Swift check program (tests/picture_times_check.swift, no window) reads FFprobe packet tables and real clips with the
-app's own code (src/TrimPlayer.swift, ClipTimeline) and its answers are compared with `chapters.seconds_to_ns` and
+app's own code (src/apple/TrimPlayer.swift, ClipTimeline) and its answers are compared with `chapters.seconds_to_ns` and
 `chapter_files.frame_times`, which the worker's `not-on-a-frame` check uses. Nothing is launched or played.
 
 HOME and TMPDIR must be scratch folders when this runs. Skipped without swiftc, FFmpeg and ffprobe."""
@@ -9,6 +9,7 @@ HOME and TMPDIR must be scratch folders when this runs. Skipped without swiftc, 
 from fractions import Fraction
 # json decodes the single JSON line the Swift check prints before PASSED.
 import json
+from srclayout import src_folder  # which src/ folder holds a file name (D-440)
 # Path builds file paths.
 from pathlib import Path
 # random.Random(seed) makes a repeatable set of test timestamps.
@@ -27,7 +28,7 @@ import unittest
 # The repository root (this file is in tests/, so parents[1] is one level up).
 ROOT = Path(__file__).resolve().parents[1]
 # Make src/ importable for the worker modules compared against.
-sys.path.insert(0, str(ROOT / 'src'))
+sys.path.insert(0, str(ROOT / 'src' / 'engine'))
 # Make tests/ importable too.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 # chapter_files.frame_times is the worker's own list of picture times.
@@ -44,12 +45,12 @@ FFPROBE = shutil.which('ffprobe')
 # Processor type, so swiftc builds for this Mac.
 ARCH = subprocess.run(['/usr/bin/uname', '-m'], capture_output=True, text=True).stdout.strip()
 # The app's Swift files that the picture-times check is compiled with.
-FILES = ('TrimPlayer.swift', 'FFmpegSide.swift', 'ChapterPlayer.swift', 'ChapterModel.swift', 'LossNotice.swift', 'ResizableSheet.swift',
+FILES = ('TrimPlayer.swift', 'TrimText.swift', 'KeptPart.swift', 'ClipLengths.swift', 'JoinClipRows.swift', 'FFmpegSide.swift', 'ChapterPlayer.swift', 'ChapterModel.swift', 'LossNotice.swift', 'ResizableSheet.swift',
          'SettingsStore.swift')
 # Source text of the chapter player, pinned by TheEditorUsesThem below.
-PLAYER = (ROOT / 'src' / 'ChapterPlayer.swift').read_text(encoding='utf-8')
+PLAYER = (ROOT / 'src' / 'apple' / 'ChapterPlayer.swift').read_text(encoding='utf-8')
 # Source text of the chapter editor, pinned by TheEditorUsesThem below.
-EDITOR = (ROOT / 'src' / 'ChapterEditor.swift').read_text(encoding='utf-8')
+EDITOR = (ROOT / 'src' / 'apple' / 'ChapterEditor.swift').read_text(encoding='utf-8')
 
 
 # Builds text in the layout of FFprobe's "compact" packet output, so the Swift reader can be fed a table without
@@ -97,7 +98,7 @@ class ExactPictureTimes(unittest.TestCase):
             ['/usr/bin/xcrun', 'swiftc', '-parse-as-library', '-swift-version', '5', '-suppress-warnings',
              # Build for macOS 13 on this machine's architecture, with a private module cache.
              '-target', f'{ARCH}-apple-macos13.0', '-module-cache-path', str(cls.root / 'cache'),
-             *[str(ROOT / 'src' / name) for name in FILES], str(ROOT / 'tests' / 'picture_times_check.swift'),
+             *[str(ROOT / 'src' / src_folder(name) / name) for name in FILES], str(ROOT / 'tests' / 'picture_times_check.swift'),
              '-o', str(cls.program)], capture_output=True, text=True, timeout=900)
         # Non-zero exit means a compile error.
         if built.returncode:
@@ -259,7 +260,7 @@ class TheEditorUsesThem(unittest.TestCase):
     # means the Join player would show millisecond times or lack the whole-number packet fields.
     def test_the_join_player_writes_nine_places_and_asks_ffprobe_for_the_whole_numbers(self):
         # The Join player's source text.
-        trim = (ROOT / 'src' / 'TrimPlayer.swift').read_text(encoding='utf-8')
+        trim = (ROOT / 'src' / 'apple' / 'TrimPlayer.swift').read_text(encoding='utf-8')
         # It labels the picture start and end with the exact-label functions.
         self.assertIn('timeline.exactLabel(of: model.frame)', trim)
         # The end label uses the matching function.
@@ -267,7 +268,7 @@ class TheEditorUsesThem(unittest.TestCase):
         # The FFprobe request asks for tick counts and the stream time base, not only decimal seconds.
         self.assertIn('packet=pts,pts_time,dts,dts_time,duration,duration_time,flags:stream=time_base', trim)
         # The app's main source holds the user-facing wording.
-        app = (ROOT / 'src' / 'MacRemuxHelperApp.swift').read_text(encoding='utf-8')
+        app = (ROOT / 'src' / 'apple' / 'MacRemuxHelperApp.swift').read_text(encoding='utf-8')
         # The help text says nanosecond precision.
         self.assertIn('to the nanosecond (up to nine decimal places)', app)
         # The old millisecond wording must be gone.

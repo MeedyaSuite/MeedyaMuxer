@@ -11,7 +11,7 @@ import unittest
 # The repository root.
 ROOT = Path(__file__).resolve().parents[1]
 # Make src/ importable.
-sys.path.insert(0, str(ROOT / 'src'))
+sys.path.insert(0, str(ROOT / 'src' / 'engine'))
 # properties_model supplies MAX_ROWS and chapters_section.
 import properties_model as model
 # properties_ours holds chapter_lists, the code under test.

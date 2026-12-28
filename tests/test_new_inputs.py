@@ -20,7 +20,7 @@ import tempfile
 import unittest
 
 # Put src/ first on the import path so plain_copy and remux_helper load.
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src' / 'engine'))
 # Put tests/ on the import path so the broadcast_fixtures helper loads.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 # Helper that writes small MPEG transport-stream and program-stream sample files.
@@ -79,10 +79,12 @@ class NewInputTests(unittest.TestCase):
             shutil.copy(cls.folder / 'a.ts', cls.folder / name)
         # Make a short MPEG program stream (p.vob), the DVD style container.
         fixtures.make_program(cls.folder / 'p.vob')
-        # The program-stream aliases: HD DVD evob, camcorder mod and tod, and DVD-VR vro.
-        for name in ('p.evob', 'p.mod', 'p.tod', 'p.vro'):
+        # The program-stream aliases: HD DVD evob, camcorder mod, and DVD-VR vro.
+        for name in ('p.evob', 'p.mod', 'p.vro'):
             # Same bytes under each alias name.
             shutil.copy(cls.folder / 'p.vob', cls.folder / name)
+        # JVC camcorder .tod is a transport stream, not a program stream (D-511): same bytes as a.ts.
+        shutil.copy(cls.folder / 'a.ts', cls.folder / 'p.tod')
         # F4V (Flash MP4): H.264 video and AAC audio written with the f4v muxer.
         make((*VIDEO, *SOUND, '-c:v', 'libx264', '-c:a', 'aac', '-f', 'f4v'), cls.folder / 'x.f4v')
         # DivX is an AVI with MPEG-4 part 2 video and MP3 audio, so it is written as AVI and named .divx.
@@ -153,7 +155,7 @@ class NewInputTests(unittest.TestCase):
                         # The refusal text must say it cannot be done without re-encoding, which is the plain message shown at planning.
                         self.assertIn('without re-encoding', str(caught.exception))
 
-    # Scenario: transport-stream names (m2t, tp, trp) and program-stream names (evob, mod, tod, vro) go to all three outputs.
+    # Scenario: transport-stream names (m2t, tp, trp) and program-stream names (evob, mod, vro) plus the .tod transport stream go to all three outputs.
     # A failure means one of those extensions is no longer treated as copyable media.
     def test_names_of_transport_and_program_streams_copy_to_every_output(self):
         # Every listed name must copy to MKV, MP4 and MOV.
@@ -218,7 +220,7 @@ class NewInputTests(unittest.TestCase):
         # The worker's accepted-input set must contain all of them (subset check).
         self.assertLessEqual(added, plain_copy.OTHER_INPUTS)
         # Text of the app's main Swift file, searched for the quoted extension names.
-        swift = (Path(__file__).resolve().parents[1] / 'src' / 'MacRemuxHelperApp.swift').read_text()
+        swift = (Path(__file__).resolve().parents[1] / 'src' / 'apple' / 'MacRemuxHelperApp.swift').read_text()
         # Text of BuildApp.command, which contains the Info.plist document types.
         plist = (Path(__file__).resolve().parents[1] / 'BuildApp.command').read_text()
         # Check each extension in both places.

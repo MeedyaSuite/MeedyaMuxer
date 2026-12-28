@@ -27,8 +27,8 @@ import unittest
 
 # The repository root (this file is in tests/, so parents[1] is one level up).
 ROOT = Path(__file__).resolve().parents[1]
-# Put src/ first on the import path so the next line finds src/properties_model.py.
-sys.path.insert(0, str(ROOT / 'src'))
+# Put src/ first on the import path so the next line finds src/engine/properties_model.py.
+sys.path.insert(0, str(ROOT / 'src' / 'engine'))
 # properties_model builds the grouped Properties model from FFprobe, MediaInfo, our own checks and scan results.
 import properties_model as model
 

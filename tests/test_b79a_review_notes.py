@@ -13,7 +13,7 @@ from unittest.mock import patch
 
 # The source and tests folders.
 ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT / 'src'))
+sys.path.insert(0, str(ROOT / 'src' / 'engine'))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import properties_ours as ours  # noqa: E402
 import remux_helper as worker  # noqa: E402
@@ -151,8 +151,8 @@ class SameEntryTests(unittest.TestCase):
 class SourceTextTests(unittest.TestCase):
     # Scenario: the app's audioOutputs points at StereoChoice's list and no second literal list is left.
     def test_one_list(self):
-        app = (ROOT / 'src' / 'MacRemuxHelperApp.swift').read_text()
-        choice = (ROOT / 'src' / 'StereoChoice.swift').read_text()
+        app = (ROOT / 'src' / 'apple' / 'MacRemuxHelperApp.swift').read_text()
+        choice = (ROOT / 'src' / 'apple' / 'StereoChoice.swift').read_text()
         self.assertIn('static let audioOutputs = StereoChoice.soundOnlyList', app)
         self.assertIn('static let soundOnlyFormats: Set<String> = Set(soundOnlyList)', choice)
         self.assertEqual(len(re.findall(r'"M4A", "MP3", "OGG", "FLAC"', app + choice)), 1)

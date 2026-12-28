@@ -1,6 +1,6 @@
 # AAC quality: measuring Apple's encoder against FDK's levels (build 85, P8, #514, D-384)
 
-Point-in-time note, 13 December 2026. Terminal line: shipped in the build 85 AAC quality package (see the git log of `src/remux_helper.py`, `APPLE_Q_FOR_FDK_LEVEL`); historical after that.
+Point-in-time note, 13 December 2026. Terminal line: shipped in the build 85 AAC quality package (see the git log of `src/engine/remux_helper.py`, `APPLE_Q_FOR_FDK_LEVEL`); historical after that.
 
 ## What was measured
 

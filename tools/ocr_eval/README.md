@@ -1,6 +1,6 @@
 # OCR measuring tools (D-300, step 1)
 
-These tools measure how well the app's picture-subtitle reader (`src/pgs_ocr.swift`, which uses Apple Vision) reads text.
+These tools measure how well the app's picture-subtitle reader (`src/apple/pgs_ocr.swift`, which uses Apple Vision) reads text.
 They change nothing in the app. They need a Mac with Xcode command line tools. No pictures or fonts are ever committed.
 
 ## Step 1: make the synthetic set
@@ -35,14 +35,14 @@ never copied. The report holds scores only, no text. Keep the folder out of the 
 
 ## Measuring the correction table (D-300 step 3)
 
-    python3 tools/ocr_eval/score.py /tmp/ocr-set --cleanup     # apply src/ocr_corrections.json to each line, as the app does
+    python3 tools/ocr_eval/score.py /tmp/ocr-set --cleanup     # apply src/engine/ocr_corrections.json to each line, as the app does
 
 Run it with and without `--cleanup` and compare. The set includes a `negative` category of real text that must never change.
 Results are in `STEP3.md`.
 
 ## The music-note matcher (D-300 step 4)
 
-It is part of `src/pgs_ocr.swift` and on by default; `MEEDYA_OCR_CLEANUP=0 python3 tools/ocr_eval/score.py SET --cleanup` measures the step 3 state without it. Results and limits are in `STEP4.md`; `make_note_templates.swift` rebuilds the templates from open-licence font files.
+It is part of `src/apple/pgs_ocr.swift` and on by default; `MEEDYA_OCR_CLEANUP=0 python3 tools/ocr_eval/score.py SET --cleanup` measures the step 3 state without it. Results and limits are in `STEP4.md`; `make_note_templates.swift` rebuilds the templates from open-licence font files.
 
 ## What the numbers mean
 

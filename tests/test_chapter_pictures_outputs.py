@@ -20,7 +20,7 @@ import tempfile
 import unittest
 
 # src/ holds the product modules under test; tests/ holds the shared fixture helpers.
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src' / 'engine'))
 # Also put tests/ on the path for the shared fixture modules.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 # Product modules: Apple's chapter reader (read only), file jobs, picture store, saver, library index reader and the remux worker. fx and media are the clip builders.
@@ -312,9 +312,9 @@ class ThroughRemuxes(unittest.TestCase):
     def test_the_app_keeps_a_picture_folder_for_chosen_chapters(self):
         # The three app files that carry the fix.
         src = Path(__file__).resolve().parents[1] / 'src'
-        editor = (src / 'ChapterEditor.swift').read_text(encoding='utf-8')
-        folders = (src / 'ChapterPictures.swift').read_text(encoding='utf-8')
-        app = (src / 'MacRemuxHelperApp.swift').read_text(encoding='utf-8')
+        editor = (src / 'apple' / 'ChapterEditor.swift').read_text(encoding='utf-8')
+        folders = (src / 'apple' / 'ChapterPictures.swift').read_text(encoding='utf-8')
+        app = (src / 'apple' / 'MacRemuxHelperApp.swift').read_text(encoding='utf-8')
         # The editor copies the pictures before it finishes with the list.
         self.assertIn('ChapterPictureFolder.preserve(reply.document, from: session.pictureFolder)', editor)
         # The folder is named in the list for the worker, marked in use, and only its own kind of folder is ever removed.

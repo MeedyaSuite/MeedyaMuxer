@@ -1,7 +1,7 @@
 # Exercise HDR classification, sample rewriting and native index verification with synthetic fixtures.
 # Copyright © 2026 MWBM Partners. All rights reserved.
 #
-# What this file is for: src/hdr_metadata.py decides what kind of HDR a video track holds (SDR, HDR10,
+# What this file is for: src/engine/hdr_metadata.py decides what kind of HDR a video track holds (SDR, HDR10,
 # HDR10+, HLG, Dolby Vision profiles), which conversions are safe, and performs them by rewriting HEVC
 # samples inside an MP4 (adding or removing Dolby Vision RPU units, HDR10+ SEI messages and the dvvC/dvcC
 # configuration box). These tests use tiny hand-made streams and a minimal hand-written MP4 writer, so they
@@ -25,7 +25,7 @@ from fractions import Fraction
 from pathlib import Path
 
 # Make the project's src/ folder importable (this file sits in tests/, src/ is its sibling).
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'src'))
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'src' / 'engine'))
 
 # hdr = module under test; atoms/box/encode_boxes are the project's MP4 box reader and writers.
 import hdr_metadata as hdr  # noqa: E402
@@ -79,7 +79,7 @@ class ClassificationTests(unittest.TestCase):
     # Scenario: BT.709 video with no HDR data. Failure means ordinary video is labelled HDR.
     def test_sdr(self):
         # BT.709 is the standard-dynamic-range colour setup.
-        a = analyze(video(transfer='bt709', color_primaries='bt709'))
+        a = analyze(video(transfer='bt709', color_color_primaries='bt709'))
         # The detected formats, in display order.
         self.assertEqual(a['formats'], ['sdr'])
         # The one-line summary shown to users.
@@ -225,16 +225,16 @@ class EligibilityTests(unittest.TestCase):
     def test_hdr10_source(self):
         # Ask which actions are allowed.
         (ok, _), _, _ = eligible(video([MASTERING, LIGHT]))
-        # Exactly this set of actions is allowed.
-        self.assertEqual(ok, {'dv-from-hdr10'})
+        # Exactly this set of actions is allowed: the instant route, and the two that measure each scene (H5, H6).
+        self.assertEqual(ok, {'dv-from-hdr10', 'dv-from-measured', 'add-hdr10plus'})
 
     # Scenario: mastering data but no light levels. Failure means generation is allowed without MaxCLL/MaxFALL,
-    # which the generated Dolby Vision data needs.
+    # which the instant route needs; only the measured routes (which measure them) remain.
     def test_hdr10_without_light_level(self):
         # Ask which actions are allowed and why the others are not.
         (ok, reasons), _, _ = eligible(video([MASTERING]))
-        # No action is allowed.
-        self.assertEqual(ok, set())
+        # Only the measured routes.
+        self.assertEqual(ok, {'dv-from-measured', 'add-hdr10plus'})
         # The reason mentions the missing light levels.
         self.assertIn('MaxCLL', reasons['dv-from-hdr10'])
 
@@ -251,8 +251,8 @@ class EligibilityTests(unittest.TestCase):
     def test_dolby_vision_81(self):
         # Ask which actions are allowed and why the others are not.
         (ok, reasons), _, _ = eligible(video([dovi(), MASTERING]))
-        # Exactly this set of actions is allowed.
-        self.assertEqual(ok, {'strip-dv'})
+        # Exactly this set of actions is allowed (HDR10+ can be added to Dolby Vision 8.1, H5).
+        self.assertEqual(ok, {'strip-dv', 'add-hdr10plus'})
         # The disabled reason text shown to the user.
         self.assertEqual(reasons['dv-from-hdr10'], 'This video already has Dolby Vision.')
 
@@ -263,17 +263,20 @@ class EligibilityTests(unittest.TestCase):
         # Removing Dolby Vision must be offered.
         self.assertIn('strip-dv', ok)
 
-    # Scenario: profiles 5 and 8.4, which have no HDR10 base to fall back to. Failure means removing Dolby
-    # Vision is offered and would leave a picture with wrong colours.
-    def test_dolby_vision_5_and_84_cannot_strip(self):
+    # Scenario: profile 5 has no usable base to fall back to, but 8.4 (HLG base) and 8.2 (SDR base) keep their base picture
+    # (D-549). Failure means removing Dolby Vision is offered for profile 5, or refused for the two that keep their base.
+    def test_dolby_vision_5_cannot_strip_84_and_82_can(self):
         # Profile 5 stream.
         (ok5, _), _, _ = eligible(video([dovi(5, 0)], transfer='unknown'))
         # Profile 8.4 (HLG) stream.
         (ok84, _), _, _ = eligible(video([dovi(8, 4)], transfer='arib-std-b67'))
-        # Removing Dolby Vision must not be offered.
+        # Profile 8.2 (SDR) stream.
+        (ok82, _), _, _ = eligible(video([dovi(8, 2)], transfer='bt709'))
+        # Profile 5 cannot be removed.
         self.assertNotIn('strip-dv', ok5)
-        # Removing Dolby Vision must not be offered.
-        self.assertNotIn('strip-dv', ok84)
+        # 8.4 and 8.2 can: the base stays.
+        self.assertIn('strip-dv', ok84)
+        self.assertIn('strip-dv', ok82)
 
     # Scenario: the frame scan was incomplete. Failure means generation is allowed on partial evidence.
     def test_stream_only_scan_disables_generation(self):
@@ -282,15 +285,26 @@ class EligibilityTests(unittest.TestCase):
         # No action is allowed.
         self.assertEqual(ok, set())
 
-    # Scenario: HLG video and the reserved HLG-to-Dolby-Vision-8.4 action. Failure means an unimplemented
-    # action is offered, or loses its reserved explanation.
-    def test_reserved_hlg_action(self):
-        # Ask which actions are allowed and why the others are not.
-        (ok, reasons), _, _ = eligible(video(transfer='arib-std-b67'))
-        # The reserved action must not be offered.
+    # Scenario: HLG video in BT.2020 colours (D-549). Failure means Dolby Vision 8.4 is not offered, or offered on
+    # a video that already has Dolby Vision, has HDR10+, is not BT.2020, or whose frames were not scanned.
+    def test_hlg_action(self):
+        # Plain HLG, BT.2020.
+        (ok, _), _, _ = eligible(video(transfer='arib-std-b67', color_primaries='bt2020'))
+        self.assertEqual(ok, {'dv84-from-hlg'})
+        # Not BT.2020: refused with a reason.
+        (ok, reasons), _, _ = eligible(video(transfer='arib-std-b67', color_primaries='bt709'))
         self.assertNotIn('dv84-from-hlg', ok)
-        # The disabled reason text shown to the user.
-        self.assertEqual(reasons['dv84-from-hlg'], hdr.RESERVED_REASON)
+        self.assertIn('BT.2020', reasons['dv84-from-hlg'])
+        # Already Dolby Vision 8.4.
+        (ok, reasons), _, _ = eligible(video([dovi(8, 4)], transfer='arib-std-b67', color_primaries='bt2020'))
+        self.assertNotIn('dv84-from-hlg', ok)
+        self.assertEqual(reasons['dv84-from-hlg'], 'This video already has Dolby Vision.')
+        # Incomplete scan.
+        (ok, _), _, _ = eligible(video(transfer='arib-std-b67', color_primaries='bt2020'), complete=False)
+        self.assertNotIn('dv84-from-hlg', ok)
+        # HDR10+ frames on HLG: refused.
+        (ok, _), _, _ = eligible(video(transfer='arib-std-b67', color_primaries='bt2020'), [{'side_data_list': [HDR10PLUS]}])
+        self.assertNotIn('dv84-from-hlg', ok)
 
     # Scenario: seven streams that each break one safety rule (not HEVC, stereo 3D, dependent layer,
     # interlaced, 8-bit, Main profile instead of Main 10, already tagged dvh1). Failure means a stream that
@@ -319,6 +333,18 @@ class EligibilityTests(unittest.TestCase):
                 # A blocker reason must exist.
                 self.assertTrue(blocker)
 
+    # Scenario (build 99 D-551): an ordinary one-view Dolby Vision profile 5 dvh1 file is refused with a reason that says it is profile 5
+    # (own colours, left to MeedyaConverter), not "multiview"; real two-view video and a profile 8 dvh1 file still say multiview.
+    def test_profile_5_dvh1_reason_is_not_multiview(self):
+        (_, _), _, blocker = eligible(video([dovi(5, 0)], codec_tag_string='dvh1'))
+        self.assertIn('profile 5', blocker)
+        self.assertIn('MeedyaConverter', blocker)
+        self.assertNotIn('multiview', blocker)
+        (_, _), _, two_view = eligible(video([dovi(5, 0)], codec_tag_string='dvh1', view_ids_available='0,1'))
+        self.assertIn('multiview', two_view)
+        (_, _), _, eight = eligible(video([dovi(8, 1)], codec_tag_string='dvh1'))
+        self.assertIn('multiview', eight)
+
     # Scenario: a second video track marked dependent (the enhancement layer of a dual-track file). Failure
     # means dual-track Dolby Vision files are treated as simple single-layer ones.
     def test_second_dependent_video_blocks(self):
@@ -346,7 +372,7 @@ class EligibilityTests(unittest.TestCase):
         # An empty signal must not block.
         (ok, _), _, _ = eligible(video([MASTERING, LIGHT]), mkv_signal=({}, ()))
         # Exactly this set of actions is allowed.
-        self.assertEqual(ok, {'dv-from-hdr10'})
+        self.assertEqual(ok, {'dv-from-hdr10', 'dv-from-measured', 'add-hdr10plus'})
 
 
 # Protects hdr.normalize_ops, validate_ops, required_tools and ops_active, which check a requested HDR job
@@ -360,11 +386,12 @@ class OperationTests(unittest.TestCase):
         ops = hdr.normalize_ops({'stream': 0, 'generate_dolby_vision': 'hdr10plus'})
         # Unspecified options default to off; the unrelated 'stream' key is dropped.
         self.assertEqual(ops, {'generate': 'hdr10plus', 'strip_dolby_vision': False, 'strip_hdr10plus': False,
-                               'to81': False, 'accept_fel': False})
-        # 'hlg' is not a supported generation source.
+                               'to81': False, 'accept_fel': False, 'add_plus': False})
+        # 'hlg' is a supported generation source (Dolby Vision 8.4).
+        self.assertEqual(hdr.normalize_ops({'generate_dolby_vision': 'hlg'})['generate'], 'hlg')
+        # An unknown source is refused.
         with self.assertRaises(ValueError):
-            # Unsupported source.
-            hdr.normalize_ops({'generate_dolby_vision': 'hlg'})
+            hdr.normalize_ops({'generate_dolby_vision': 'sdr'})
         # The strip flags must be real booleans, not the number 1.
         with self.assertRaises(ValueError):
             # Number instead of boolean.
@@ -406,6 +433,8 @@ class OperationTests(unittest.TestCase):
         self.assertEqual(hdr.required_tools(make('hdr10plus')), {'hdr10plus_tool', 'dovi_tool'})
         # HDR10 needs only dovi_tool.
         self.assertEqual(hdr.required_tools(make('hdr10')), {'dovi_tool'})
+        # HLG needs only dovi_tool (the throwaway encode uses FFmpeg).
+        self.assertEqual(hdr.required_tools(make('hlg')), {'dovi_tool'})
         # Nothing to generate needs no tools.
         self.assertEqual(hdr.required_tools(make(None)), set())
         # ops_active says whether the request does anything at all.
@@ -485,6 +514,39 @@ class TitleTests(unittest.TestCase):
         a = analyze(video(transfer='arib-std-b67'))
         # Title labels for the result.
         self.assertEqual(hdr.title_variants(hdr.predicted_result(a, self.ops())), ['HLG'])
+
+    # Scenario: adding Dolby Vision to HLG, and removing 8.4 and 8.2 (D-549). Failure means the result is named 8.1, the
+    # compatibility is not 4, or the removal text claims an HDR10 base.
+    def test_hlg_dolby_vision_84(self):
+        a = analyze(video(transfer='arib-std-b67', color_primaries='bt2020'))
+        result = hdr.predicted_result(a, self.ops(generate='hlg'))
+        self.assertEqual(result['dolby_vision']['compatibility'], 4)
+        self.assertEqual(hdr.title_variants(result), ['Dolby Vision', 'HLG'])
+        self.assertEqual(hdr.describe_ops(self.ops(generate='hlg')), 'Dolby Vision 8.4 from HLG')
+        has84 = analyze(video([dovi(8, 4)], transfer='arib-std-b67'))
+        self.assertEqual(hdr.describe_ops(self.ops(strip_dolby_vision=True), has84), 'Remove Dolby Vision (Keep HLG Base)')
+        self.assertEqual(hdr.predicted_result(has84, self.ops(strip_dolby_vision=True))['formats'], ['hlg'])
+        has82 = analyze(video([dovi(8, 2)], transfer='bt709'))
+        self.assertEqual(hdr.describe_ops(self.ops(strip_dolby_vision=True), has82), 'Remove Dolby Vision (Keep SDR Base)')
+
+    # Scenario: the fixed-data fallback config for HLG (D-549). Failure means it demands mastering data (HLG has none) or
+    # names the wrong profile.
+    def test_hlg_generator_config(self):
+        a = analyze(video(transfer='arib-std-b67', color_primaries='bt2020'))
+        config = hdr.generator_config(a, 96, 'hlg')
+        self.assertEqual((config['profile'], config['length']), ('8.4', 96))
+        self.assertEqual(config['shots'][0]['duration'], 96)
+
+    # Scenario: HDR10+ asked for on an HLG, SDR or 8.4 base (D-550). Failure means the engine would write HDR10+ onto a
+    # picture it does not describe.
+    def test_hdr10plus_refused_on_hlg_and_sdr(self):
+        make = lambda **k: {'generate': None, 'strip_dolby_vision': False, 'strip_hdr10plus': False, 'add_plus': True, **k}
+        for a in (analyze(video(transfer='arib-std-b67', color_primaries='bt2020')), analyze(video([dovi(8, 4)], transfer='arib-std-b67')),
+                  analyze(video([dovi(8, 2)], transfer='bt709'))):
+            with self.assertRaises(ValueError):
+                hdr.validate_ops(a, make())
+            self.assertIsNotNone(hdr.hdr10plus_base_refusal(a))
+        self.assertIsNone(hdr.hdr10plus_base_refusal(analyze(video([MASTERING, LIGHT]))))
 
 
 # HEVC NAL header bytes for a prefix SEI unit: nal_unit_type 39 is stored in bits 1-6 of the first byte
@@ -1109,7 +1171,7 @@ class TwoVideoFilmTests(unittest.TestCase):
     # The second track is plain HDR10: it alone could take the add, which is why the app must not judge by "any track".
     def test_second_plain_track(self):
         (ok, reasons), _, _ = eligible(video([MASTERING, LIGHT], index=1))
-        self.assertEqual(ok, {'dv-from-hdr10'})
+        self.assertEqual(ok, {'dv-from-hdr10', 'dv-from-measured', 'add-hdr10plus'})
         self.assertEqual(reasons['strip-hdr10plus'], 'No HDR10+ metadata.')
 
     # A scan that read no frames cannot say there is no HDR10+, so the reason says the frames could not be sampled.

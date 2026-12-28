@@ -10,6 +10,7 @@ saved file never throws the person's newer edits away.
 HOME and TMPDIR must be scratch folders when this runs. Skipped without swiftc."""
 # shutil.which finds the Swift compiler on PATH.
 import shutil
+from srclayout import src_folder  # which src/ folder holds a file name (D-440)
 # subprocess runs swiftc and the compiled check program.
 import subprocess
 # tempfile makes the scratch folder for the build.
@@ -24,7 +25,7 @@ ROOT = Path(__file__).resolve().parent.parent
 # The Swift compiler, or None (then the class is skipped).
 SWIFTC = shutil.which('swiftc')
 # The app's Swift files the session code depends on; compiled together with the check program, no window is opened.
-FILES = ('ChapterModel.swift', 'LossNotice.swift', 'ChapterPlayer.swift', 'ChapterEditor.swift', 'EditionFilterSheet.swift', 'SuggestChaptersSheet.swift', 'LanguageSuggestionField.swift', 'ChapterPictures.swift', 'TrimPlayer.swift', 'FFmpegSide.swift',
+FILES = ('ChapterModel.swift', 'LossNotice.swift', 'ChapterPlayer.swift', 'ChapterEditor.swift', 'EditionFilterSheet.swift', 'SuggestChaptersSheet.swift', 'LanguageSuggestionField.swift', 'ChapterPictures.swift', 'TrimPlayer.swift', 'TrimText.swift', 'KeptPart.swift', 'ClipLengths.swift', 'JoinClipRows.swift', 'FFmpegSide.swift',
          'ResizableSheet.swift', 'SettingsStore.swift', 'PaneSplit.swift', 'OutputPump.swift', 'ChapterWorkerStream.swift', 'ProgressEstimate.swift')
 # The CPU type (arm64 or x86_64) for the swiftc target triple.
 ARCH = subprocess.run(['/usr/bin/uname', '-m'], capture_output=True, text=True).stdout.strip()
@@ -52,7 +53,7 @@ class Sessions(unittest.TestCase):
         # Compile the app files plus main.swift into one executable, using a scratch module cache.
         built = subprocess.run(
             ['/usr/bin/xcrun', 'swiftc', '-swift-version', '5', '-suppress-warnings', '-target', f'{ARCH}-apple-macos13.0',
-             '-module-cache-path', str(root / 'cache'), *[str(ROOT / 'src' / name) for name in FILES],
+             '-module-cache-path', str(root / 'cache'), *[str(ROOT / 'src' / src_folder(name) / name) for name in FILES],
              str(ROOT / 'tests' / 'memory_settings.swift'), str(root / 'main.swift'), '-o', str(cls.program)], capture_output=True, text=True, timeout=900)
         # A failed build aborts the class with the compiler's message.
         if built.returncode:

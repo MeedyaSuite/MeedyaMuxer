@@ -27,11 +27,12 @@ from unittest import mock
 
 # The project folder, then src/ and tests/ on the import path.
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / 'src'))
+sys.path.insert(0, str(ROOT / 'src' / 'engine'))
 sys.path.insert(0, str(ROOT / 'tests'))
 import remux_helper as worker
 import iamf_create
 from test_iamf_create import READY, FFMPEG
+from swift_source import app_source
 
 # The bundled Apple decode helper of the installed app, run only (never changed); a developer can name another.
 APPLE_CHECK = os.environ.get('MEEDYA_APPLE_DECODE') or '/Applications/MeedyaSuite/MeedyaMuxer.app/Contents/MacOS/AppleDecodeCheck'
@@ -168,7 +169,7 @@ class RuleTests(unittest.TestCase):
 
     # Scenario: the worker never reads the override anywhere else.
     def test_worker_does_not_read_the_override_itself(self):
-        self.assertNotIn('MEEDYA_IAMFDEC', (ROOT / 'src' / 'remux_helper.py').read_text(encoding='utf-8'))
+        self.assertNotIn('MEEDYA_IAMFDEC', (ROOT / 'src' / 'engine' / 'remux_helper.py').read_text(encoding='utf-8'))
 
 
 # The real job through the worker.
@@ -351,8 +352,8 @@ class MovieJobTests(unittest.TestCase):
 
 # The app's rules, read from the source (the window itself was not opened).
 class AppRuleTests(unittest.TestCase):
-    APP = (ROOT / 'src' / 'MacRemuxHelperApp.swift').read_text(encoding='utf-8')
-    RULES = (ROOT / 'src' / 'OptionApplicability.swift').read_text(encoding='utf-8')
+    APP = app_source()
+    RULES = (ROOT / 'src' / 'apple' / 'OptionApplicability.swift').read_text(encoding='utf-8')
 
     # The text of one function or block of the app, from its first line to the next line indented the same or less.
     @staticmethod
@@ -370,10 +371,10 @@ class AppRuleTests(unittest.TestCase):
     def test_tick_box_is_off_by_default_and_beside_the_separate_copy(self):
         self.assertIn('    var iamfInMovie = false\n', self.APP)
         self.assertIn('var iamfInMovie = false // default off', self.RULES)
-        label = 'option("Put the Eclipsa Audio (IAMF) sound inside the movie as an extra track", \\.iamfInMovie, .iamfInMovie,'
+        label = 'option(OptionText.iamfInMovie, \\.iamfInMovie, .iamfInMovie,'
         self.assertEqual(self.APP.count(label), 1)
-        self.assertIn('option("Also make an Eclipsa Audio (IAMF) copy", \\.iamf, .iamf,', self.APP)
-        self.assertLess(self.APP.index('option("Also make an Eclipsa Audio (IAMF) copy", \\.iamf, .iamf,', self.APP.index(label) - 4000),
+        self.assertIn('option(OptionText.iamf, \\.iamf, .iamf,', self.APP)
+        self.assertLess(self.APP.index('option(OptionText.iamf, \\.iamf, .iamf,', self.APP.index(label) - 4000),
                         self.APP.index(label))
 
     # Scenario: the rule greys the tick box for MKV and MOV with a plain reason, and only the rule decides what is sent.

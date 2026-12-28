@@ -18,7 +18,7 @@ from unittest import mock
 # The repository root.
 ROOT = Path(__file__).resolve().parents[1]
 # Make src/ importable.
-sys.path.insert(0, str(ROOT / 'src'))
+sys.path.insert(0, str(ROOT / 'src' / 'engine'))
 # The code under test.
 import job_control
 import properties_model as model

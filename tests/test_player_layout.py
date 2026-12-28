@@ -18,6 +18,7 @@ import shutil
 import subprocess
 # sys gives sys.path (import path) and sys.stderr (progress lines shown to the person running tests).
 import sys
+from srclayout import src_folder  # which src/ folder holds a file name (D-440)
 # tempfile makes the scratch build folder.
 import tempfile
 # unittest is the test framework.
@@ -40,7 +41,7 @@ FFMPEG = shutil.which('ffmpeg')
 ARCH = subprocess.run(['/usr/bin/uname', '-m'], capture_output=True, text=True).stdout.strip()
 # The app source files that make up the chapter editor and trim player; the check links the real views, not copies.
 FILES = ('ChapterModel.swift', 'LossNotice.swift', 'ChapterPlayer.swift', 'ChapterEditor.swift', 'EditionFilterSheet.swift', 'SuggestChaptersSheet.swift', 'LanguageSuggestionField.swift', 'ChapterPictures.swift',
-         'TrimPlayer.swift', 'FFmpegSide.swift', 'ResizableSheet.swift', 'SettingsStore.swift', 'PaneSplit.swift', 'OutputPump.swift', 'ChapterWorkerStream.swift', 'ProgressEstimate.swift')
+         'TrimPlayer.swift', 'TrimText.swift', 'KeptPart.swift', 'ClipLengths.swift', 'JoinClipRows.swift', 'FFmpegSide.swift', 'ResizableSheet.swift', 'SettingsStore.swift', 'PaneSplit.swift', 'OutputPump.swift', 'ChapterWorkerStream.swift', 'ProgressEstimate.swift')
 
 
 # Protects the "never shown" promise: a layout check that raised a window or played sound would disturb the person
@@ -82,7 +83,7 @@ class RealViews(unittest.TestCase):
         built = subprocess.run(
             ['/usr/bin/xcrun', 'swiftc', '-swift-version', '5', '-suppress-warnings', '-target', f'{ARCH}-apple-macos13.0',
              # A private module cache keeps the build out of the real home folder.
-             '-module-cache-path', str(root / 'cache'), *[str(SRC / name) for name in FILES],
+             '-module-cache-path', str(root / 'cache'), *[str(SRC / src_folder(name) / name) for name in FILES],
              str(ROOT / 'tests' / 'memory_settings.swift'), str(root / 'main.swift'), '-o', str(cls.program)],
             # Swift compiles can be slow, so up to 15 minutes is allowed.
             capture_output=True, text=True, timeout=900)
@@ -133,7 +134,7 @@ class RealViews(unittest.TestCase):
     # got smaller than D-139 requires.
     def test_the_chapter_editor_gives_the_player_the_room(self):
         # The editor mode takes the clip and the worker script the editor starts (here the real remux_helper.py).
-        self.run_mode('editor', self.clip, SRC / 'remux_helper.py')
+        self.run_mode('editor', self.clip, SRC / 'engine' / 'remux_helper.py')
 
     # Scenario: open the real trim player on four screen sizes. A failure means the trim player opens too small.
     def test_the_trim_player_opens_large(self):

@@ -1,12 +1,12 @@
 // Say how the trim player expects sections to start, so that a test can compare it with the worker.
 // Copyright © 2026 MWBM Partners. All rights reserved.
 
-// Built with src/TrimPlayer.swift by test_trim_player.py.
+// Built with src/apple/TrimPlayer.swift by test_trim_player.py.
 // "table ROWS": ROWS is a JSON file of cases on forty pictures at 25 a second with a keyframe every tenth.
 // "clips CASES": CASES is a JSON file of [path, start in seconds, output extension].
 // One line is printed for each: the method, a tab and the message.
 
-// Why Swift: StartMethod and ClipTimeline.startMethod (src/TrimPlayer.swift) decide how a trimmed clip starts: copied
+// Why Swift: StartMethod and ClipTimeline.startMethod (src/apple/TrimPlayer.swift) decide how a trimmed clip starts: copied
 // as-is, with hidden lead-in pictures, recompressed from the start, or at the nearest keyframe. The Python worker has its
 // own copy of this decision. This program prints the Swift answer for a table of cases so test_trim_player.py can
 // compare it line by line with the worker, which keeps the two from drifting apart.

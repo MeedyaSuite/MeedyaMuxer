@@ -8,5 +8,6 @@
 **Rules out:** a fixed guessed height per row; the old Run Log handle driven by a hand-kept height; a whole-column scroll for the Remuxing tab; squeezing a flexible part to nothing when the window is short.
 **Where:** `src/MainWindowLayout.swift` (the sizing rules and `ThreePartColumn`), the Remuxing tab and the other tabs in `src/MacRemuxHelperApp.swift`, `BuildApp.command`; `tests/test_main_window_layout.py`, `tests/main_window_layout_check.swift`. Not yet reviewed, and no person has opened the window.
 **Supersedes:** nothing (the Run Log handle of the Remuxing tab, written before the registers, is replaced).
+**Refined by:** [D-560](560-the-run-log-sits-at-the-bottom-of-the-joining-queue-and-metadata-tabs-folds-away-and-can-open-in-its-own-window.md)
 
 **Issue:** [#348](https://github.com/MeedyaSuite/MacRemuxHelper/issues/348)

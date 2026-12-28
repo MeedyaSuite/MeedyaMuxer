@@ -23,7 +23,7 @@ import unittest
 from unittest.mock import patch
 
 # The project source folder, for the child scripts too.
-SRC = str(Path(__file__).resolve().parents[1] / 'src')
+SRC = str(Path(__file__).resolve().parents[1] / 'src' / 'engine')
 # Make the application source importable.
 sys.path.insert(0, SRC)
 # The worker module under test.

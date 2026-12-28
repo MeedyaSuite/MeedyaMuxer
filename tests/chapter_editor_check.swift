@@ -1,12 +1,12 @@
 // Checks the chapter editor's data model against what the worker really prints, with no window.
 // Copyright © 2026 MWBM Partners. All rights reserved.
 
-// What it protects: the chapter editor's data model (src/ChapterModel.swift) against the real worker's JSON. The app and the Python
-// worker (src/remux_helper.py) pass chapter documents to each other as JSON, so the Swift types must read what the worker prints,
+// What it protects: the chapter editor's data model (src/apple/ChapterModel.swift) against the real worker's JSON. The app and the Python
+// worker (src/engine/remux_helper.py) pass chapter documents to each other as JSON, so the Swift types must read what the worker prints,
 // write it back without losing unknown fields, and apply the same time rules. A failure here means saved chapters could be lost
 // or shown wrongly. Each mode below is one scenario; tests/test_chapter_editor_contract.py runs the worker, then this program.
 // Modes 'languages' and 'pictures' (language tag picker rules and chapter picture rules) are also available but not listed here.
-// Built with src/ChapterModel.swift and src/LossNotice.swift by tests/test_chapter_editor_contract.py. Nothing is
+// Built with src/apple/ChapterModel.swift and src/apple/LossNotice.swift by tests/test_chapter_editor_contract.py. Nothing is
 // launched and nothing is played.
 //
 //   rules                     fixed checks of times, adding, removing, copying, sorting and the nesting limit

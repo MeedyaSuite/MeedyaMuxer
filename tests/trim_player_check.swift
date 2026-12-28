@@ -5,7 +5,7 @@
 // ResizableSheet.swift and SettingsStore.swift using swiftc and runs the result. The program
 // exits 0 after printing PASSED if every check held, and exits 1 after printing FAILED lines
 // if not. Three modes follow from the arguments: the default full run, "television" and "quit".
-// Built with src/TrimPlayer.swift by test_trim_player.py.
+// Built with src/apple/TrimPlayer.swift by test_trim_player.py.
 // Arguments: two clips with silent sound, and a named pipe that no one writes to, so reading it never ends.
 // With a fourth argument, "quit", it quits in the middle of playing and reading.
 

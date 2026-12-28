@@ -14,7 +14,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 # Make src/ importable: the worker modules are not an installed package.
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src' / 'engine'))
 
 # mp4_edits is checked for its public accessor names.
 import mp4_edits
@@ -88,7 +88,7 @@ class PublicAccessorTests(unittest.TestCase):
     # Test: remux_helper no longer reaches into private names.
     def test_remux_helper_uses_no_private_name(self):
         # Read the worker's source as text from the repository's src folder.
-        text = (Path(__file__).resolve().parents[1] / 'src' / 'remux_helper.py').read_text(encoding='utf-8')
+        text = (Path(__file__).resolve().parents[1] / 'src' / 'engine' / 'remux_helper.py').read_text(encoding='utf-8')
         # The private track list name must be gone.
         self.assertNotIn('mp4_edits._tracks', text)
         # The private track number name must be gone.

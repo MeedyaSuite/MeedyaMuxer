@@ -1,0 +1,10 @@
+# D-463 · The shared display section of a .meedyameta entry holds black-bar stretches with their source
+
+**Date:** 2026-12-18
+**Status:** in force
+
+**Question:** What does the readable, shared section promised by [D-461](461-confirmed-letterbox-and-crop-changes-are-saved-in-a-readable-shared-section-of-the-meedyameta-file.md) look like, and when is it written? (Applied from D-461, [D-262](262-in-a-meedyameta-file-every-uid-is-a-decimal-string-and-every-time-is-a-whole-number-of-nanoseconds.md) and [D-253](253-the-meedyameta-file-is-versioned-json-that-keeps-what-it-does-not-understand-and-a-newer-major-version-is-read-only.md); not a new question to the owner.)
+**Answer:** The entry extension `com.meedyasuite.display`, version 1, specified in `docs/specs/meedyameta.md` section 13.6: the stored picture size, and a list of runs, each with a start and end in whole nanoseconds, a crop box in stored pixels (four whole numbers), a `source` from a fixed list (`detected`, `person`, `afd`, `dolby-vision-level5`, `mp4-clap`, `mkv-pixelcrop`), a `confirmed` flag, a whole-number `confidence` and, for AFD, the code. It holds numbers and words from the fixed list only. Signals read from a file are copied into it only when the new Setting "Copy picture-area signals into the .meedyameta file" is on (off by default). Confirmed stretches are written when the person presses Save in the review sheet, even if automatic `.meedyameta` files are off, because pressing Save is the request; the sheet names the file it writes. A writer replaces only a readable version-1 section, keeps runs of sources it did not produce, and keeps a section it cannot read (reason `display-kept`).
+**Rules out:** writing unconfirmed detections into this section; putting anything but numbers and fixed words in it; writing over a section a writer cannot read; saving it without the person's request.
+**Where:** specification `docs/specs/meedyameta.md` 13.6; constant `DISPLAY_EXTENSION` in `src/engine/meedyameta.py`. Engine code arrives in stages 2 and 3 of `docs/plans/build91-crop-hints.md` (not built yet when this was written).
+**Supersedes:** none.

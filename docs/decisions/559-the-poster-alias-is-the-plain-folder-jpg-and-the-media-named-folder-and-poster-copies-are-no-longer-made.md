@@ -1,0 +1,13 @@
+# D-559 · The poster alias is the plain `folder.jpg`; the media-named `<name>-folder.jpg` and `<name>.jpg` picture copies are no longer made
+
+**Date:** 2026-12-26
+**Status:** in force
+
+**Question:** A published episode (Survivor s51e13) held `<video name>-folder.jpg` and `<video name>.jpg`, both identical 3 MB copies of the poster, beside the plain `poster.jpg`. D-553 listed six plain names and did not name `folder.jpg`, so `folder.jpg` still got the video name in front, and the poster was still also copied as `<name>.jpg`. Which names should the picture files get?
+**Answer:** Owner's words, 26 December 2026: "Didnt we say it should just be folder.jpg?", then chose "Plain folder.jpg, drop the prefixed copies". So: (1) the package makes plain `folder.jpg` (the poster's alias) with no media name in front; (2) it no longer makes `<name>-folder.jpg` nor the extra `<name>.jpg` poster copy; (3) the other plain files stay as D-553 says (`backdrop.jpg`, `fanart.jpg`, `landscape.jpg`, `poster.jpg`, `manifest.json`, `movie.nfo`). Files that are not pictures and carry the media name stay as they were (`<name>.nfo`, `<name>.mp4.vsmeta`, `.plexmatch`, the `<name>.trickplay` folder, subtitle files per D-554), and so does the `<name>-logo` picture. D-555's rules apply to `folder.jpg` exactly as to the other plain names: it is replaced only when the folder holds this title's own earlier package; in a shared folder another title's `folder.jpg` is kept, this package's copy is left out and the Run Log says so. Old `<name>-folder.jpg` and `<name>.jpg` files go to the Trash (restored on failure, like the other retired names) only when provably this title's own: the earlier `manifest.json` or `<name>.manifest.json` names this media file and lists them, and the plain poster was published in this run. A `<name>.jpg` that no earlier manifest lists may be the person's own cover and is never touched. Fanart and clearlogo aliases are unchanged from D-553.
+**Rules out:** a media-named copy of the poster or the folder picture; trashing a `<name>.jpg` that no earlier manifest of this title lists; replacing another title's `folder.jpg` in a shared folder.
+**Where:** `SIX_PLAIN_ROLES`, `plain_picture`, the picture loop in `package` and `retired_names` in `src/engine/library_metadata.py`; `tests/test_plain_library_names.py`, `tests/test_publish_republish.py` (guard test repointed to `logo.jpg`); the "Where files go" part of `docs/USER_GUIDE.md`.
+**Refines:** [D-553](553-the-six-plain-library-file-names-backdrop-fanart-landscape-manifest-movie-and-poster-are-never-made-with-the-media-name-in-front.md).
+**Supersedes:** none.
+
+**Issue:** [#568](https://github.com/MeedyaSuite/MeedyaMuxer/issues/568)

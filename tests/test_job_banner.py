@@ -1,6 +1,6 @@
 # Run Log job banners: the pure text and the bounded log (D-313).
 # Copyright © 2026 MWBM Partners. All rights reserved.
-"""Builds src/OutputPump.swift with tests/job_banner_check.swift and runs it, then pins the places in the app, worker, build
+"""Builds src/apple/OutputPump.swift with tests/job_banner_check.swift and runs it, then pins the places in the app, worker, build
 script and guide that make the banners appear. Nothing here runs a real job or opens a window."""
 import ast
 import re
@@ -12,8 +12,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 SRC = ROOT / 'src'
-APP = (SRC / 'MacRemuxHelperApp.swift').read_text(encoding='utf-8')
-WORKER = (SRC / 'remux_helper.py').read_text(encoding='utf-8')
+APP = (SRC / 'apple' / 'MacRemuxHelperApp.swift').read_text(encoding='utf-8')
+WORKER = (SRC / 'engine' / 'remux_helper.py').read_text(encoding='utf-8')
 GUIDE = (ROOT / 'docs' / 'USER_GUIDE.md').read_text(encoding='utf-8')
 BUILD = (ROOT / 'BuildApp.command').read_text(encoding='utf-8')
 
@@ -26,7 +26,7 @@ class BannerProgram(unittest.TestCase):
             program = Path(folder, 'check')
             built = subprocess.run(
                 ['/usr/bin/xcrun', 'swiftc', '-parse-as-library', '-swift-version', '5', '-suppress-warnings',
-                 '-module-cache-path', str(Path(folder, 'cache')), str(SRC / 'OutputPump.swift'),
+                 '-module-cache-path', str(Path(folder, 'cache')), str(SRC / 'apple' / 'OutputPump.swift'),
                  str(ROOT / 'tests' / 'job_banner_check.swift'), '-o', str(program)],
                 capture_output=True, text=True, timeout=900)
             self.assertEqual(built.returncode, 0, built.stderr[-3000:])
@@ -48,7 +48,7 @@ class SourcePins(unittest.TestCase):
     # The IAMF copy is told apart from the file's ordinary job, which has the same file name.
     def test_the_iamf_copy_job_has_its_own_kind(self):
         self.assertIn('jobKind: .iamfCopy', APP)
-        self.assertIn('return "IAMF copy"', (SRC / 'QueueJobs.swift').read_text(encoding='utf-8'))
+        self.assertIn('return "IAMF copy"', (SRC / 'apple' / 'QueueJobs.swift').read_text(encoding='utf-8'))
 
     # The closing line can name the worker's log, and the worker is told the job's name.
     def test_the_log_path_and_job_name_are_passed(self):
@@ -66,8 +66,8 @@ class SourcePins(unittest.TestCase):
 
     # No new source file, so the build list does not change.
     def test_the_banner_lives_in_a_file_the_build_already_compiles(self):
-        self.assertIn('struct JobBanner', (SRC / 'OutputPump.swift').read_text(encoding='utf-8'))
-        self.assertIn('$sources/OutputPump.swift', BUILD)
+        self.assertIn('struct JobBanner', (SRC / 'apple' / 'OutputPump.swift').read_text(encoding='utf-8'))
+        self.assertIn('$apple_src/OutputPump.swift', BUILD)
 
     def test_the_guide_describes_the_banners(self):
         self.assertIn('Job 1 of 3', GUIDE)

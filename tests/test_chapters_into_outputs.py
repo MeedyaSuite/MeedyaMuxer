@@ -17,7 +17,7 @@ import unittest
 from unittest.mock import patch
 
 # src/ holds the product modules under test; tests/ holds the shared fixture helpers.
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src' / 'engine'))
 # Also put tests/ on the path for the shared fixture modules.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 # Product modules (file jobs, whole-output chapter writer, saver, chapter model, job cancel signal, remux worker) and the

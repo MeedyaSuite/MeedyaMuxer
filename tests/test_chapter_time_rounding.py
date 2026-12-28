@@ -14,7 +14,7 @@ import sys
 import unittest
 
 # src/ for the chapters module under test, tests/ for the shared case file's folder.
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src' / 'engine'))
 # Put tests/ on the import path as well, so the case file's folder is known.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 # The module under test: parsing, rounding, checking and exporting of chapter times.

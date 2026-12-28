@@ -14,7 +14,7 @@ import tempfile
 import unittest
 
 # src/ holds the product modules under test; tests/ holds the shared fixture helpers.
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src' / 'engine'))
 # Also put tests/ on the path so the shared fixture module chapter_fixtures can be imported.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 # chapter_files runs the import and export jobs, chapter_fixtures (fx) supplies sample chapter XML, chapters holds the parsers.

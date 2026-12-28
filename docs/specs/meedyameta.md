@@ -205,7 +205,7 @@ A list of tag records, so that several values, languages, scopes and the origin 
 
 ## 8. Editions and chapters (D-262)
 
-The chapter model of MeedyaMuxer's `src/chapters.py`, written as JSON, so that no second model is invented.
+The chapter model of MeedyaMuxer's `src/engine/chapters.py`, written as JSON, so that no second model is invented.
 
 ### 8.1 Edition
 
@@ -327,8 +327,9 @@ Each app owns one key, reverse-domain style: `com.meedyasuite.muxer`, `com.meedy
 `com.meedyasuite.converter`, `com.meedyasuite.manager`, `com.meedyasuite.player`, `com.meedyasuite.musoviz`,
 `com.meedyasuite.netplayer`, `com.meedyasuite.subtitler`, `com.meedyasuite.db`. Others use their own domain. Each
 extension is an object with its own `version`. An app writes only its own key, at file level and in the entries it
-writes, and never edits another's. One key is shared by the whole suite instead of owned by one app:
-`com.meedyasuite.analysis` (13.5), written and read through MeedyaSuite-core's shared code by any MeedyaSuite product.
+writes, and never edits another's. Two keys are shared by the whole suite instead of owned by one app:
+`com.meedyasuite.analysis` (13.5), written and read through MeedyaSuite-core's shared code by any MeedyaSuite product, and
+`com.meedyasuite.display` (13.6), a readable section that any MeedyaSuite product may read and write.
 
 ### 13.3 Carrying unknown members across a rewrite
 
@@ -383,6 +384,53 @@ change, where the picture is black, where the sound is quiet), so a MeedyaSuite 
   a writer that updates the entry writes it back as it was, and no app deletes or overwrites a block it cannot read. A writer that
   replaces its own readable block changes only this one key of the entry.
 - **Switches.** Writing a block is a setting, off by default (18.3). Reading follows the reading setting.
+
+### 13.6 The display section: black bars and picture area (D-461, D-462, D-463)
+
+The extension `com.meedyasuite.display` of an **entry** says which stretches of the video have black bars or a smaller picture
+area, so a player can fill its screen. Unlike 13.5 it is plain, readable JSON:
+
+```json
+"extensions": {
+  "com.meedyasuite.display": {
+    "version": 1,
+    "video": 1,
+    "stored": { "width": 1920, "height": 1080 },
+    "runs": [
+      { "start": 0, "end": 95000000000, "crop": { "left": 0, "top": 138, "right": 0, "bottom": 138 },
+        "source": "detected", "confirmed": true, "confidence": 96 },
+      { "start": 0, "end": 7215000000000, "source": "afd", "code": 4, "confirmed": false, "confidence": 100 }
+    ]
+  }
+}
+```
+
+- `version`: whole number; this specification defines 1. A larger one is kept as it is and not used (13.1).
+- `video`: which video track, counted from 1 among the file's video tracks (1 is the main video). Version 1 writes the main
+  video only.
+- `stored`: the stored picture size when the section was written. A reader whose file has another stored size uses no run (the
+  notes describe another picture) and keeps the section.
+- `runs`: at most 10,000, sorted by `start`. Each run has:
+  - `start`, `end`: whole nanoseconds of presentation time from the start of the file, as chapter times (8.3);
+    `0 <= start < end <= 2^53 - 1`; `end` is the time of the first picture after the run (or the file's duration).
+  - `crop`: four whole numbers of stored pixels cut from each side; `left + right < width`, `top + bottom < height`, and at
+    least half the picture remains (D-133). Required, except for `source` `afd` when the AFD code does not fix an exact shape
+    (for example code 4, "wider than 16:9"); a reader that crops ignores a run without `crop`.
+  - `source`, from a fixed list: `detected` (found by a MeedyaSuite picture analysis), `person` (drawn by hand; reserved, not
+    written by version 1), `afd`, `dolby-vision-level5`, `mp4-clap`, `mkv-pixelcrop`. An unknown word keeps the run, unused.
+  - `confirmed`: true only when a person accepted the run after a before-and-after view (D-133). Version 1 writes `detected`
+    runs only when confirmed.
+  - `confidence`: whole number 0 to 100. For `detected`, the share of the run's pictures whose own measurement agreed with the
+    run's box. For a signal read from the file, 100 ("exactly what the file says", which may still be wrong).
+  - `code`: AFD code 0 to 15, only with `source` `afd`.
+  - Runs with the same `source` do not overlap; runs of different sources may.
+- **What a player does**: use confirmed runs; where none covers a time, it may use read signals; never anything when `stored`
+  differs. Unknown members are kept (13.1).
+- **Writers**: a writer replaces only a readable version-1 section, keeps runs of sources it did not produce, and keeps (and
+  does not write over) a section it cannot read, with reason `display-kept`.
+- **Switch** (18.3): "Copy picture-area signals into the .meedyameta file", off by default.
+- **Where**: `src/engine/display_section.py` (checking, merging, saving), `src/engine/display_signals.py` (reading signals
+  from a file), written through `meedyameta_write.set_display_section`.
 
 ## 14. Hashes
 
@@ -530,6 +578,7 @@ automatically.
 | Read .meedyameta files beside media | on |
 | Prefer the .meedyameta file when values differ | off |
 | Keep a summary of the chapter analysis in the .meedyameta file (13.5; Suggest Chapters) | off |
+| Copy picture-area signals into the .meedyameta file (13.6) | off |
 | The five size limits of 15.1 | as in 15.1 |
 | Also keep chapter pictures inside MKV files (custom tags) | off (D-251) |
 
@@ -558,7 +607,7 @@ These are fixed, not settings.
 
 Never written: absolute paths, folder names, user, computer, volume or account names, Keychain items, API keys or
 tokens, URLs carrying keys. The chapter-analysis block (13.5) holds numbers only (plus the file's fingerprint) and is written
-only when the person turns the setting on; it is compressed and scrambled, which is not secrecy. Pictures carried byte for byte keep what they hold (a carried cover may hold where a photo
+only when the person turns the setting on; it is compressed and scrambled, which is not secrecy. The display section (13.6) holds whole numbers and words from a fixed list only. Pictures carried byte for byte keep what they hold (a carried cover may hold where a photo
 was taken); pictures the person chose are cleaned of location and camera serial numbers (D-127). Recording details kept
 under D-032 can be in the file. "Save a copy for sharing" (#418) writes a copy without extensions, recording details,
 location in pictures and `source` provenance.

@@ -1,7 +1,7 @@
 # Every sheet of the app can be resized, or is on a list that says why not (D-136).
 # Copyright © 2026 MWBM Partners. All rights reserved.
 """The app is Swift and is not launched here, so no window was dragged. What is checked: the sizing rules run
-(tests/sheet_size_check.swift, built with src/ResizableSheet.swift, no window), and a source-level inventory. Every
+(tests/sheet_size_check.swift, built with src/apple/ResizableSheet.swift, no window), and a source-level inventory. Every
 `.sheet(` in src/*.swift must show a view that uses `.resizableSheet(`, and every other kind of secondary window
 (`.popover(`, `NSAlert`, `Settings`, `Window(`) must be on the exceptions list below with its reason, so a new sheet
 cannot silently stay a fixed size. The human click-through is the checklist in docs/plans/run-plan.md and its tracker issue.
@@ -17,6 +17,7 @@ import shutil
 import subprocess
 # sys is used to extend the import path.
 import sys
+from srclayout import src_folder  # which src/ folder holds a file name (D-440)
 # tempfile gives a throw-away folder for the compiled check program.
 import tempfile
 # unittest is the standard test framework.
@@ -42,13 +43,18 @@ ARCH = subprocess.run(['/usr/bin/uname', '-m'], capture_output=True, text=True).
 # sheet's size is remembered between launches.
 SHEETS = {
     'ChapterEditorView': 'chapterEditor',
+    'DiscSheet': 'discSheet',
     'BlackBarsSheet': 'blackBars',
+    'BlackBarsInVideoSheet': 'blackBarsInVideo',
     'ChapterBulkSheet': 'chapterBulk',
     'EditionFilterSheet': 'editionFilter',
     'SuggestChaptersSheet': 'suggestChapters',
     'TrimPlayerView': 'trimPlayer',
     'QueueFileEditor': 'queueFileOptions',
+    'UseForOtherFilesSheet': 'useForOtherFiles',
     'CatalogQuestionSheet': 'catalogQuestion',
+    'JoinReviewSheet': 'joinReview',
+    'DiscSheet': 'discSheet',
 }
 
 # A sheet's view that only wraps another view: the wrapped view carries the modifier. Here ChapterEditorView is only a shell and
@@ -61,23 +67,25 @@ EXCEPTIONS = {
     ('ChapterEditor.swift', '.popover('): ('the language tag picker is a popover; macOS popovers cannot be resized', 1),
     ('PropertiesView.swift', '.popover('): ('the small Properties popover (every source of a fact) sizes itself to its text; macOS popovers cannot be resized', 1),
     ('LossNotice.swift', 'NSAlert()'): ('the detail list is the accessory of a system alert, which cannot be resized', 2),
-    ('MacRemuxHelperApp.swift', 'Settings {'): ('the Settings scene is resizable and remembers its size through SettingsShell (.resizableSheet, D-180, tests/test_settings_layout.py)', 1),
+    ('MacRemuxHelperApp.swift', 'Settings {'): ('the Settings scene is resizable and remembers its size through SettingsShell (.resizableSheet, D-180, tests/test_settings_layout.py); the second match is the word inside getNotificationSettings (join alerts, D-538)', 2),
 }
 # Scenes that are already resizable windows of their own (their frames have flexible minimum sizes); the value is the file that declares each.
 RESIZABLE_WINDOWS = {'Window(InstanceSlots.windowTitle(appTitle, number: ThisCopy.number), id: "main")': 'MacRemuxHelperApp.swift',
-                     'Window("MeedyaMuxer Guide", id: GuideSelection.window)': 'MacRemuxHelperApp.swift'}
+                     'Window("MeedyaMuxer Guide", id: GuideSelection.window)': 'MacRemuxHelperApp.swift',
+                     # The Run Log window (b110, D-560): a minimum size only, so it grows and shrinks freely.
+                     'Window("Run Log", id: RunLogDockRules.windowID)': 'MacRemuxHelperApp.swift'}
 
 
 # Reads one Swift source file from src/ as text. Input: the file name. Raises FileNotFoundError if it is missing.
 def source(name):
     # read_text with UTF-8 so non-ASCII characters in Swift strings read correctly.
-    return (SRC / name).read_text(encoding='utf-8')
+    return (SRC / src_folder(name) / name).read_text(encoding='utf-8')
 
 
 # Reads every .swift file in src/. Output: {file name: text}.
 def all_sources():
     # Dictionary comprehension over the glob of Swift files.
-    return {path.name: path.read_text(encoding='utf-8') for path in SRC.glob('*.swift')}
+    return {path.name: path.read_text(encoding='utf-8') for path in (SRC / 'apple').glob('*.swift')}
 
 
 # Finds the matching closing brace for the opening brace at index start by counting nesting depth. Raises AssertionError
@@ -289,8 +297,9 @@ class Inventory(unittest.TestCase):
             self.assertEqual(sources[file].count(token), count, f'{file} has a different number of {token}; update EXCEPTIONS')
         # All popovers across the source.
         popovers = sum(text.count('.popover(') for text in sources.values())
-        # Two are in EXCEPTIONS (chapter editor, Properties); the third is the information popover of a Settings note (SettingsLayout.swift); a popover cannot be resized.
-        self.assertEqual(popovers, 3, 'a new popover: add it to EXCEPTIONS with its reason')
+        # Two are in EXCEPTIONS (chapter editor, Properties); the third is the information popover of a Settings note (SettingsLayout.swift);
+        # the fourth is the information popover of an option's explanation (OptionControls.swift, the "More about this option" note); the fifth is the list of details not kept (LossNotice.swift, AgreedDetailsLine, b110); a popover cannot be resized.
+        self.assertEqual(popovers, 5, 'a new popover: add it to EXCEPTIONS with its reason')
         # All system alert constructions.
         alerts = sum(len(re.findall(r'\bNSAlert\(\)', text)) for text in sources.values())
         # At least one exists (the test only notes them; their count is not pinned).
@@ -310,7 +319,7 @@ class Inventory(unittest.TestCase):
         # The compile command line of the build script: the one naming the main file and an output (-o).
         line = next(line for line in BUILD.splitlines() if 'MacRemuxHelperApp.swift' in line and '-o' in line)
         # The modifier's file is on that line.
-        self.assertIn('"$sources/ResizableSheet.swift"', line)
+        self.assertIn('"$apple_src/ResizableSheet.swift"', line)
         # The modifier's source text.
         text = source('ResizableSheet.swift')
         # Markers of each promised behaviour: resizable window style, live-resize save, flexible frame, visible screen area, minimum size, shared state.
@@ -385,7 +394,7 @@ class SizingRules(unittest.TestCase):
                  # Target this machine's CPU at macOS 13.0, as the app does; a private module cache keeps the user's untouched.
                  '-target', f'{ARCH}-apple-macos13.0', '-module-cache-path', str(Path(folder, 'cache')),
                  # The four source files: modifier, settings store, memory-backed settings and the check main file.
-                 str(SRC / 'ResizableSheet.swift'), str(SRC / 'SettingsStore.swift'), str(ROOT / 'tests' / 'memory_settings.swift'),
+                 str(SRC / 'apple' / 'ResizableSheet.swift'), str(SRC / 'apple' / 'SettingsStore.swift'), str(ROOT / 'tests' / 'memory_settings.swift'),
                  # The check program and the output path; the timeout allows a slow first compile.
                  str(ROOT / 'tests' / 'sheet_size_check.swift'), '-o', str(program)],
                 capture_output=True, text=True, timeout=900)

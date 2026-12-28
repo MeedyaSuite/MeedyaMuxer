@@ -21,7 +21,7 @@ from unittest.mock import patch
 # Repository root (one level above tests/).
 ROOT = Path(__file__).resolve().parents[1]
 # Put src/ first on the import path so the worker module web_optimised can be imported.
-sys.path.insert(0, str(ROOT / 'src'))
+sys.path.insert(0, str(ROOT / 'src' / 'engine'))
 # The Python worker module whose reader of MEEDYA_WEB_OPTIMISED is tested last.
 import web_optimised
 
@@ -49,7 +49,7 @@ class WebOptimisedReachesTheWorkers(unittest.TestCase):
     def test_the_main_worker_launch_passes_the_setting(self):
         # Scenario: the main worker launch code in the app source. Failure means the main worker would start without
         # the setting and a user's "off" choice would be ignored (the worker treats a missing value as on).
-        source = (ROOT / 'src' / 'MacRemuxHelperApp.swift').read_text(encoding='utf-8')
+        source = (ROOT / 'src' / 'apple' / 'MacRemuxHelperApp.swift').read_text(encoding='utf-8')
         # The Swift source must contain a line that sets the variable from the shared setting.
         self.assertRegex(source, SETTING)
 
@@ -57,18 +57,18 @@ class WebOptimisedReachesTheWorkers(unittest.TestCase):
     # ChapterPictures.swift. Failure means the two launches could read different sources and disagree.
     def test_both_launches_read_the_one_setting(self):
         # Read the app's Swift source as UTF-8 text.
-        app = (ROOT / 'src' / 'MacRemuxHelperApp.swift').read_text(encoding='utf-8')
+        app = (ROOT / 'src' / 'apple' / 'MacRemuxHelperApp.swift').read_text(encoding='utf-8')
         # The app must expose one shared reading of the setting, spelled exactly like this.
         self.assertIn('static var makesWebOptimised: Bool { WebOptimisedSetting.isOn }', app)
         # The type that reading uses must be defined in ChapterPictures.swift.
-        self.assertIn('enum WebOptimisedSetting', (ROOT / 'src' / 'ChapterPictures.swift').read_text(encoding='utf-8'))
+        self.assertIn('enum WebOptimisedSetting', (ROOT / 'src' / 'apple' / 'ChapterPictures.swift').read_text(encoding='utf-8'))
 
     # Scenario: look inside ChapterWorker.reply (the chapter editor's helper launch). The setting must be put in the
     # environment, the environment must be attached to the process, and only then may the process run. Failure means
     # the chapter editor's save would rewrite files with the setting ignored.
     def test_the_chapter_helper_launch_passes_the_setting_before_it_starts_the_process(self):
         # Read the chapter editor's Swift source, which holds the helper launch code.
-        source = (ROOT / 'src' / 'ChapterEditor.swift').read_text(encoding='utf-8')
+        source = (ROOT / 'src' / 'apple' / 'ChapterEditor.swift').read_text(encoding='utf-8')
         # Text of the reply function (up to the next static function).
         body = self.function_body(source, 'static func reply(script: URL, mode: String')
         # Find the line that sets the variable, or None if the launch forgot it.

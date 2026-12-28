@@ -7,6 +7,7 @@ System Events is never asked. HOME and TMPDIR must be scratch folders when this 
 from pathlib import Path
 # shutil.which finds the swiftc compiler on the PATH.
 import shutil
+from srclayout import src_folder  # which src/ folder holds a file name (D-440)
 # subprocess runs the Swift compiler and the compiled check programs.
 import subprocess
 # sys lets us extend the import path.
@@ -30,7 +31,7 @@ SWIFTC = shutil.which('swiftc')
 # CPU architecture name (arm64 or x86_64) so the compile target matches this Mac.
 ARCH = subprocess.run(['/usr/bin/uname', '-m'], capture_output=True, text=True).stdout.strip()
 # Text of the app's main source file, which the Source tests search for pinned snippets.
-APP = (SRC / 'MacRemuxHelperApp.swift').read_text(encoding='utf-8')
+APP = (SRC / 'apple' / 'MacRemuxHelperApp.swift').read_text(encoding='utf-8')
 # Text of the build script, which must declare the permission text and entitlements.
 BUILD = (ROOT / 'BuildApp.command').read_text(encoding='utf-8')
 
@@ -47,7 +48,7 @@ def build_and_run(case, sources, check):
         built = subprocess.run(
             ['/usr/bin/xcrun', 'swiftc', '-parse-as-library', '-swift-version', '5', '-suppress-warnings',
              '-target', f'{ARCH}-apple-macos13.0', '-module-cache-path', str(Path(folder, 'cache')),
-             *[str(SRC / name) for name in sources], str(ROOT / 'tests' / 'memory_settings.swift'),
+             *[str(SRC / src_folder(name) / name) for name in sources], str(ROOT / 'tests' / 'memory_settings.swift'),
              str(ROOT / 'tests' / check), '-o', str(program)], capture_output=True, text=True, timeout=900)
         # The compile must succeed; the last 3000 characters of compiler output explain a failure.
         case.assertEqual(built.returncode, 0, built.stderr[-3000:])
@@ -94,9 +95,9 @@ class Source(unittest.TestCase):
         # Quitting must release every hold.
         self.assertIn('AwakeKeeper.shared.releaseAll()', APP[APP.index('func applicationWillTerminate'):])
         # The chapter editor must also hold the Mac awake while editing.
-        self.assertIn('AwakeKeeper.shared.hold("editing chapters")', (SRC / 'ChapterEditor.swift').read_text(encoding='utf-8'))
+        self.assertIn('AwakeKeeper.shared.hold("editing chapters")', (SRC / 'apple' / 'ChapterEditor.swift').read_text(encoding='utf-8'))
         # Read the keeper's source in SettingsStore.swift.
-        keeper = (SRC / 'SettingsStore.swift').read_text(encoding='utf-8')
+        keeper = (SRC / 'apple' / 'SettingsStore.swift').read_text(encoding='utf-8')
         # An older setting name must be gone.
         self.assertNotIn('idleDisplaySleepDisabled', keeper)
         # The log wording for holding is pinned.
@@ -205,7 +206,7 @@ class Source(unittest.TestCase):
     # Scenario: the countdown cannot answer another dialog, and no unattended path moves files to the trash. Failure means a stray click could be answered by the app, or files could be trashed without the person present.
     def test_the_countdown_cannot_answer_another_question_and_no_unattended_path_trashes(self):
         # Every Swift source file is checked, in sorted order for stable output.
-        for path in sorted(SRC.glob('*.swift')):
+        for path in sorted((SRC / 'apple').glob('*.swift')):
             # Read this file.
             text = path.read_text(encoding='utf-8')
             # Simulated clicking is banned everywhere, so the app cannot press other windows' buttons.
@@ -237,7 +238,7 @@ class Source(unittest.TestCase):
         # The outcome is built from separate counts.
         self.assertIn('QueueOutcome(processed: count, failures: failures, reviews: reviews', APP)
         # The action source must not have a combined 'completed' count.
-        self.assertNotIn('completed:', (SRC / 'CompletionAction.swift').read_text(encoding='utf-8'))
+        self.assertNotIn('completed:', (SRC / 'apple' / 'CompletionAction.swift').read_text(encoding='utf-8'))
 
     # Scenario: a power-off request that was cancelled is forgotten after 30 seconds. Failure means the app could quit later because of an old request.
     def test_a_request_to_power_off_that_someone_cancels_does_not_last(self):
@@ -260,9 +261,9 @@ class Source(unittest.TestCase):
         # The explanation text key must be in the Info.plist the build writes.
         self.assertIn('<key>NSAppleEventsUsageDescription</key>', BUILD)
         # The code-signing step must apply the entitlements file.
-        self.assertIn('--entitlements "$sources/MeedyaMuxer.entitlements" "$bundle"', BUILD)
+        self.assertIn('--entitlements "$apple_src/MeedyaMuxer.entitlements" "$bundle"', BUILD)
         # The entitlements file must allow Apple events.
-        self.assertIn('com.apple.security.automation.apple-events', (SRC / 'MeedyaMuxer.entitlements').read_text(encoding='utf-8'))
+        self.assertIn('com.apple.security.automation.apple-events', (SRC / 'apple' / 'MeedyaMuxer.entitlements').read_text(encoding='utf-8'))
         # The action source must be in the build's compile list.
         for name in ('CompletionAction.swift',):
             # It is named in the build script.

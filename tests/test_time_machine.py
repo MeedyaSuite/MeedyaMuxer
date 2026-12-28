@@ -1,7 +1,7 @@
 # The Time Machine drive feature (D-341, D-342, issue #537).
 # Copyright © 2026 MWBM Partners. All rights reserved.
 """Source rules for where the app asks and stops a Time Machine backup, and a compiled check of the pure rules in
-src/TimeMachineDrive.swift against fixtures. The real tmutil and diskutil are never called and the app is not launched."""
+src/apple/TimeMachineDrive.swift against fixtures. The real tmutil and diskutil are never called and the app is not launched."""
 import re
 import shutil
 import sys
@@ -13,8 +13,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_completion_action as harness
 
 ROOT = Path(__file__).resolve().parents[1]
-APP = (ROOT / 'src' / 'MacRemuxHelperApp.swift').read_text(encoding='utf-8')
-PURE = (ROOT / 'src' / 'TimeMachineDrive.swift').read_text(encoding='utf-8')
+APP = (ROOT / 'src' / 'apple' / 'MacRemuxHelperApp.swift').read_text(encoding='utf-8')
+PURE = (ROOT / 'src' / 'apple' / 'TimeMachineDrive.swift').read_text(encoding='utf-8')
 BUILD = (ROOT / 'BuildApp.command').read_text(encoding='utf-8')
 
 
@@ -43,8 +43,8 @@ class TimeMachineSourceRules(unittest.TestCase):
             self.assertNotIn(banned, PURE)
 
     def test_the_file_is_in_the_app_build(self):
-        self.assertIn('"$sources/TimeMachineDrive.swift"', BUILD)
-        self.assertTrue((ROOT / 'src' / 'TimeMachineDrive.swift').is_file())
+        self.assertIn('"$apple_src/TimeMachineDrive.swift"', BUILD)
+        self.assertTrue((ROOT / 'src' / 'apple' / 'TimeMachineDrive.swift').is_file())
 
     # Scenario: the setting and the dialog use the owner's words (D-342) and Leave It Running is the default button.
     def test_the_words_and_the_default_button(self):
@@ -73,7 +73,7 @@ class TimeMachineSourceRules(unittest.TestCase):
         self.assertIn('askTimeMachineSoon(for: jobs)', function('private func appendToQueue('))
         self.assertIn('askTimeMachineSoon(for: [job])', function('private func keepJoinForQueue('))
         self.assertIn('askTimeMachineSoon(for: [metadataJob])', APP[APP.index('func queueMetadataSave('):])
-        self.assertIn('await askTimeMachineForWaitingJobs()', function('func runQueue()'))
+        self.assertIn('await askTimeMachineForWaitingJobs()', function('func runQueue(keepingLog'))
         loop = function('private func startRun(')
         self.assertLess(loop.index('prepareTimeMachine('), loop.index('success = await run(script'))
         self.assertIn('runNow: !includesWaiting', loop)

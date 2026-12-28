@@ -1,7 +1,7 @@
 // Checks the pure rules of the loss notice and the companion wording, with no window.
 // Copyright © 2026 MWBM Partners. All rights reserved.
 
-// Built with src/LossNotice.swift and src/CompanionPlans.swift by tests/test_loss_notice_p1c.py. The dialogs
+// Built with src/apple/LossNotice.swift and src/apple/CompanionPlans.swift by tests/test_loss_notice_p1c.py. The dialogs
 // (NSAlert and the SwiftUI list) are compiled but never run here.
 //
 //   rules                                  fixed checks of the rules (severity order, summary, remembered choice, ...)
@@ -243,6 +243,17 @@ struct LossNoticeCheck {
         // Arguments that are not a job (another option) are left alone, signalled by nil.
         expect(LossNotice.jobAdding([cosmetic], to: ["--auro-tracks", "x"]) == nil, "not a job")
 
+        // b110 A6: the agreed details are read back from a job's arguments, for "N details were not kept".
+        let keptJoin = LossNotice.jobAdding([cosmetic, playback], to: ["--join", "{\"sources\":[]}"]) ?? []
+        expect(LossNotice.agreedItems(inArguments: keptJoin).count == 2, "a join's agreed details read back")
+        expect(LossNotice.agreedItems(inArguments: ["--job", "{\"aac\":true}"]).isEmpty, "none agreed reads as empty")
+        expect(LossNotice.agreedItems(inArguments: ["--auro-tracks", "x"]).isEmpty, "not a job reads as empty")
+        expect(LossNotice.agreedItems(inArguments: ["--join", "not json"]).isEmpty, "bad JSON reads as empty")
+        expect(LossNotice.keptLine(0) == "" && LossNotice.keptLine(1) == "1 detail was not kept"
+               && LossNotice.keptLine(12) == "12 details were not kept", "the line's words")
+        expect(LossNotice.waitingLine(0) == "" && LossNotice.waitingLine(1) == "1 detail will not be kept"
+               && LossNotice.waitingLine(12) == "12 details will not be kept" && !LossNotice.waitingLine(3).contains("were not kept"), "a waiting job's words (#729)")
+
         // A join (D-313) keeps its agreed losses under its own keys, and the earlier ones stay.
         let joined = LossNotice.jobAdding([cosmetic, playback], to: ["--join", "{\"acceptedLosses\":[\"name\"],\"sources\":[]}"])
         let joinJob = (try? JSONSerialization.jsonObject(with: Data((joined?[1] ?? "").utf8))) as? [String: Any]
@@ -250,6 +261,14 @@ struct LossNoticeCheck {
         expect((joinJob?["acceptedLosses"] as? [String]) == ["name", "chroma"], "join ids added once")
         expect((joinJob?["acceptedLossItems"] as? [[String: Any]])?.count == 2, "join items added")
         expect((joinJob?["acceptDetailLoss"] as? Bool) == true && joinJob?["accept_metadata_loss"] == nil, "join keys only")
+
+        // A disc save (D-469) uses the join's keys too, and keeps its own shape.
+        let saved = LossNotice.jobAdding([cosmetic, playback], to: ["--save-disc", "{\"destination\":\"/x/a.mp4\",\"version\":\"title01\"}"])
+        let savedJob = (try? JSONSerialization.jsonObject(with: Data((saved?[1] ?? "").utf8))) as? [String: Any]
+        expect(saved?.first == "--save-disc", "a disc save keeps its shape")
+        expect((savedJob?["acceptedLosses"] as? [String])?.contains("chroma") == true, "disc ids added")
+        expect((savedJob?["acceptedLossItems"] as? [[String: Any]])?.count == 2 && (savedJob?["acceptDetailLoss"] as? Bool) == true
+               && savedJob?["accept_metadata_loss"] == nil && (savedJob?["version"] as? String) == "title01", "disc save uses the join's keys only")
 
         // An older worker: plain names become items that are asked about and keep their names as ids.
         // An older worker gives only names; they become items keyed by name.
@@ -383,13 +402,13 @@ struct LossNoticeCheck {
 
         // The queue's last line does not count a job stopped for review as finished.
         // With one job stopped for review out of three, two finished.
-        expect(LossNotice.queueResult(count: 3, failures: 0, reviews: 1) == "Finished 2 job(s). 1 stopped for details to review.", "queue 3")
+        expect(LossNotice.queueResult(count: 3, failures: 0, reviews: 1) == "Finished 2 jobs. 1 stopped for details to review.", "queue 3")
         // With one job and it stopped, none finished.
         expect(LossNotice.queueResult(count: 1, failures: 0, reviews: 1) == "No job finished. 1 stopped for details to review.", "queue 1")
         // With no reviews the line is plain.
-        expect(LossNotice.queueResult(count: 2, failures: 0, reviews: 0) == "Finished 2 job(s).", "queue plain")
+        expect(LossNotice.queueResult(count: 2, failures: 0, reviews: 0) == "Finished 2 jobs.", "queue plain")
         // Failures and reviews are both reported.
-        expect(LossNotice.queueResult(count: 3, failures: 1, reviews: 1) == "1 of 3 jobs failed. See the log. 1 stopped for details to review.", "queue failed")
+        expect(LossNotice.queueResult(count: 3, failures: 1, reviews: 1) == "1 of 3 jobs failed. See the Run Log. 1 stopped for details to review.", "queue failed")
 
         // Files with the same name in different folders keep separate rows and say which folder.
         // Two items from files with the same name in different folders.

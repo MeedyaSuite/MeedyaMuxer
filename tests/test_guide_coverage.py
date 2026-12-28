@@ -14,11 +14,11 @@ ROOT = Path(__file__).resolve().parent.parent
 # The in-app user guide (Markdown), read as text.
 GUIDE = (ROOT / 'docs' / 'USER_GUIDE.md').read_text(encoding='utf-8')
 # Every Swift source file, joined, so a label can be found wherever it is defined.
-SWIFT = '\n'.join(p.read_text(encoding='utf-8') for p in sorted((ROOT / 'src').glob('*.swift')))
+SWIFT = '\n'.join(p.read_text(encoding='utf-8') for p in sorted((ROOT / 'src' / 'apple').glob('*.swift')))
 # The app's main window source, which holds the workflow tab enum.
-APP = (ROOT / 'src' / 'MacRemuxHelperApp.swift').read_text(encoding='utf-8')
+APP = (ROOT / 'src' / 'apple' / 'MacRemuxHelperApp.swift').read_text(encoding='utf-8')
 # The Settings sections (SettingsSection) and their titles.
-LAYOUT = (ROOT / 'src' / 'SettingsLayout.swift').read_text(encoding='utf-8')
+LAYOUT = (ROOT / 'src' / 'apple' / 'SettingsLayout.swift').read_text(encoding='utf-8')
 # The guide's "## " topics, and the body of the Chapter editor topic (up to the next "## " topic).
 TOPICS = re.findall(r'^## (.+)$', GUIDE, re.M)
 CHAPTER_EDITOR = GUIDE.split('\n## Chapter editor\n', 1)[1].split('\n## ', 1)[0]
@@ -61,13 +61,25 @@ class GuideCoverageTests(unittest.TestCase):
         sheets = [
             'Suggest Chapters',        # the Suggest Chapters sheet (chapter editor)
             'Remove Black Bars',       # the black-bar sheet on a chapter picture
+            'Black Bars in This Video',  # the sheet that finds black-bar stretches of a whole video (#618)
             'Time Machine backs up to the drive this job saves to',  # the Time Machine dialog (D-342)
             'Some chapter details would not be kept',                # the chapter details box (D-347)
             'Trim',                    # the trim player (Command-T)
+            'Save from a Disc',        # the disc sheet (D-484)
+            'Choose Scenes',           # the scene list inside the disc sheet (D-484)
         ]
         for sheet in sheets:
             self.assertIn(sheet, SWIFT, 'source has no sheet called ' + sheet)
             self.assertIn(sheet, GUIDE, 'guide does not name ' + sheet)
+
+    # Scenario: every word of the disc sheet and its menu item is in the source and in the guide (D-484).
+    def test_disc_sheet_words_are_in_source_and_guide(self):
+        words = ['Open Disc or Disc Image…', 'Choose Disc Image or Folder…', 'May choose scenes', 'Choose Scenes…',
+                 'Start From', "Back to the Disc's Order", 'A chapter at every scene', 'Use Again at End of List']
+        for word in words:
+            self.assertIn(word, SWIFT, 'source has no ' + word)
+            self.assertIn(word, GUIDE, 'guide does not name ' + word)
+        self.assertIn('Discs', TOPICS)
 
     # Scenario: every topic of the chapter editor is a heading (or a clearly findable passage) in its section.
     def test_every_chapter_editor_topic_has_a_heading(self):
@@ -122,7 +134,7 @@ class GuideCoverageTests(unittest.TestCase):
             'Shortest first and last chapter',
             'How many chapters',
             # IAMF sound inside the movie (D-309, #345): the Metadata and Remux tick box.
-            'Put the Eclipsa Audio (IAMF) sound inside the movie as an extra track',
+            'Also put Eclipsa Audio (IAMF) sound inside the MP4',
             # Dolby Vision on more than one video track (D-362): Settings, Remuxing picker and its second choice.
             'Add Dolby Vision to',
             'Every video track that can take it',

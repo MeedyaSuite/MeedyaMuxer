@@ -1,4 +1,4 @@
-// Fixed cases for the saved queue (src/QueueStore.swift). Everything happens in a scratch folder named by the first argument;
+// Fixed cases for the saved queue (src/apple/QueueStore.swift). Everything happens in a scratch folder named by the first argument;
 // the real Application Support folder is never touched and no job is run.
 // Copyright © 2026 MWBM Partners. All rights reserved.
 
@@ -124,6 +124,12 @@ struct QueueStoreCheck {
         check(QueueRestore.recheck(one, facts: facts)?.contains("has changed") == true, "a changed file is refused")
         try fm.removeItem(at: b)
         check(QueueRestore.recheck(two, facts: facts)?.contains("Source missing") == true, "a missing file is refused")
+        // A disc in a drive is kept by its name (a token, never its mount path) and found again only when the job is checked.
+        check(FileFacts.resolved("/disc-volume:MYDISC") == "/Volumes/MYDISC" && FileFacts.resolved("/a/b.mkv") == "/a/b.mkv", "a disc token resolves only when asked")
+        var volumeJob = job(b, name: "disc.mkv", kind: "discSave")
+        volumeJob.inputs = [SavedFile(path: "/disc-volume:NoSuchDiscForTests", size: 0, modified: 0)]
+        check(QueueRestore.recheck(volumeJob, facts: .live) == "Failed. Source missing: NoSuchDiscForTests is no longer where it was, so the job was not run.",
+              "a disc job whose disc is gone names the disc")
         try Data("bbbbbb".utf8).write(to: b)
         let fresh = job(b, name: "taken.mkv")
         check(QueueRestore.recheck(fresh, facts: facts) == nil, "name free")
@@ -176,6 +182,22 @@ struct QueueStoreCheck {
         check(try versionWritten(waiting: [one]) == 1, "a queue with none of them stays version 1")
         try Data("{\"version\":2,\"waiting\":[]}".utf8).write(to: store.file)
         if case .loaded = store.load() {} else { check(false, "version 2 is read") }
+        // D-527: a failed row keeps its log path, and a file from an older build (no such key) reads with none, in the same version.
+        let loggedBack = SavedPutBack(job: job(b, name: "pb2-out.mkv"), note: "Failed.", logPath: "/Logs/x.log")
+        check(try versionWritten(waiting: [one], putBack: [loggedBack]) == 2, "a put-back row with a log path stays version 2")
+        if case .loaded(let queue) = store.load() { check(queue.putBack?.first?.logPath == "/Logs/x.log", "the log path reads back") }
+        else { check(false, "a queue with a logged put-back row loads") }
+        check(backed.logPath == nil, "a put-back row made without a log path has none")
+        // D-518: a job that holds its frozen Settings makes version 3; versions 1 and 2 are still read, and the values come back whole.
+        var frozenJob = one
+        frozenJob.frozenEnvironment = ["MEEDYA_WEB_OPTIMISED": "1", "MEEDYA_TITLE_DEFAULTS": "video"]
+        check(try versionWritten(waiting: [frozenJob]) == 3, "a job with frozen Settings makes version 3")
+        if case .loaded(let queue) = store.load() {
+            check(queue.waiting.first?.frozenEnvironment == ["MEEDYA_WEB_OPTIMISED": "1", "MEEDYA_TITLE_DEFAULTS": "video"], "the frozen Settings read back unchanged")
+        } else { check(false, "a version 3 file is read") }
+        check(try versionWritten(waiting: [one]) == 1 && QueueStore.currentVersion == 3, "a queue with no frozen Settings stays version 1")
+        try Data("{\"version\":1,\"waiting\":[]}".utf8).write(to: store.file)
+        if case .loaded = store.load() {} else { check(false, "version 1 is read") }
 
         // 10. D-400: a job restored beside jobs added during launch is checked against them.
         try Data("aaaa".utf8).write(to: a) // the file as the saved jobs saw it
@@ -196,6 +218,13 @@ struct QueueStoreCheck {
         let lookup = job(a, name: "a - library package", kind: "lookupTag")
         check(try versionWritten(waiting: [lookup]) == 2, "a look-up job makes version 2")
         check(try versionWritten(waiting: [one], review: [], putBack: [SavedPutBack(job: lookup, note: "x")]) == 2, "a put-back look-up job makes version 2")
+        // D-469: a queued disc job makes version 2 too (an older build would run it as a remux), and it restores as a disc job.
+        let disc = job(a, name: "disc-out.mkv", kind: "discSave")
+        check(try versionWritten(waiting: [disc]) == 2, "a disc job makes version 2")
+        check(try versionWritten(waiting: [one], putBack: [SavedPutBack(job: disc, note: "x")]) == 2, "a put-back disc job makes version 2")
+        try store.save(waiting: [disc], running: nil)
+        if case .loaded(let reread) = store.load() { check(reread.waiting.first?.kind == "discSave", "a disc job is read back as a disc job") }
+        else { check(false, "the disc queue is read back") }
         let alien = job(a, name: "alien-out.mkv", kind: "somethingNew")
         let strange = QueueRestore.settle(SavedQueue(version: 2, waiting: [alien, two], running: alien), facts: facts)
         check(strange.waiting == [two], "an unknown kind does not wait")

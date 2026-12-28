@@ -380,7 +380,7 @@ def burst_places(samples, rate, start=0.0):
 
 # Builds the settings box (udts) of a DTS-UHD sample entry from numbers. Inputs: profile_code (the stored value, profile minus 2), mask (32-bit
 # channel mask), representation (0 to 7). One presentation, 1024-sample frames, 48 kHz, no ID tag. Output: the whole box as bytes.
-# Layout follows ETSI TS 103 491 Annex B.2.2.3 as the app's own reader (src/dts_variant.py) reads it.
+# Layout follows ETSI TS 103 491 Annex B.2.2.3 as the app's own reader (src/engine/dts_variant.py) reads it.
 def udts_box(profile_code=0, mask=0x1, representation=0):
     # Bits are collected as text and cut into bytes at the end.
     bits = ''

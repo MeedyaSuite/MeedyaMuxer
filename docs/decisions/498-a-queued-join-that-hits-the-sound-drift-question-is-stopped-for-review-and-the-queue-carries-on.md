@@ -1,0 +1,15 @@
+# D-498 · A queued join that hits the sound drift question is stopped for review, and the queue carries on
+
+**Date:** 2026-12-21
+**Status:** in force
+
+**Question:** "A join waiting in the queue stops at the sound drift question while nobody is there. Should the whole queue wait at the question box, or should the join be set aside and the queue go on?"
+**Answer:** "Mark it for review, carry on" (owner, 21 December 2026). When a join that runs as part of the queue (not one the person started from the Joining tab and is watching) stops at the run-time sound drift question, the app does not show the box and does not wait. It marks that job **Stopped for review** (the same list and wording as details to review), keeps the real per-track drift figures with the job (also in the saved queue), saves nothing, and carries on with the next job, so the queue does not wait at the question. The "when the queue finishes" action (sleep, restart, shut down) is still skipped while that job waits for review (D-152). Later the person opens it (Review… under Stopped for review in the Queue tab) and sees the same box: **Join anyway** puts the job first in the queue with exactly those figures agreed, **Choose MKV** and **Cancel** save nothing. A join the person watches still shows the box at once. The caps (60 ms early, 100 ms late) remain plain refusals with no question. Nothing is ever approved automatically.
+**Also done with it (issue #671, from the review, not a new rule):** the typed limit is saved only on Return, on leaving the field and when Settings closes, never per keystroke; the "cannot be forecast" notice says what each choice does (Ask: asked when the join runs, or stopped for review in the queue; Keep: made with the real drift in the Run Log; Refuse: refused).
+**Rules out:** a queued join holding the queue at the drift question (the finish action stays skipped while a job waits for review, as D-152 already says); agreeing to drift for the person while they are away; saving a file from a queued join before the person has chosen.
+**Where:** `src/apple/MacRemuxHelperApp.swift` (`startRun`, `StoppedReview.drift`, `reviewDrift`, the saved-queue encoding), `src/apple/QueueStore.swift` (`SavedReview.drift`), `src/apple/JoinSoundDrift.swift` (`holdsForReview`, `heldNote`, `savesWhileTyping`), `src/engine/remux_helper.py` (`UNFORECAST_ENDINGS`); tests `tests/test_join_queued_drift_review.py`, `tests/join_sound_drift_check.swift`; plan `docs/plans/join-audio-match.md` section 20.4.
+**Supersedes:** nothing. It adds to the earlier drift decision by closing its open limit (a queued join waited on the question box); see Related.
+**Related:** D-497, D-496, D-113 (stopped for review), D-400 (the saved queue), D-215, D-305.
+
+**Corrected 21 December 2026:** this file first said a "when the queue finishes" action is "not held back". That was untrue: under D-152 the action (sleep, restart, shut down) is skipped while any job waits for review, and D-498 does not change that. The queue now carries on past the drift question; the finish action still waits for the person to review the job.
+**Refined by:** D-523

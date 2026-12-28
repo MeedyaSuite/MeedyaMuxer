@@ -8,5 +8,6 @@
 **Rules out:** a batch's jobs running together with no visible boundary; a Run Log whose first line lacks the build number.
 **Where:** build 81 (`app_version_line` in src/remux_helper.py; the job loop in src/MacRemuxHelperApp.swift).
 **Supersedes:** none.
+**Refined by:** [D-561](561-the-run-log-holds-a-header-a-plain-summary-and-each-line-once-and-a-failed-job-says-its-reason-in-the-status-line.md)
 
 **Issue:** [#55](https://github.com/MeedyaSuite/MeedyaMuxer/issues/55)

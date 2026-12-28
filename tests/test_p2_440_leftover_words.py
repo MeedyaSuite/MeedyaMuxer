@@ -12,7 +12,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 # Make src/ importable: the worker modules are not an installed package.
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src' / 'engine'))
 # job_control holds the COPIES marker and remove_folder.
 import job_control
 # leftovers.sweep is the code under test: it describes and removes old working folders.

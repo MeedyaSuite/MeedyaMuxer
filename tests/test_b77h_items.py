@@ -25,7 +25,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 # Put src/ on the import path.
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src' / 'engine'))
 # The worker and the working-folder rules.
 import job_control  # noqa: E402
 import remux_helper as worker  # noqa: E402
@@ -291,7 +291,7 @@ class TransportStreamTests(unittest.TestCase):
         said = []
 
         # The stand-in for the copy into the temporary MKV: a real stream copy.
-        def copy(src, dst, progress, data_sidecar=None):
+        def copy(src, dst, progress, data_sidecar=None, **kwargs):
             # Copy without re-encoding.
             subprocess.run([FFMPEG, '-v', 'error', '-y', '-i', str(src), '-c', 'copy', str(dst)], check=True)
             # The job prints what this returns.

@@ -14,7 +14,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 # Put the repository's src folder first on the import path so remux_helper is found without installing it.
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'src'))
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'src' / 'engine'))
 
 # The module under test: it holds the metadata editor functions (document building, validation, saving).
 import remux_helper as worker

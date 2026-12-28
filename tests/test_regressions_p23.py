@@ -22,7 +22,7 @@ import unittest
 from unittest.mock import patch
 
 # Put src/ first so the repository's worker imports.
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src' / 'engine'))
 # The worker module under test.
 import remux_helper as worker
 
@@ -199,7 +199,20 @@ class RegressionTests(unittest.TestCase):
         # Output.
         output = self.folder / 'long-short.mkv'
         # convertAudioTo=1 asks the worker to convert all sound to one reference format; the value is the worker's own code for it, and the assertion below shows the result is AC-3.
-        self.join([long, short], output, convertAudioTo=1)
+        # Night-mode values cannot be written by any encoder, so the loss must be agreed to first (D-486).
+        loss = 'audio track 2: night-mode values (dynamic range) in clip 1'
+        # Without that agreement the join is refused and nothing is saved.
+        with patch.object(worker, 'start_run_log', return_value=(self.folder / 'log', None)), \
+                patch.object(worker, 'close_run_log'), patch('sys.stdout', new_callable=io.StringIO) as shown, \
+                patch.object(worker, 'report_failure', lambda stage, error: print(f'{stage}: {error}')):
+            with self.assertRaises(SystemExit):
+                worker.run_join_job({'sources': [str(long), str(short)], 'destination': str(output),
+                                     'acceptDetailLoss': True, 'convertAudioTo': 1})
+        self.assertIn('night-mode values', shown.getvalue())
+        self.assertIn('Nothing was saved', shown.getvalue())
+        self.assertFalse(output.exists())
+        # With the loss agreed to, the join goes ahead.
+        self.join([long, short], output, convertAudioTo=1, acceptedLosses=[loss])
         # Set of audio codec names in the output must be exactly {'ac3'}.
         self.assertEqual({t['codec_name'] for t in worker.probe(output)['streams'] if t['codec_type'] == 'audio'}, {'ac3'})
         # Total duration about 12 + 3 = 15 seconds, within 0.2 s.

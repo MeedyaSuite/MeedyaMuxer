@@ -1,0 +1,13 @@
+# D-561 · The Run Log holds a header, a plain summary and each line once; a failed job says its reason in the status line
+
+**Date:** 2026-12-27
+**Status:** in force
+
+**Question:** What should the Run Log hold, and what should a person see when a job fails? The join log lacked the app version (D-314 asks for it), lines repeated up to four times, option lists were mostly `[]` and `{}`, and a failed join said only "Joining failed. See the Run Log."
+**Answer:** Applied from the owner's request of 26-27 December 2026 (plain words, one place to look, nothing to hide) and from the principles. So: (1) the pane is for a person and the log file keeps everything; (2) the app writes one header (app version and build, date, macOS, chip, normal or Plus copy, no computer or user name) and one closing summary for every run; (3) each line of one join attempt shows once; (4) the home folder is shown as `~` in the pane and in Copy for Support, and the file keeps full paths; (5) a failed join or remux says its plain reason in the status line, and a refusal sent by the running job opens the same box a refused check opens; (6) a failed MP4 or MOV join whose reason says MKV would work offers Put Back as MKV in the Queue (D-523); (7) while a queue runs, a metadata read that fails says its reason itself and no longer points to a log it never wrote to.
+**Rules out:** Dropping lines from the log file; a computer name, account key or serial number in any log line; telling a person only to look at a log when the worker gave a reason.
+**Where:** `RunLogText.swift`, `OutputPump.swift`, `MacRemuxHelperApp.swift` (steps A2 of the plan); the failure words in `QueueProgress.swift` (`FailureReason.statusLine`, `suggestsMKV`, `metadataReadWords`), `JoinChecking.swift` (`JoinRefusalLine`), `MacRemuxHelperApp.swift` and `QueuePane.swift` (step A1); the worker's own lines are a separate record. `tests/queue_progress_check.swift`, `tests/join_checking_check.swift`, `tests/test_join_refusal_wiring.py`, `tests/run_log_text_check.swift`. Not yet reviewed, and no person has opened the window.
+**Refines:** [D-314](314-the-run-log-starts-with-the-full-version-and-build-and-lists-every-task-of-a-batch-each-clearly-separated.md), [D-416](416-the-technical-error-trace-of-a-failed-job-is-shown-in-the-run-log-after-the-plain-reason-as-well-as-in-the-saved-log.md), [D-514](514-the-run-log-starts-with-a-short-block-of-the-choices-made-for-the-join.md), [D-523](523-choose-mkv-switches-output-to-mkv-and-re-checks-at-once.md), which still stand for everything else.
+**Supersedes:** none.
+
+**Issue:** [#722](https://github.com/MeedyaSuite/MeedyaMuxer/issues/722)

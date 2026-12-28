@@ -28,8 +28,9 @@ guard args.count == 7, let width = Int(args[2]), let height = Int(args[3]),
 // A transparent RGBA bitmap.
 let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
                         space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
-// Helvetica Neue at the requested size.
-let font = CTFontCreateWithName("Helvetica Neue" as CFString, CGFloat(size), nil)
+// Helvetica Neue Medium at the requested size. Real subtitles use a sturdy weight; the thin regular weight made macOS 27.3's
+// Vision misread this short phrase at some sizes ("Hello word"), which says nothing about real subtitle pictures (issue #617).
+let font = CTFontCreateWithName("HelveticaNeue-Medium" as CFString, CGFloat(size), nil)
 // The words, as an attributed string using the font and the context's own fill colour.
 let text = NSAttributedString(string: "Hello world", attributes: [
     NSAttributedString.Key(kCTFontAttributeName as String): font,

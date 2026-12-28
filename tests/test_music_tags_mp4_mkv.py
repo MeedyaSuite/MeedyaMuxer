@@ -26,7 +26,7 @@ from pathlib import Path
 # Repository root (this file is in tests/).
 ROOT = Path(__file__).resolve().parents[1]
 # Put src/ on the import path for the worker modules.
-sys.path.insert(0, str(ROOT / 'src'))
+sys.path.insert(0, str(ROOT / 'src' / 'engine'))
 # Put tests/ on the import path for media_fixtures.
 sys.path.insert(0, str(ROOT / 'tests'))
 # library_metadata is the code under test: music record, MP4 atom writers, Matroska tag writers and readers.

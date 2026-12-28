@@ -33,20 +33,20 @@ existing decisions and the owner's principles**. No question needs the owner (se
 
 | Piece | Where | Reuse |
 |---|---|---|
-| Section planning: video cut at keyframes, exact ends, sound kept by whole packets, TrueHD from a major sync, AAC priming packets kept | `plan_clip_trim`, `section_sound`, `sound_between`, `from_major_sync`, `keep_priming_packet`, `plan_exact_start` in `src/remux_helper.py` | as is |
+| Section planning: video cut at keyframes, exact ends, sound kept by whole packets, TrueHD from a major sync, AAC priming packets kept | `plan_clip_trim`, `section_sound`, `sound_between`, `from_major_sync`, `keep_priming_packet`, `plan_exact_start` in `src/engine/remux_helper.py` | as is |
 | Cutting one clip to a staged MKV with packet-hash proof | `trim_join_clip`, `read_clip_packets`, `hash_kept`, `seek_window`, `scan_join_packets`, `verify_join_packets` | as is |
-| Exact starts (lead-in for MP4/MOV, lossless HEVC re-compression), chosen per output | `exact_starts.choose_start_method`, `join_start_choices`, `src/exact_sections.py`, `src/lossless.py` (D-071, D-072, D-074) | as is |
+| Exact starts (lead-in for MP4/MOV, lossless HEVC re-compression), chosen per output | `exact_starts.choose_start_method`, `join_start_choices`, `src/engine/exact_sections.py`, `src/engine/lossless.py` (D-071, D-072, D-074) | as is |
 | Opus pre-roll in a lone MKV cut | `opus_pre_roll`, `prepare_opus_section`, `set_opus_pre_skip` (D-094) | as is |
 | One-clip join end to end, nested inside another job | `run_join_job(job, nested=True)`; already called by `copy_spliced` for spliced TV recordings; `append_join_clips` has a `len(sources) == 1` path; the Swift `joinClips()` allows one clip | the engine of the cut stage |
 | Chapters re-timed, first chapter moved to zero in MP4/MOV (D-090) | join chapter code | as is |
 | Recording date and place kept as stated, with a Run Log note | `trimmed_detail_note` (D-085) | as is |
 | Space estimate by largest stage, re-checked before each large stage, early release | `join_space_estimate`, `require_room`, `join_space.release_staged` (D-141, D-142, D-153) | extend by one stage |
-| Progress with steps and honest time left | `src/job_progress.py` (D-146) | add weights |
-| Output names, patterns per workflow | `src/output_names.py`, `src/OutputName.swift` (D-143) | one new pattern |
-| Trim player (frame stepping, start-method menu, Time/Frame) | `TrimPlayerView` in `src/TrimPlayer.swift`; takes a `[JoinClip]` list, a unit, a destination extension and closures | as is, with one clip |
+| Progress with steps and honest time left | `src/engine/job_progress.py` (D-146) | add weights |
+| Output names, patterns per workflow | `src/engine/output_names.py`, `src/apple/OutputName.swift` (D-143) | one new pattern |
+| Trim player (frame stepping, start-method menu, Time/Frame) | `TrimPlayerView` in `src/apple/TrimPlayer.swift`; takes a `[JoinClip]` list, a unit, a destination extension and closures | as is, with one clip |
 | Remux job | `RemuxJob` (Swift) → `run_native_job` → `remux(...)` | gains `trim` |
 | Matrix and spatial recognition | `audio_preservation_status`, `scan_stereo_bitstream`, `eac3_stereo_mode`, `is_spatial_audio`, `is_ambisonic`, `needs_spatial_render`, `is_lossless_source` | used by the audio gate |
-| Apple frameworks copy (APAC safe) | `src/AppleAudioCopy.swift` (`copy … audio|all`, `decode`) | gains a time range in T8 |
+| Apple frameworks copy (APAC safe) | `src/apple/AppleAudioCopy.swift` (`copy … audio|all`, `decode`) | gains a time range in T8 |
 
 Refusals in the cut code today, which matter for Remux users (`trim_join_clip`, `read_join_inputs`):
 picture subtitles (PGS, VobSub, DVB); more than one video track; attachments and cover art; APAC (`refuse_apac`);

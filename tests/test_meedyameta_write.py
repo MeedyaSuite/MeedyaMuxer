@@ -21,7 +21,7 @@ import unittest
 from unittest import mock
 
 # The worker modules live in src/.
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src' / 'engine'))
 # The reader and the writer under test.
 import meedyameta as reader
 import meedyameta_write as writer

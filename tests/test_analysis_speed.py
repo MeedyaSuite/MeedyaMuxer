@@ -33,7 +33,7 @@ from unittest import mock
 # The project folder and its sources.
 ROOT = Path(__file__).resolve().parents[1]
 SRC = ROOT / 'src'
-sys.path.insert(0, str(SRC))
+sys.path.insert(0, str(SRC / 'engine'))
 sys.path.insert(0, str(ROOT / 'tests'))
 # The module under test.
 import media_analysis as analysis
@@ -371,7 +371,7 @@ class Stop(unittest.TestCase):
             # The stand-ins are chosen as a person would choose another FFmpeg.
             environment = dict(os.environ, MEEDYA_FFMPEG_DIR=folder, HOME=folder, PYTHONDONTWRITEBYTECODE='1')
             # The worker as the app starts it.
-            process = subprocess.Popen((sys.executable, '-B', str(SRC / 'media_analysis.py'), 'x',
+            process = subprocess.Popen((sys.executable, '-B', str(SRC / 'engine' / 'media_analysis.py'), 'x',
                                         'scan,loudness,picture'), stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                        text=True, env=environment)
             # The worker is killed if anything here fails.
@@ -417,8 +417,8 @@ class Display(unittest.TestCase):
             built = subprocess.run(
                 ['/usr/bin/xcrun', 'swiftc', '-parse-as-library', '-swift-version', '5', '-suppress-warnings',
                  '-target', f'{os.uname().machine}-apple-macos13.0', '-module-cache-path', str(Path(folder, 'cache')),
-                 str(SRC / 'AnalysisProgress.swift'), str(SRC / 'ProgressEstimate.swift'),
-                 str(SRC / 'SettingsStore.swift'), str(ROOT / 'tests' / 'analysis_progress_check.swift'),
+                 str(SRC / 'apple' / 'AnalysisProgress.swift'), str(SRC / 'apple' / 'ProgressEstimate.swift'),
+                 str(SRC / 'apple' / 'SettingsStore.swift'), str(ROOT / 'tests' / 'analysis_progress_check.swift'),
                  '-o', str(program)], capture_output=True, text=True, timeout=900)
             # Show the end of the compiler's output if it fails.
             self.assertEqual(built.returncode, 0, built.stderr[-3000:])

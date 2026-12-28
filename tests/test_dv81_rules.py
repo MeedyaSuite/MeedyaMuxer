@@ -5,7 +5,7 @@ import sys
 import unittest
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'src'))
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'src' / 'engine'))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import hdr_metadata as hdr  # noqa: E402
 from test_hdr_metadata import analyze, dovi, nal, video  # noqa: E402

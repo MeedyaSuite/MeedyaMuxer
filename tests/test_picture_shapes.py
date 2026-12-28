@@ -22,7 +22,7 @@ import tempfile
 import unittest
 
 # Make src/ importable (the worker modules).
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src' / 'engine'))
 # Make tests/ importable (the fixture makers).
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 # broadcast_fixtures makes broadcast-style test streams with FFmpeg.
@@ -324,7 +324,7 @@ class SettingTests(unittest.TestCase):
         root = Path(__file__).resolve().parents[1]
         # Compile the app's setting code with the check; check=True makes a failed build raise at once.
         subprocess.run(['/usr/bin/xcrun', 'swiftc', '-parse-as-library', '-swift-version', '5', '-suppress-warnings',
-                        str(root / 'src/TrimPlayer.swift'), str(root / 'src/FFmpegSide.swift'), str(root / 'src/ResizableSheet.swift'), str(root / 'src/SettingsStore.swift'),
+                        str(root / 'src/apple/TrimPlayer.swift'), str(root / 'src/apple/FFmpegSide.swift'), str(root / 'src/apple/ResizableSheet.swift'), str(root / 'src/apple/SettingsStore.swift'), str(root / 'src/apple/TrimText.swift'), str(root / 'src/apple/KeptPart.swift'), str(root / 'src/apple/ClipLengths.swift'), str(root / 'src/apple/JoinClipRows.swift'),
                         str(root / 'tests/picture_shape_check.swift'),
                         '-o', str(cls.program)], check=True, capture_output=True, timeout=300)
 
@@ -354,7 +354,7 @@ class SettingTests(unittest.TestCase):
     # the Python worker no longer agree on the setting's name, or the user-facing label changed.
     def test_the_setting_is_offered_and_sent_by_the_app(self):
         # The app's main Swift source as text.
-        swift = (Path(__file__).resolve().parents[1] / 'src' / 'MacRemuxHelperApp.swift').read_text()
+        swift = (Path(__file__).resolve().parents[1] / 'src' / 'apple' / 'MacRemuxHelperApp.swift').read_text()
         # The label the user sees in Settings.
         self.assertIn('When a recording changes picture shape (MKV)', swift)
         # The job field that carries the choice to the worker.

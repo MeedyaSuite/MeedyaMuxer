@@ -1,4 +1,4 @@
-# Checks of the MeedyaMeta field table (src/meedyameta_fields.py): names against core's list, values, rules and the save plan.
+# Checks of the MeedyaMeta field table (src/engine/meedyameta_fields.py): names against core's list, values, rules and the save plan.
 # Copyright © 2026 MWBM Partners. All rights reserved.
 """Pure checks of the MeedyaMeta fields; no media is read."""
 import re
@@ -7,7 +7,7 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT / 'src'))
+sys.path.insert(0, str(ROOT / 'src' / 'engine'))
 
 import library_metadata as library  # noqa: E402
 import meedyameta_fields as fields  # noqa: E402

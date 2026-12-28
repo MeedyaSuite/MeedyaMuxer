@@ -1,7 +1,7 @@
 # Exercise which audio-only outputs a file can have.
 # Copyright © 2026 MWBM Partners. All rights reserved.
 #
-# Purpose: guards src/audio_export.py, the planner behind "save the audio of
+# Purpose: guards src/engine/audio_export.py, the planner behind "save the audio of
 # this movie as .m4a / .mp3 / .ogg / .flac". The tests cover which formats are
 # offered for which codecs, what gets left out (pictures, subtitles, extra
 # tracks), which tags are lost, and the checks that run after the export.
@@ -16,7 +16,7 @@ import sys
 import unittest
 
 # Put <repo>/src first on the import path (parents[1] of tests/x.py is the repo root).
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src' / 'engine'))
 # The module under test; imported after the path edit on purpose.
 import audio_export as export
 

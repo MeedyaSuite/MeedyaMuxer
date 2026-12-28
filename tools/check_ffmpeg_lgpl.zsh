@@ -20,6 +20,8 @@ for name in ffmpeg-lgpl ffprobe-lgpl; do
     # The programs are scanned strictly for FDK AAC code, as the tool fetcher does.
     /usr/bin/python3 -I "$here/tool_pins.py" scan public "$root/bin/$name" \
         || fail "$name contains FDK AAC code, which the standard app must never carry (D-117, D-403)."
+    # libdvdcss (DVD decryption, D-508) is private to the Plus copy; its code (the function name dvdcss_open) must never be in the standard app.
+    /usr/bin/grep -qa -e 'dvdcss_open' "$root/bin/$name" && fail "$name contains libdvdcss, which the standard app must never carry (D-508)."
     # The build options the program reports: refuse GPL, non-free and version-3 builds.
     # Ask the program for its version text, which lists how it was built.
     banner=$("$root/bin/$name" -hide_banner -version 2>&1) || fail "$name did not run."
@@ -35,4 +37,4 @@ done
 # Scan the notices; the helper prints its own message when it refuses.
 /usr/bin/python3 -I "$here/tool_pins.py" scan-notices "$root/FFmpeg Notices" || exit 1
 # Everything passed, so say so.
-print "FFmpeg archive at $root passed: no FDK AAC, no --enable-gpl/--enable-nonfree/--enable-version3, notices and source offer present."
+print "FFmpeg archive at $root passed: no FDK AAC, no libdvdcss, no --enable-gpl/--enable-nonfree/--enable-version3, notices and source offer present."

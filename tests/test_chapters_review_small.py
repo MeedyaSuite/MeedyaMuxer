@@ -2,8 +2,8 @@
 # chapters, and staging folders that cannot be deleted.
 # Copyright © 2026 MWBM Partners. All rights reserved.
 # How this file fits: a regression test for the smaller review findings of the chapter worker. It exercises the chapter
-# checker and the Matroska XML round trip in src/chapters.py, file inspection in src/chapter_files.py and the temporary
-# staging folders in src/job_control.py. Its helpers come from tests/chapter_fixtures.py and tests/media_fixtures.py.
+# checker and the Matroska XML round trip in src/engine/chapters.py, file inspection in src/engine/chapter_files.py and the temporary
+# staging folders in src/engine/job_control.py. Its helpers come from tests/chapter_fixtures.py and tests/media_fixtures.py.
 # os gives the current folder, chdir and utime (file times).
 import os
 # Path builds file paths.
@@ -20,7 +20,7 @@ import time
 import unittest
 
 # Make src importable without installing.
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src' / 'engine'))
 # Make the sibling fixture modules importable.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 # Inspecting files (probe) is what the dash-path test calls.

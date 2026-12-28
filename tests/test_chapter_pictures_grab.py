@@ -20,7 +20,7 @@ import unittest
 import unittest.mock
 
 # The worker source folder is not a package, so add it to the import path first.
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src' / 'engine'))
 # The tests folder holds the shared fixture modules.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 # Fixture helpers (tool paths).
@@ -283,19 +283,35 @@ class FramesOnATimelineThatDoesNotStartAtZero(unittest.TestCase):
                     # Compare with a plain decode.
                     self.assertAlmostEqual(luma(pictures.load(folder, picture), self.root), reference(clip, frame), delta=5)
 
-    # Scenario: pretend the container start time is -0.5 s so the seek lands past the wanted frame.
-    # A failure means a wrong picture is saved silently instead of an error that gives the picture number and time.
+    # Scenario: pretend the container start time is -0.5 s so the first seek lands past the wanted frame. The grab retries from 10 seconds
+    # earlier (#618 review: a transport stream's seek lands on the keyframe after the picture), and the exact-time check still decides, so
+    # the picture stored is the right one, never a neighbour.
+    # A failure means a wrong picture is saved silently, or the retry is not made.
+    def test_a_wrong_start_is_retried_and_the_picture_is_still_the_exact_one(self):
+        # The B-frame clip with no edit list.
+        clip = self.root / 'noedit.mp4'
+        # A new store for this grab.
+        folder = self.root / 'storeX'
+        # Replace the start-time function with a wrong value for this block (create=True lets it be added if the module has no such name).
+        with unittest.mock.patch.object(pictures, '_container_start', return_value=-0.5, create=True):   # a wrong start: seeks past it
+            # Try it.
+            picture = pictures.grab_frame(clip, 5, folder, TOOLS)
+        # The picture is the one asked for.
+        self.assertAlmostEqual(luma(pictures.load(folder, picture), self.root), reference(clip, 5), delta=5)
+
+    # Scenario: a start so wrong that even the retry cannot reach the picture (the seek is past the end of the clip) fails with a plain
+    # sentence naming the picture and its time, and stores nothing.
     def test_a_failed_grab_says_why(self):
         # The B-frame clip with no edit list.
         clip = self.root / 'noedit.mp4'
-        # Replace the start-time function with a wrong value for this block (create=True lets it be added if the module has no such name).
-        with unittest.mock.patch.object(pictures, '_container_start', return_value=-0.5, create=True):   # a wrong start: seeks past it
+        # A start 100 seconds early puts both seeks past the end of the clip.
+        with unittest.mock.patch.object(pictures, '_container_start', return_value=-100.0, create=True):
             # The grab must fail with ValueError.
             with self.assertRaises(ValueError) as caught:
                 # Try it.
-                pictures.grab_frame(clip, 5, self.root / 'storeX', TOOLS)
-        # The message names picture 5 and its time and says it could not be taken exactly.
-        self.assertRegex(str(caught.exception), r'Picture 5 \(at [0-9.]+ seconds\) could not be taken exactly')
+                pictures.grab_frame(clip, 5, self.root / 'storeY', TOOLS)
+        # The message names picture 5 and its time.
+        self.assertRegex(str(caught.exception), r'Picture 5 \(at [0-9.]+ seconds\) could not be taken')
 
 
 # Protects importing a chosen picture file: size limit 2160, no enlarging, transparency flattened on black, EXIF rotation, HEIC, and plain refusals (D-125, D-126, D-129).

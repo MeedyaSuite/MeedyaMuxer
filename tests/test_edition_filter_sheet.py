@@ -1,7 +1,7 @@
 # Source-level checks of the "Generate Edition from Chapter Filter" sheet (#392 WP-4; D-136, D-237, D-239, D-240).
 # Copyright © 2026 MWBM Partners. All rights reserved.
 """The sheet is Swift and the app was not launched, so no window was opened or clicked. What is checked here is the text
-of src/EditionFilterSheet.swift and the hooks in src/ChapterEditor.swift: the safe defaults (play by default off, worked-out
+of src/apple/EditionFilterSheet.swift and the hooks in src/apple/ChapterEditor.swift: the safe defaults (play by default off, worked-out
 ends off), the five-second guard, the shared rule for typed values, the menu entries, the extra column and the labels for
 VoiceOver. The job and reply shapes are checked against the real worker in tests/test_chapter_editor_contract.py, and the
 Undo step in tests/test_chapter_editor_session.py."""
@@ -12,11 +12,11 @@ import unittest
 # The Swift sources live in src/, one folder up from this tests/ folder; resolve() makes the path absolute first.
 SRC = Path(__file__).resolve().parents[1] / 'src'
 # Whole text of the sheet's Swift file; every test below searches this string, nothing is compiled or launched.
-SHEET = (SRC / 'EditionFilterSheet.swift').read_text(encoding='utf-8')
+SHEET = (SRC / 'apple' / 'EditionFilterSheet.swift').read_text(encoding='utf-8')
 # Text of the chapter editor, which holds the menu entries and the sheet hook.
-EDITOR = (SRC / 'ChapterEditor.swift').read_text(encoding='utf-8')
+EDITOR = (SRC / 'apple' / 'ChapterEditor.swift').read_text(encoding='utf-8')
 # Text of the chapter model, which holds the ordered-timeline helper the tree uses.
-MODEL = (SRC / 'ChapterModel.swift').read_text(encoding='utf-8')
+MODEL = (SRC / 'apple' / 'ChapterModel.swift').read_text(encoding='utf-8')
 
 
 # Protects the starting state of the sheet. A person opening it for the first time must not get a risky setting switched

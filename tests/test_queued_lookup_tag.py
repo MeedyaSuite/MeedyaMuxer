@@ -13,16 +13,17 @@ from pathlib import Path
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / 'src'))
+sys.path.insert(0, str(ROOT / 'src' / 'engine'))
 sys.path.insert(0, str(ROOT / 'tests'))
 
 import remux_helper as worker  # noqa: E402
+from swift_source import app_source
 
-APP = (ROOT / 'src' / 'MacRemuxHelperApp.swift').read_text(encoding='utf-8')
-JOBS = (ROOT / 'src' / 'QueueJobs.swift').read_text(encoding='utf-8')
-WORKER = (ROOT / 'src' / 'remux_helper.py').read_text(encoding='utf-8')
+APP = app_source()
+JOBS = (ROOT / 'src' / 'apple' / 'QueueJobs.swift').read_text(encoding='utf-8')
+WORKER = (ROOT / 'src' / 'engine' / 'remux_helper.py').read_text(encoding='utf-8')
 
-# The pattern of QueueProgress.isFinalFailureLine in src/QueueProgress.swift.
+# The pattern of QueueProgress.isFinalFailureLine in src/apple/QueueProgress.swift.
 FINAL_FAILURE = re.compile(r' failed: [A-Za-z_][A-Za-z0-9_]*:( |$)')
 
 
@@ -309,7 +310,7 @@ class AppSide(unittest.TestCase):
         self.assertIn('let isTags = activeJob?.jobKind == .metadataSave || activeJob?.jobKind == .lookupTag', APP)
 
     def test_a_lookup_row_has_no_edit(self):
-        self.assertIn('if job.jobKind != .iamfCopy && job.jobKind != .lookupTag {', APP)
+        self.assertIn('if job.jobKind != .iamfCopy && job.jobKind != .lookupTag && job.jobKind != .discSave {', APP)  # a disc save row has no edit either
         self.assertIn('case .lookupTag:', block(APP, 'func editPendingJob(', 'private func editRemuxJob'))
 
     def test_the_catalog_lookup_may_ask_in_the_app_panel(self):
@@ -317,7 +318,7 @@ class AppSide(unittest.TestCase):
         self.assertIn('case "--metadata", "--metadata-lookup":', APP)
 
     def test_an_unknown_saved_kind_is_never_made_a_remux(self):
-        store = (ROOT / 'src' / 'QueueStore.swift').read_text(encoding='utf-8')
+        store = (ROOT / 'src' / 'apple' / 'QueueStore.swift').read_text(encoding='utf-8')
         self.assertIn('unknownKindSentence', store)
         self.assertIn('QueueJobKind.lookupTag.rawValue', store)
 

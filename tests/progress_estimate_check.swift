@@ -1,7 +1,7 @@
-// Runs src/ProgressEstimate.swift against a clock the check controls, with no window.
+// Runs src/apple/ProgressEstimate.swift against a clock the check controls, with no window.
 // Copyright © 2026 MWBM Partners. All rights reserved.
 
-// Built with src/ProgressEstimate.swift, src/SettingsStore.swift and tests/memory_settings.swift by
+// Built with src/apple/ProgressEstimate.swift, src/apple/SettingsStore.swift and tests/memory_settings.swift by
 // test_job_progress.py. Prints "FAIL ..." for each wrong answer and "DONE". Settings are held in memory only.
 
 // Why Swift: ProgressEstimator decides the "time left" text the user watches during a long join or remux, and it runs

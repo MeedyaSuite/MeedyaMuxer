@@ -12,7 +12,7 @@ import threading
 import unittest
 
 # Put src/ on the import path so the worker modules load without installing anything.
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src' / 'engine'))
 # The picture rules module; PictureRefused is the error the cleaner raises.
 import image_rules as rules
 # The module under test: the SVG cleaner.

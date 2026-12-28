@@ -9,8 +9,8 @@ macOS 27.2.1: a stand-in DMG was made and read back (it prints the `hdiutil` dep
 
 Planner: Opus, 4 December 2026. Analysis and design only: no repository was changed, nothing was posted, the real
 `/Applications` was not touched, no app was launched and no Finder window was opened. Code read from `origin/main`
-(build 70, `f4a701d`): `src/InstallPlace.swift`, `src/InstallApp.swift`, the install parts of
-`src/MacRemuxHelperApp.swift` (`GeneralSettings`, `InstallAlerts`, `AppDelegate.applicationDidFinishLaunching`,
+(build 70, `f4a701d`): `src/apple/InstallPlace.swift`, `src/apple/InstallApp.swift`, the install parts of
+`src/apple/MacRemuxHelperApp.swift` (`GeneralSettings`, `InstallAlerts`, `AppDelegate.applicationDidFinishLaunching`,
 `Workflow.installMoveBlocker`), `tools/make_dmg.zsh`, `BuildApp.command`, D-135, D-140,
 `docs/plans/player-and-suite-folder.md` part B. Measurements were made on macOS 27.2.1 (build 26B131) with generated stand-in apps and disk images.
 
@@ -424,7 +424,7 @@ or from anything but the installed copy's bundle folder; private macOS interface
 (a hint from `statfs` is used only to offer ejecting, and is checked); installing from a git checkout, a build folder or
 a build that is not notarised; ejecting without the person's choice; a half-made copy inside Applications; tests on the
 real `/Applications`; downloading tools during a build.
-**Where:** `src/InstallPlace.swift`, `src/MacRemuxHelperApp.swift` (`InstallAlerts`, `GeneralSettings`, `AppDelegate`,
+**Where:** `src/apple/InstallPlace.swift`, `src/apple/MacRemuxHelperApp.swift` (`InstallAlerts`, `GeneralSettings`, `AppDelegate`,
 the main window's bar), `tools/make_dmg.zsh`, `tools/dmg_settings.py`, `tools/dmg_background.swift`, `tools/vendor/`;
 `tests/install_place_check.swift`, `tests/test_install_place.py`, `tests/test_dmg.py`; `README.md`, `docs/USER_GUIDE.md`,
 `THIRD_PARTY_NOTICES.md`.

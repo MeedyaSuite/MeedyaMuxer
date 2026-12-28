@@ -1,7 +1,7 @@
 # Check the inventory check for remux and plain copy (run plan P24: #96 F22, #70, #3).
 # Copyright © 2026 MWBM Partners. All rights reserved.
 
-"""Plain unit tests of `src/inventory.py`, then real FFmpeg and MKVToolNix on small generated files in a temporary
+"""Plain unit tests of `src/engine/inventory.py`, then real FFmpeg and MKVToolNix on small generated files in a temporary
 folder: a remux that would lose a container-only chroma location, a plain copy that would lose the SEI messages of
 the video, and a file with two programmes. Each case that must be refused is also shown to pass with the loss
 agreed. Nothing is played."""
@@ -22,7 +22,7 @@ import unittest
 from unittest.mock import patch
 
 # Put the project src folder first so the code under test is imported.
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src' / 'engine'))
 # inventory compares a source file's details with the output's and lists what was lost.
 import inventory
 # remux_helper is the worker program that remuxes, copies and joins files.

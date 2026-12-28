@@ -1,6 +1,6 @@
 # Progress through the whole job: no parking at 98 percent, no long silence in a verifying step (#405).
 # Copyright © 2026 MWBM Partners. All rights reserved.
-"""The long checking steps of a remux, a join and a library package report through src/check_steps.py.
+"""The long checking steps of a remux, a join and a library package report through src/engine/check_steps.py.
 
 Checked here, on small generated clips:
 * the bar only goes forward, reaches 100 only on the very last progress line, and stays below 100 until then;
@@ -12,7 +12,7 @@ Checked here, on small generated clips:
   so that the small clip stands for a large file on a slow drive.
 
 The Swift app is not launched here. Its 'No progress seen' rule (60 seconds without the bar advancing, in
-src/ProgressEstimate.swift) is unchanged: these tests show the worker no longer leaves it that long.
+src/apple/ProgressEstimate.swift) is unchanged: these tests show the worker no longer leaves it that long.
 HOME and TMPDIR must be scratch folders when this runs. Skipped without FFmpeg with x265, and MKVToolNix."""
 # io.StringIO is the base class of Stamped, the time-stamping stand-in for standard output.
 import io
@@ -34,7 +34,7 @@ import unittest
 from unittest.mock import patch
 
 # Make src/ importable (the worker modules), two folders up from this file's own folder.
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src' / 'engine'))
 # Make tests/ importable (the fixture helpers).
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 # check_steps is the helper that reports the long checking steps; its Reporter and constants are tested here.
@@ -89,7 +89,7 @@ def progress_values(stamps):
 # Swift app so a pass here means the app would not show "No progress seen". stamps is the list from Stamped.
 def longest_still(stamps):
     """The longest gap, in seconds, between one advance and the next, counted as the app counts one
-    (src/ProgressEstimate.swift): the whole bar rises, a new step begins, or the bytes left in the step go down."""
+    (src/apple/ProgressEstimate.swift): the whole bar rises, a new step begins, or the bytes left in the step go down."""
     # best: longest gap so far; high: highest bar value seen; last: time of the last advance; step/left: current step name
     # and bytes left in it.
     best, high, last, step, left = 0.0, -1.0, None, None, None
@@ -128,7 +128,7 @@ def longest_still(stamps):
     return best
 
 
-# Protects the Reporter in src/check_steps.py with a fake clock: the bar must only move forward inside each step's slice,
+# Protects the Reporter in src/engine/check_steps.py with a fake clock: the bar must only move forward inside each step's slice,
 # creep during silent work but never to the end of the slice, and every step must be logged as started and ended.
 class Reporting(unittest.TestCase):
     """The step helper on its own, with a fake clock and no worker."""

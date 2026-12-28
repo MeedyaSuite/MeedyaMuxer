@@ -1,4 +1,4 @@
-// Runs the rules and the countdown of src/CompletionAction.swift on a fake clock. Nothing is ever shut down.
+// Runs the rules and the countdown of src/apple/CompletionAction.swift on a fake clock. Nothing is ever shut down.
 // Copyright © 2026 MWBM Partners. All rights reserved.
 
 // What it protects: the 'when the queue finishes' feature (sleep, restart or shut down the Mac). A wrong decision here could
@@ -6,7 +6,7 @@
 // combination of job results that may or may not trigger it, the sixty-second cancellable countdown, which window the
 // countdown appears in, the Automation permission wording, and that a leftover question never overlaps the countdown.
 // The clock is a fake number passed in, and no action is ever run, so the check cannot sleep or shut down this Mac.
-// Built with src/CompletionAction.swift, src/SettingsStore.swift and tests/memory_settings.swift by
+// Built with src/apple/CompletionAction.swift, src/apple/SettingsStore.swift and tests/memory_settings.swift by
 // test_completion_action.py. Prints "FAIL ..." for each wrong answer and "DONE".
 
 import Foundation

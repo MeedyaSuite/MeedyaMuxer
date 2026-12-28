@@ -24,7 +24,7 @@ import unittest
 from unittest.mock import patch
 
 # Make src/ importable so remux_helper (the worker) can be imported.
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src' / 'engine'))
 # Make tests/ importable so broadcast_fixtures can be imported.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 # broadcast_fixtures makes small DVD and television sample files with FFmpeg.
@@ -69,7 +69,7 @@ def stray_files(folder):
     return [path.name for path in Path(folder).iterdir() if path.name.startswith('.meedya')]
 
 
-# Protects D-096 / #192: DVD (.vob), MPEG (.mpg) and camcorder (.mod, .tod) files are program streams, and Joining
+# Protects D-096 / #192: DVD (.vob), MPEG (.mpg) and camcorder .mod files are program streams (camcorder .tod is a transport stream, D-511), and Joining
 # must accept them, join them frame-complete, refuse what is not valid, and never change a source or leave temp files.
 @unittest.skipUnless(FFMPEG, 'FFmpeg and MKVToolNix are needed')
 class ProgramStreamJoinTests(unittest.TestCase):
@@ -86,9 +86,12 @@ class ProgramStreamJoinTests(unittest.TestCase):
         # Two DVD VOB clips with AC-3 sound, the second colour-shifted.
         make_program_stream(cls.folder / 'a.vob', 'vob', 'ac3')
         make_program_stream(cls.folder / 'b.vob', 'vob', 'ac3', hue=90)
-        # Camcorder naming: .mod and .tod are program streams under other extensions (JVC and similar camcorders).
+        # Camcorder naming: .mod is a program stream under another extension; .tod is a transport stream (D-511), so it is made as one.
         shutil.copy(cls.folder / 'a.vob', cls.folder / 'cam.mod')
-        shutil.copy(cls.folder / 'b.vob', cls.folder / 'cam.tod')
+        shutil.copy(cls.folder / 'b.vob', cls.folder / 'cam2.mod')
+        # Two copies of one transport-stream clip under the .tod name (the same tracks, so they can be paired).
+        fixtures.make_transport(cls.folder / 'cam.tod')
+        shutil.copy(cls.folder / 'cam.tod', cls.folder / 'cam2.tod')
         # A DVD clip with PCM sound, and an identical second copy to join it with.
         fixtures.make_dvd_pcm(cls.folder / 'pcm.vob')
         shutil.copy(cls.folder / 'pcm.vob', cls.folder / 'pcm2.vob')
@@ -194,14 +197,18 @@ class ProgramStreamJoinTests(unittest.TestCase):
         # Sources unchanged.
         self.clean()
 
-    # Scenario: join files named .mod and .tod. A failure means camcorder file names are not recognised as program streams.
+    # Scenario: join two .mod files (program streams) and two .tod files (transport streams). A failure means camcorder file names are not recognised.
     def test_camcorder_names_are_accepted(self):
-        # Join the two camcorder-named files.
-        text, failed = self.join(['cam.mod', 'cam.tod'], 'cam.mkv')
-        # Must succeed.
-        self.assertIsNone(failed, text)
-        # Both are copies of the VOB clips, so the picture count is double one of them.
-        self.assertEqual(frames(self.folder / 'cam.mkv'), 2 * frames(self.folder / 'a.vob'))
+        # Pairs of camcorder-named files with the output name for each.
+        for first, second, out in (('cam.mod', 'cam2.mod', 'cam_mod.mkv'), ('cam.tod', 'cam2.tod', 'cam_tod.mkv')):
+            # Join the pair.
+            text, failed = self.join([first, second], out)
+            # Must succeed.
+            self.assertIsNone(failed, text)
+            # The sources must have pictures, or the sum would prove nothing.
+            self.assertGreater(frames(self.folder / first), 0)
+            # The picture count is the sum of the two sources.
+            self.assertEqual(frames(self.folder / out), frames(self.folder / first) + frames(self.folder / second))
         # Sources unchanged.
         self.clean()
 

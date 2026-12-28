@@ -16,6 +16,7 @@ import shutil
 import subprocess
 # sys: edits the import search path.
 import sys
+from srclayout import src_folder  # which src/ folder holds a file name (D-440)
 # tempfile: scratch folder for the compiled check program.
 import tempfile
 # unittest: the standard test framework.
@@ -24,7 +25,7 @@ import unittest
 # Repository root: this file is in tests/, so two levels up from the file is the project folder.
 ROOT = Path(__file__).resolve().parents[1]
 # Put src/ first on the import path so the worker modules load without installing anything.
-sys.path.insert(0, str(ROOT / 'src'))
+sys.path.insert(0, str(ROOT / 'src' / 'engine'))
 # Put tests/ on the path too, for the shared test helper preference_guard.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 # The worker module that builds the language lists and validates tags.
@@ -42,7 +43,7 @@ ARCH = subprocess.run(['/usr/bin/uname', '-m'], capture_output=True, text=True).
 BUILD = (ROOT / 'BuildApp.command').read_text(encoding='utf-8')
 # The Swift files the check program is compiled with: the Language box and everything it needs, but no app window.
 FILES = ('ChapterModel.swift', 'LossNotice.swift', 'ChapterPlayer.swift', 'ChapterEditor.swift', 'EditionFilterSheet.swift', 'SuggestChaptersSheet.swift', 'LanguageSuggestionField.swift',
-         'ChapterPictures.swift', 'TrimPlayer.swift', 'FFmpegSide.swift', 'ResizableSheet.swift', 'SettingsStore.swift', 'PaneSplit.swift', 'OutputPump.swift', 'ChapterWorkerStream.swift', 'ProgressEstimate.swift')
+         'ChapterPictures.swift', 'TrimPlayer.swift', 'TrimText.swift', 'KeptPart.swift', 'ClipLengths.swift', 'JoinClipRows.swift', 'FFmpegSide.swift', 'ResizableSheet.swift', 'SettingsStore.swift', 'PaneSplit.swift', 'OutputPump.swift', 'ChapterWorkerStream.swift', 'ProgressEstimate.swift')
 
 
 # Protects the Python worker's language lists that feed the Language box. If these break, the box would offer
@@ -124,9 +125,9 @@ class Wiring(unittest.TestCase):
         # The compile command line that builds the app (the one naming the main file and an output).
         line = next(line for line in BUILD.splitlines() if 'MacRemuxHelperApp.swift' in line and '-o' in line)
         # The new file must be on that compile line, or the app would not build with it.
-        self.assertIn('"$sources/LanguageSuggestionField.swift"', line)
+        self.assertIn('"$apple_src/LanguageSuggestionField.swift"', line)
         # Source of the chapter editor, where the box is placed.
-        editor = (SRC / 'ChapterEditor.swift').read_text(encoding='utf-8')
+        editor = (SRC / 'apple' / 'ChapterEditor.swift').read_text(encoding='utf-8')
         # The editor must create the new box.
         self.assertIn('LanguageSuggestionField(', editor)
         # The button must carry the text label "Choose…" so people can find it.
@@ -138,7 +139,7 @@ class Wiring(unittest.TestCase):
     # (not available on macOS 13, the minimum supported) or dropped a key or accessibility hook the box needs.
     def test_the_box_is_an_appkit_field_because_macos_13_has_no_swiftui_key_handling(self):
         # Full text of the box's source file.
-        text = (SRC / 'LanguageSuggestionField.swift').read_text(encoding='utf-8')
+        text = (SRC / 'apple' / 'LanguageSuggestionField.swift').read_text(encoding='utf-8')
         # onKeyPress needs macOS 14, so it must not appear.
         self.assertNotIn('onKeyPress', text)
         # These names prove the AppKit wrapper, the arrow/Return/Escape handlers and the spoken announcements exist.
@@ -186,7 +187,7 @@ class RealCode(unittest.TestCase):
         # Compile with the app's Swift files, a stand-in settings store and main.swift (timeout 900 s).
         built = subprocess.run(
             ['/usr/bin/xcrun', 'swiftc', '-swift-version', '5', '-suppress-warnings', '-target', f'{ARCH}-apple-macos13.0',
-             '-module-cache-path', str(root / 'cache'), *[str(SRC / name) for name in FILES],
+             '-module-cache-path', str(root / 'cache'), *[str(SRC / src_folder(name) / name) for name in FILES],
              str(ROOT / 'tests' / 'memory_settings.swift'), str(root / 'main.swift'), '-o', str(cls.program)],
             capture_output=True, text=True, timeout=900)
         # A non-zero exit means the compile failed; show the last part of the compiler output.

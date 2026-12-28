@@ -1,0 +1,925 @@
+{
+ "parse_time": [
+  {
+   "in": "",
+   "value": null
+  },
+  {
+   "in": "   ",
+   "value": null
+  },
+  {
+   "in": "90",
+   "value": [
+    "time",
+    90.0
+   ]
+  },
+  {
+   "in": "1:30",
+   "value": [
+    "time",
+    90.0
+   ]
+  },
+  {
+   "in": "1:02:03.5",
+   "value": [
+    "time",
+    3723.5
+   ]
+  },
+  {
+   "in": "0",
+   "value": [
+    "time",
+    0.0
+   ]
+  },
+  {
+   "in": "0.5",
+   "value": [
+    "time",
+    0.5
+   ]
+  },
+  {
+   "in": "00:00",
+   "value": [
+    "time",
+    0.0
+   ]
+  },
+  {
+   "in": "59:59",
+   "value": [
+    "time",
+    3599.0
+   ]
+  },
+  {
+   "in": "59:59.999",
+   "value": [
+    "time",
+    3599.999
+   ]
+  },
+  {
+   "in": "60:00",
+   "error": "Could not read the time \"60:00\". Use seconds, mm:ss or hh:mm:ss, such as 1:02:03.5."
+  },
+  {
+   "in": "1:60",
+   "error": "Could not read the time \"1:60\". Use seconds, mm:ss or hh:mm:ss, such as 1:02:03.5."
+  },
+  {
+   "in": "1:5",
+   "error": "Could not read the time \"1:5\". Use seconds, mm:ss or hh:mm:ss, such as 1:02:03.5."
+  },
+  {
+   "in": "1:2:3",
+   "error": "Could not read the time \"1:2:3\". Use seconds, mm:ss or hh:mm:ss, such as 1:02:03.5."
+  },
+  {
+   "in": "12:34:56",
+   "value": [
+    "time",
+    45296.0
+   ]
+  },
+  {
+   "in": "100:00:00",
+   "value": [
+    "time",
+    360000.0
+   ]
+  },
+  {
+   "in": "99:30",
+   "error": "Could not read the time \"99:30\". Use seconds, mm:ss or hh:mm:ss, such as 1:02:03.5."
+  },
+  {
+   "in": "1.5.2",
+   "error": "Could not read the time \"1.5.2\". Use seconds, mm:ss or hh:mm:ss, such as 1:02:03.5."
+  },
+  {
+   "in": ".5",
+   "error": "Could not read the time \".5\". Use seconds, mm:ss or hh:mm:ss, such as 1:02:03.5."
+  },
+  {
+   "in": "5.",
+   "error": "Could not read the time \"5.\". Use seconds, mm:ss or hh:mm:ss, such as 1:02:03.5."
+  },
+  {
+   "in": "abc",
+   "error": "Could not read the time \"abc\". Use seconds, mm:ss or hh:mm:ss, such as 1:02:03.5."
+  },
+  {
+   "in": "1,5",
+   "error": "Could not read the time \"1,5\". Use seconds, mm:ss or hh:mm:ss, such as 1:02:03.5."
+  },
+  {
+   "in": "-1",
+   "error": "Could not read the time \"-1\". Use seconds, mm:ss or hh:mm:ss, such as 1:02:03.5."
+  },
+  {
+   "in": "+1",
+   "error": "Could not read the time \"+1\". Use seconds, mm:ss or hh:mm:ss, such as 1:02:03.5."
+  },
+  {
+   "in": "1:30:",
+   "error": "Could not read the time \"1:30:\". Use seconds, mm:ss or hh:mm:ss, such as 1:02:03.5."
+  },
+  {
+   "in": ":30",
+   "error": "Could not read the time \":30\". Use seconds, mm:ss or hh:mm:ss, such as 1:02:03.5."
+  },
+  {
+   "in": "1::30",
+   "error": "Could not read the time \"1::30\". Use seconds, mm:ss or hh:mm:ss, such as 1:02:03.5."
+  },
+  {
+   "in": "1:02:03:04",
+   "error": "Could not read the time \"1:02:03:04\". Use seconds, mm:ss or hh:mm:ss, such as 1:02:03.5."
+  },
+  {
+   "in": " 45 ",
+   "value": [
+    "time",
+    45.0
+   ]
+  },
+  {
+   "in": "1:02 ",
+   "value": [
+    "time",
+    62.0
+   ]
+  },
+  {
+   "in": "٣",
+   "value": [
+    "time",
+    3.0
+   ]
+  },
+  {
+   "in": "١:٣٠",
+   "error": "Could not read the time \"١:٣٠\". Use seconds, mm:ss or hh:mm:ss, such as 1:02:03.5."
+  },
+  {
+   "in": "0:00",
+   "value": [
+    "time",
+    0.0
+   ]
+  },
+  {
+   "in": "05:07",
+   "value": [
+    "time",
+    307.0
+   ]
+  },
+  {
+   "in": "5:07",
+   "value": [
+    "time",
+    307.0
+   ]
+  },
+  {
+   "in": "007",
+   "value": [
+    "time",
+    7.0
+   ]
+  },
+  {
+   "in": "1e3",
+   "error": "Could not read the time \"1e3\". Use seconds, mm:ss or hh:mm:ss, such as 1:02:03.5."
+  },
+  {
+   "in": "1_0",
+   "error": "Could not read the time \"1_0\". Use seconds, mm:ss or hh:mm:ss, such as 1:02:03.5."
+  },
+  {
+   "in": "0x10",
+   "error": "Could not read the time \"0x10\". Use seconds, mm:ss or hh:mm:ss, such as 1:02:03.5."
+  },
+  {
+   "in": "1:7",
+   "error": "Could not read the time \"1:7\". Use seconds, mm:ss or hh:mm:ss, such as 1:02:03.5."
+  },
+  {
+   "in": "60",
+   "value": [
+    "time",
+    60.0
+   ]
+  },
+  {
+   "in": "3600",
+   "value": [
+    "time",
+    3600.0
+   ]
+  },
+  {
+   "in": "9999999999999999999999",
+   "value": [
+    "time",
+    1e+22
+   ]
+  }
+ ],
+ "parse_frame": [
+  {
+   "in": "",
+   "value": null
+  },
+  {
+   "in": "  ",
+   "value": null
+  },
+  {
+   "in": "1",
+   "value": [
+    "frame",
+    1
+   ]
+  },
+  {
+   "in": "2",
+   "value": [
+    "frame",
+    2
+   ]
+  },
+  {
+   "in": "10",
+   "value": [
+    "frame",
+    10
+   ]
+  },
+  {
+   "in": "007",
+   "value": [
+    "frame",
+    7
+   ]
+  },
+  {
+   "in": "0",
+   "error": "Could not read the frame number \"0\". Frames are counted from 1."
+  },
+  {
+   "in": "00",
+   "error": "Could not read the frame number \"00\". Frames are counted from 1."
+  },
+  {
+   "in": "-1",
+   "error": "Could not read the frame number \"-1\". Frames are counted from 1."
+  },
+  {
+   "in": "1.5",
+   "error": "Could not read the frame number \"1.5\". Frames are counted from 1."
+  },
+  {
+   "in": "abc",
+   "error": "Could not read the frame number \"abc\". Frames are counted from 1."
+  },
+  {
+   "in": "1e3",
+   "error": "Could not read the frame number \"1e3\". Frames are counted from 1."
+  },
+  {
+   "in": " 25 ",
+   "value": [
+    "frame",
+    25
+   ]
+  },
+  {
+   "in": "٣",
+   "value": [
+    "frame",
+    3
+   ]
+  },
+  {
+   "in": "٠",
+   "error": "Could not read the frame number \"٠\". Frames are counted from 1."
+  }
+ ],
+ "join_trims": [
+  {
+   "count": 2,
+   "trims": null,
+   "result": [
+    [
+     null,
+     null
+    ],
+    [
+     null,
+     null
+    ]
+   ]
+  },
+  {
+   "count": 2,
+   "trims": [],
+   "result": [
+    [
+     null,
+     null
+    ],
+    [
+     null,
+     null
+    ]
+   ]
+  },
+  {
+   "count": 2,
+   "trims": [
+    {},
+    {}
+   ],
+   "result": [
+    [
+     null,
+     null
+    ],
+    [
+     null,
+     null
+    ]
+   ]
+  },
+  {
+   "count": 2,
+   "trims": [
+    {}
+   ],
+   "error": "The start and end times do not match the clip list."
+  },
+  {
+   "count": 2,
+   "trims": [
+    {},
+    {},
+    {}
+   ],
+   "error": "The start and end times do not match the clip list."
+  },
+  {
+   "count": 2,
+   "trims": [
+    {
+     "start": "1:00",
+     "end": "2:00",
+     "unit": "time"
+    },
+    {
+     "start": "10",
+     "end": "20"
+    }
+   ],
+   "result": [
+    [
+     [
+      "time",
+      60.0
+     ],
+     [
+      "time",
+      120.0
+     ]
+    ],
+    [
+     [
+      "time",
+      10.0
+     ],
+     [
+      "time",
+      20.0
+     ]
+    ]
+   ]
+  },
+  {
+   "count": 1,
+   "trims": [
+    {
+     "start": "0",
+     "end": "90"
+    }
+   ],
+   "result": [
+    [
+     null,
+     [
+      "time",
+      90.0
+     ]
+    ]
+   ]
+  },
+  {
+   "count": 1,
+   "trims": [
+    {
+     "start": "5",
+     "end": "0"
+    }
+   ],
+   "error": "The end time must be after the start of the clip. Leave End blank to use the whole clip."
+  },
+  {
+   "count": 1,
+   "trims": [
+    {
+     "start": "5",
+     "end": "0.0"
+    }
+   ],
+   "error": "The end time must be after the start of the clip. Leave End blank to use the whole clip."
+  },
+  {
+   "count": 1,
+   "trims": [
+    {
+     "start": "abc",
+     "end": "5"
+    }
+   ],
+   "error": "Could not read the time \"abc\". Use seconds, mm:ss or hh:mm:ss, such as 1:02:03.5."
+  },
+  {
+   "count": 1,
+   "trims": [
+    {
+     "start": "5",
+     "end": "abc"
+    }
+   ],
+   "error": "Could not read the time \"abc\". Use seconds, mm:ss or hh:mm:ss, such as 1:02:03.5."
+  },
+  {
+   "count": 1,
+   "trims": [
+    {
+     "start": "abc",
+     "end": "abc"
+    }
+   ],
+   "error": "Could not read the time \"abc\". Use seconds, mm:ss or hh:mm:ss, such as 1:02:03.5."
+  },
+  {
+   "count": 1,
+   "trims": [
+    {
+     "start": "1",
+     "end": "5",
+     "unit": "frames"
+    }
+   ],
+   "result": [
+    [
+     null,
+     [
+      "frame",
+      5
+     ]
+    ]
+   ]
+  },
+  {
+   "count": 1,
+   "trims": [
+    {
+     "start": "1",
+     "end": "1",
+     "unit": "frames"
+    }
+   ],
+   "result": [
+    [
+     null,
+     [
+      "frame",
+      1
+     ]
+    ]
+   ]
+  },
+  {
+   "count": 1,
+   "trims": [
+    {
+     "start": "2",
+     "end": "1",
+     "unit": "frames"
+    }
+   ],
+   "error": "The end frame must not be before the start frame."
+  },
+  {
+   "count": 1,
+   "trims": [
+    {
+     "start": "5",
+     "end": "10",
+     "unit": "frames"
+    }
+   ],
+   "result": [
+    [
+     [
+      "frame",
+      5
+     ],
+     [
+      "frame",
+      10
+     ]
+    ]
+   ]
+  },
+  {
+   "count": 1,
+   "trims": [
+    {
+     "start": "10",
+     "end": "10",
+     "unit": "frames"
+    }
+   ],
+   "result": [
+    [
+     [
+      "frame",
+      10
+     ],
+     [
+      "frame",
+      10
+     ]
+    ]
+   ]
+  },
+  {
+   "count": 1,
+   "trims": [
+    {
+     "start": "0",
+     "end": "10",
+     "unit": "frames"
+    }
+   ],
+   "error": "Could not read the frame number \"0\". Frames are counted from 1."
+  },
+  {
+   "count": 1,
+   "trims": [
+    {
+     "start": "5",
+     "end": "0",
+     "unit": "frames"
+    }
+   ],
+   "error": "Could not read the frame number \"0\". Frames are counted from 1."
+  },
+  {
+   "count": 1,
+   "trims": [
+    {
+     "start": "5",
+     "unit": "frames"
+    }
+   ],
+   "result": [
+    [
+     [
+      "frame",
+      5
+     ],
+     null
+    ]
+   ]
+  },
+  {
+   "count": 1,
+   "trims": [
+    {
+     "end": "9",
+     "unit": "frames"
+    }
+   ],
+   "result": [
+    [
+     null,
+     [
+      "frame",
+      9
+     ]
+    ]
+   ]
+  },
+  {
+   "count": 1,
+   "trims": [
+    {
+     "start": "1",
+     "end": "0",
+     "unit": "frames"
+    }
+   ],
+   "error": "Could not read the frame number \"0\". Frames are counted from 1."
+  },
+  {
+   "count": 1,
+   "trims": [
+    {
+     "start": "1:00",
+     "end": "2:00",
+     "unit": "bogus"
+    }
+   ],
+   "result": [
+    [
+     [
+      "time",
+      60.0
+     ],
+     [
+      "time",
+      120.0
+     ]
+    ]
+   ]
+  },
+  {
+   "count": 1,
+   "trims": [
+    {
+     "start": "1:00",
+     "end": "2:00",
+     "unit": "frames"
+    }
+   ],
+   "error": "Could not read the frame number \"1:00\". Frames are counted from 1."
+  },
+  {
+   "count": 1,
+   "trims": [
+    {
+     "start": "90",
+     "unit": "seconds"
+    }
+   ],
+   "result": [
+    [
+     [
+      "time",
+      90.0
+     ],
+     null
+    ]
+   ]
+  },
+  {
+   "count": 1,
+   "trims": [
+    {
+     "start": "1:30",
+     "end": "1:00"
+    }
+   ],
+   "result": [
+    [
+     [
+      "time",
+      90.0
+     ],
+     [
+      "time",
+      60.0
+     ]
+    ]
+   ]
+  },
+  {
+   "count": 2,
+   "trims": [
+    {
+     "start": "1:00",
+     "end": "2:00"
+    },
+    {
+     "start": "x"
+    }
+   ],
+   "error": "Could not read the time \"x\". Use seconds, mm:ss or hh:mm:ss, such as 1:02:03.5."
+  },
+  {
+   "count": 2,
+   "trims": [
+    {
+     "start": "x"
+    },
+    {
+     "start": "y"
+    }
+   ],
+   "error": "Could not read the time \"x\". Use seconds, mm:ss or hh:mm:ss, such as 1:02:03.5."
+  },
+  {
+   "count": 1,
+   "trims": [
+    {
+     "start": "3",
+     "end": "",
+     "unit": "time"
+    }
+   ],
+   "result": [
+    [
+     [
+      "time",
+      3.0
+     ],
+     null
+    ]
+   ]
+  }
+ ],
+ "check": [
+  {
+   "start": "abc",
+   "end": "",
+   "unit": "time",
+   "length": 100,
+   "frames": 2400,
+   "startNote": "Could not read the time \"abc\". Use seconds, mm:ss or hh:mm:ss, such as 1:02:03.5.",
+   "endNote": null
+  },
+  {
+   "start": "10",
+   "end": "x y",
+   "unit": "time",
+   "length": 100,
+   "frames": 2400,
+   "startNote": null,
+   "endNote": "Could not read the time \"x y\". Use seconds, mm:ss or hh:mm:ss, such as 1:02:03.5."
+  },
+  {
+   "start": "50",
+   "end": "40",
+   "unit": "time",
+   "length": 100,
+   "frames": 2400,
+   "startNote": null,
+   "endNote": "The end time must be after the start time."
+  },
+  {
+   "start": "50",
+   "end": "50",
+   "unit": "time",
+   "length": 100,
+   "frames": 2400,
+   "startNote": null,
+   "endNote": "The end time must be after the start time."
+  },
+  {
+   "start": "50",
+   "end": "0",
+   "unit": "time",
+   "length": 100,
+   "frames": 2400,
+   "startNote": null,
+   "endNote": "The end time must be after the start of the clip. Leave End blank to use the whole clip."
+  },
+  {
+   "start": "",
+   "end": "0",
+   "unit": "time",
+   "length": 100,
+   "frames": 2400,
+   "startNote": null,
+   "endNote": "The end time must be after the start of the clip. Leave End blank to use the whole clip."
+  },
+  {
+   "start": "1:40",
+   "end": "",
+   "unit": "time",
+   "length": 100,
+   "frames": 2400,
+   "startNote": "The start time is past the end of the clip (0:01:40.000).",
+   "endNote": null
+  },
+  {
+   "start": "200",
+   "end": "",
+   "unit": "time",
+   "length": 100.5,
+   "frames": 2400,
+   "startNote": "The start time is past the end of the clip (0:01:40.500).",
+   "endNote": null
+  },
+  {
+   "start": "99",
+   "end": "5000",
+   "unit": "time",
+   "length": 100,
+   "frames": 2400,
+   "startNote": null,
+   "endNote": null
+  },
+  {
+   "start": "",
+   "end": "",
+   "unit": "time",
+   "length": 100,
+   "frames": 2400,
+   "startNote": null,
+   "endNote": null
+  },
+  {
+   "start": "0",
+   "end": "5",
+   "unit": "time",
+   "length": 100,
+   "frames": 2400,
+   "startNote": null,
+   "endNote": null
+  },
+  {
+   "start": "5",
+   "end": "3",
+   "unit": "frames",
+   "length": 100,
+   "frames": 2400,
+   "startNote": null,
+   "endNote": "The end frame must not be before the start frame."
+  },
+  {
+   "start": "1",
+   "end": "1",
+   "unit": "frames",
+   "length": 100,
+   "frames": 2400,
+   "startNote": null,
+   "endNote": null
+  },
+  {
+   "start": "0",
+   "end": "",
+   "unit": "frames",
+   "length": 100,
+   "frames": 2400,
+   "startNote": "Could not read the frame number \"0\". Frames are counted from 1.",
+   "endNote": null
+  },
+  {
+   "start": "2401",
+   "end": "",
+   "unit": "frames",
+   "length": 100,
+   "frames": 2400,
+   "startNote": "Frame 2401 is past the end of the clip, which has 2400 frames.",
+   "endNote": null
+  },
+  {
+   "start": "10",
+   "end": "2500",
+   "unit": "frames",
+   "length": 100,
+   "frames": 2400,
+   "startNote": null,
+   "endNote": "Frame 2500 is past the end of the clip, which has 2400 frames."
+  },
+  {
+   "start": "1:00",
+   "end": "",
+   "unit": "frames",
+   "length": 100,
+   "frames": 2400,
+   "startNote": "Could not read the frame number \"1:00\". Frames are counted from 1.",
+   "endNote": null
+  },
+  {
+   "start": "10",
+   "end": "20",
+   "unit": "frames",
+   "length": null,
+   "frames": null,
+   "startNote": null,
+   "endNote": null
+  }
+ ]
+}

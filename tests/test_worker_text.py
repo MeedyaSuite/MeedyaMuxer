@@ -40,9 +40,9 @@ class Source(unittest.TestCase):
     # uses PropertiesWorker.lines, and the build script compiles WorkerText.swift.
     def test_properties_report_starts_mediainfo_with_a_utf8_setting_and_reads_it_whole(self):
         # Source of the Properties reader.
-        reading = (SRC / 'PropertiesReading.swift').read_text(encoding='utf-8')
+        reading = (SRC / 'apple' / 'PropertiesReading.swift').read_text(encoding='utf-8')
         # Source of the app.
-        app = (SRC / 'MacRemuxHelperApp.swift').read_text(encoding='utf-8')
+        app = (SRC / 'apple' / 'MacRemuxHelperApp.swift').read_text(encoding='utf-8')
         # MediaInfo is started with an environment made by WorkerText from the base environment.
         self.assertIn('WorkerText.environment(base)', reading)
         # Where the line reader begins.
@@ -86,7 +86,7 @@ class Real(unittest.TestCase):
             built = subprocess.run(
                 ['/usr/bin/xcrun', 'swiftc', '-parse-as-library', '-swift-version', '5', '-suppress-warnings',
                  '-target', f'{ARCH}-apple-macos13.0', '-module-cache-path', str(Path(folder, 'cache')),
-                 str(SRC / 'WorkerText.swift'), str(ROOT / 'tests' / 'worker_text_check.swift'), '-o', str(program)],
+                 str(SRC / 'apple' / 'WorkerText.swift'), str(ROOT / 'tests' / 'worker_text_check.swift'), '-o', str(program)],
                 capture_output=True, text=True, timeout=900)
             # Compilation must succeed; the last 3000 characters of errors are shown if not.
             self.assertEqual(built.returncode, 0, built.stderr[-3000:])

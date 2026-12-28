@@ -2,7 +2,7 @@
 # Compare what the picture-subtitle reader (Vision) read with what a person corrected, and keep only short character mix-ups.
 # Copyright © 2026 MWBM Partners. All rights reserved.
 # How this file fits: first step of the OCR learning file (decision D-302, refining D-300). It reads an *.ocr-review.json
-# (written by draft_pgs_subtitles in src/remux_helper.py) and the person's corrected *.reviewed.srt, lines the two texts up
+# (written by draft_pgs_subtitles in src/engine/remux_helper.py) and the person's corrected *.reviewed.srt, lines the two texts up
 # character by character, and writes or merges a *.ocrlearn file. It never touches the app and never uploads anything.
 # The file holds counts of short mix-ups only: never whole lines, words, times, names, paths or pictures.
 """Build or update an `.ocrlearn` learning file from one review file and its corrected SRT.
@@ -45,7 +45,7 @@ _spec.loader.exec_module(eval_lib)
 FORMAT = 'meedya-ocrlearn'
 # Only schema 1 exists so far.
 SCHEMA = 1
-# Table version of the correction table (src/ocr_corrections.json); 0 until step 3 of D-300 exists.
+# Table version of the correction table (src/engine/ocr_corrections.json); 0 until step 3 of D-300 exists.
 TABLE_VERSION = 0
 # The only situations a mix-up is filed under.
 CONTEXTS = ('line-start', 'line-end', 'between-letters', 'next-to-space', 'next-to-bracket', 'next-to-digit', 'other')
@@ -108,7 +108,7 @@ def clean_lines(raw):
     return lines
 
 
-# Convert 90 kHz ticks to an SRT timing text 'HH:MM:SS,mmm' (the same rounding as srt_timestamp in src/remux_helper.py).
+# Convert 90 kHz ticks to an SRT timing text 'HH:MM:SS,mmm' (the same rounding as srt_timestamp in src/engine/remux_helper.py).
 def srt_time(ticks):
     """Return the SRT time text for a tick count."""
     # Milliseconds rounded exactly, then split into parts.
@@ -375,10 +375,10 @@ def app_version_and_build():
         return None, None
     # Read the script as text.
     text = script.read_text(encoding='utf-8', errors='replace')
-    # The build number.
-    build = re.search(r'<key>CFBundleVersion</key><string>(\d+)</string>', text)
-    # The version.
-    version = re.search(r'<key>CFBundleShortVersionString</key><string>([0-9.]+)</string>', text)
+    # The build number: the app_build= line, or (older commits) the literal CFBundleVersion line.
+    build = re.search(r'^app_build=(\d+)\s*$', text, re.M) or re.search(r'<key>CFBundleVersion</key><string>(\d+)</string>', text)
+    # The version: the app_version= line, or (older commits) the literal CFBundleShortVersionString line.
+    version = re.search(r'^app_version=([0-9.]+)\s*$', text, re.M) or re.search(r'<key>CFBundleShortVersionString</key><string>([0-9.]+)</string>', text)
     # Version text and build number, or None.
     return (version.group(1) if version else None), (int(build.group(1)) if build else None)
 

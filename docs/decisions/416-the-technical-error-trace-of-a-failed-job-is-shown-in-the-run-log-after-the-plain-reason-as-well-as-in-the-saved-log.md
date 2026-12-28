@@ -9,3 +9,4 @@
 **Where:** `src/remux_helper.py` (`report_failure`), `src/QueueProgress.swift` (`FailureReason.isFinalFailureLine`), `tests/test_d416_failure_trace.py`, `tests/queue_progress_check.swift`, `docs/USER_GUIDE.md` (Run Log); GitHub #560 item 9.
 **Refines:** none.
 **Supersedes:** none.
+**Refined by:** [D-561](561-the-run-log-holds-a-header-a-plain-summary-and-each-line-once-and-a-failed-job-says-its-reason-in-the-status-line.md)

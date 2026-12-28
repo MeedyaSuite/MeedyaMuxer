@@ -18,7 +18,7 @@ import tempfile
 import unittest
 
 # Put the project src folder first so the code under test is imported, not an installed copy.
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src' / 'engine'))
 # Put the tests folder on the path so picture_fixtures can be imported.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 # image_rules is the code under test: format sniffing, size limits, location removal; imported as 'rules'.

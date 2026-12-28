@@ -3,13 +3,14 @@
 # Test framework: https://docs.python.org/3/library/unittest.html
 """The app is Swift and is not launched here, so nothing in the window was clicked. What is checked is the part that
 can be: every Swift file of the app type-checks as BuildApp.command lists them, and the editor's data model
-(src/ChapterModel.swift, built with tests/chapter_editor_check.swift and no window) reads what `--read-chapters`,
+(src/apple/ChapterModel.swift, built with tests/chapter_editor_check.swift and no window) reads what `--read-chapters`,
 `--check-chapters` and `--save-chapters` really produce, writes it back without losing a field, and sends a job the
 worker accepts. Generated files only; the Trash is a folder.
 
 HOME and TMPDIR must be scratch folders when this runs. Skipped without swiftc, FFmpeg and MKVToolNix."""
 # json reads and writes the replies the worker prints and the files the Swift check program reads.
 import json
+from srclayout import src_folder  # which src/ folder holds a file name (D-440)
 # Path builds file paths.
 from pathlib import Path
 # re pulls the Swift file names out of the build script text.
@@ -30,7 +31,7 @@ from unittest.mock import patch
 # The repository root (this file is in tests/).
 ROOT = Path(__file__).resolve().parents[1]
 # The worker's source folder is not a package, so add it to the import path.
-sys.path.insert(0, str(ROOT / 'src'))
+sys.path.insert(0, str(ROOT / 'src' / 'engine'))
 # The tests folder holds the shared fixture modules and test_edition_filter.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 # The worker's chapter command functions (read, check, generate jobs).
@@ -67,8 +68,8 @@ ARCH = subprocess.run(['/usr/bin/uname', '-m'], capture_output=True, text=True).
 def app_sources():
     # The compile line is the one that names MacRemuxHelperApp.swift and has an -o (output) flag.
     line = next(line for line in BUILD.splitlines() if 'MacRemuxHelperApp.swift' in line and '-o' in line)
-    # Each source appears as "$sources/Name.swift"; the regex captures only the file name.
-    return re.findall(r'"\$sources/([A-Za-z]+\.swift)"', line)
+    # Each source appears as "$apple_src/Name.swift"; the regex captures only the file name.
+    return re.findall(r'"\$apple_src/([A-Za-z]+\.swift)"', line)
 
 
 # Protects the app build: the chapter editor's files must be on the build list and the whole app must type-check.
@@ -90,7 +91,7 @@ class AppBuild(unittest.TestCase):
             built = subprocess.run(
                 ['/usr/bin/xcrun', 'swiftc', '-typecheck', '-parse-as-library', '-swift-version', '5',
                  '-target', f'{ARCH}-apple-macos13.0', '-module-cache-path', str(Path(folder, 'cache')),
-                 *[str(ROOT / 'src' / name) for name in listed]], capture_output=True, text=True, timeout=900)
+                 *[str(ROOT / 'src' / src_folder(name) / name) for name in listed]], capture_output=True, text=True, timeout=900)
         # Exit code 0 means every file type-checks; the last 3000 characters of the error text show why not.
         self.assertEqual(built.returncode, 0, built.stderr[-3000:])
 
@@ -113,7 +114,7 @@ class LanguageCommands(unittest.TestCase):
     # Output: a dict. Raises StopIteration if the program printed no MEEDYA_CHAPTERS= line; times out after 120 seconds.
     def run_worker(self, *arguments):
         # -B stops Python writing .pyc cache files; the interpreter is the one running the tests.
-        done = subprocess.run([sys.executable, '-B', str(ROOT / 'src' / 'remux_helper.py'), *arguments],
+        done = subprocess.run([sys.executable, '-B', str(ROOT / 'src' / 'engine' / 'remux_helper.py'), *arguments],
                               capture_output=True, text=True, timeout=120)
         # The worker prints its JSON reply on one line that starts with the marker MEEDYA_CHAPTERS=.
         line = next(line for line in done.stdout.splitlines() if line.startswith('MEEDYA_CHAPTERS='))
@@ -183,7 +184,7 @@ class FromTheWorker(unittest.TestCase):
         built = subprocess.run(
             ['/usr/bin/xcrun', 'swiftc', '-parse-as-library', '-swift-version', '5', '-suppress-warnings',
              '-target', f'{ARCH}-apple-macos13.0', '-module-cache-path', str(cls.root / 'cache'),
-             *[str(ROOT / 'src' / name) for name in MODEL_FILES], str(ROOT / 'tests' / 'chapter_editor_check.swift'),
+             *[str(ROOT / 'src' / src_folder(name) / name) for name in MODEL_FILES], str(ROOT / 'tests' / 'chapter_editor_check.swift'),
              '-o', str(cls.program)], capture_output=True, text=True, timeout=900)
         # A failed build aborts the whole class with the compiler's message.
         if built.returncode:
@@ -383,7 +384,7 @@ class FromTheWorker(unittest.TestCase):
     # A failure means the picker's rules (matching, suggestions) fail on real data.
     def test_the_language_picker_rules_against_the_workers_lists(self):
         # Run the worker's --language-tags command and capture its output.
-        reply = subprocess.run([sys.executable, '-B', str(ROOT / 'src' / 'remux_helper.py'), '--language-tags', '-'],
+        reply = subprocess.run([sys.executable, '-B', str(ROOT / 'src' / 'engine' / 'remux_helper.py'), '--language-tags', '-'],
                                capture_output=True, text=True, timeout=120).stdout
         # Find the marker line.
         line = next(line for line in reply.splitlines() if line.startswith('MEEDYA_CHAPTERS='))
@@ -542,8 +543,8 @@ class FromTheWorker(unittest.TestCase):
 # Swift is not run here; a failure means an internal fault can show a stack line as the message.
 class LastResortLineSkipsTraceLines(unittest.TestCase):
     def test_both_fallbacks_skip_indented_lines(self):
-        editor = (ROOT / 'src' / 'ChapterEditor.swift').read_text(encoding='utf-8')
-        stream = (ROOT / 'src' / 'ChapterWorkerStream.swift').read_text(encoding='utf-8')
+        editor = (ROOT / 'src' / 'apple' / 'ChapterEditor.swift').read_text(encoding='utf-8')
+        stream = (ROOT / 'src' / 'apple' / 'ChapterWorkerStream.swift').read_text(encoding='utf-8')
         self.assertIn('!$0.hasPrefix(" ") && !$0.hasPrefix("\\t")', editor)
         self.assertIn('!line.hasPrefix(" ") && !line.hasPrefix("\\t")', stream)
 

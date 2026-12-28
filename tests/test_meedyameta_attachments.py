@@ -17,7 +17,7 @@ import unittest
 from unittest.mock import patch
 
 # The worker modules and the test helpers.
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src' / 'engine'))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import loss_items
 import meedyameta as reader

@@ -3,6 +3,7 @@
 """Generated clips only; the real FFmpeg and FFprobe. Nothing is played, and no real film is read."""
 # io captures what the worker prints; sys extends the import path; tempfile makes scratch folders.
 import io
+from srclayout import src_folder  # which src/ folder holds a file name (D-440)
 import os
 import shutil
 import subprocess
@@ -15,7 +16,7 @@ from unittest import mock
 from unittest.mock import patch
 
 # src/ holds the product modules; tests/ holds the shared fixtures.
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src' / 'engine'))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 # The product modules under test.
 import chapter_files
@@ -571,7 +572,7 @@ class FillMissingAndCheck(unittest.TestCase):
 
 # The app files the editor depends on; compiled with the check program, no window is opened (same list as test_b84_suggest_pictures.py).
 SWIFT_FILES = ('ChapterModel.swift', 'LossNotice.swift', 'ChapterPlayer.swift', 'ChapterEditor.swift', 'EditionFilterSheet.swift', 'SuggestChaptersSheet.swift',
-               'LanguageSuggestionField.swift', 'ChapterPictures.swift', 'TrimPlayer.swift', 'FFmpegSide.swift', 'ResizableSheet.swift', 'SettingsStore.swift', 'PaneSplit.swift',
+               'LanguageSuggestionField.swift', 'ChapterPictures.swift', 'TrimPlayer.swift', 'TrimText.swift', 'KeptPart.swift', 'ClipLengths.swift', 'JoinClipRows.swift', 'FFmpegSide.swift', 'ResizableSheet.swift', 'SettingsStore.swift', 'PaneSplit.swift',
                'OutputPump.swift', 'ChapterWorkerStream.swift', 'ProgressEstimate.swift')
 # The repository root.
 ROOT = Path(__file__).resolve().parent.parent
@@ -598,7 +599,7 @@ class SettingAndButton(unittest.TestCase):
             # Compile the app files, the in-memory settings and main.swift into one program.
             built = subprocess.run(
                 ['/usr/bin/xcrun', 'swiftc', '-swift-version', '5', '-suppress-warnings', '-target', f'{arch}-apple-macos13.0',
-                 '-module-cache-path', str(root / 'cache'), *[str(ROOT / 'src' / name) for name in SWIFT_FILES],
+                 '-module-cache-path', str(root / 'cache'), *[str(ROOT / 'src' / src_folder(name) / name) for name in SWIFT_FILES],
                  str(ROOT / 'tests' / 'memory_settings.swift'), str(root / 'main.swift'), '-o', str(program)],
                 capture_output=True, text=True, timeout=900)
             # A failed build shows the end of the compiler's message.

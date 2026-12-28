@@ -1,6 +1,6 @@
 # Joins and metadata jobs in the Queue tab (D-313, D-315, issue #503).
 # Copyright © 2026 MWBM Partners. All rights reserved.
-"""Source rules for the queued join and metadata jobs, and a compiled check of the pure rules in src/QueueJobs.swift.
+"""Source rules for the queued join and metadata jobs, and a compiled check of the pure rules in src/apple/QueueJobs.swift.
 The app is not launched here and no window is opened."""
 import json
 import re
@@ -10,9 +10,10 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from swift_source import app_source
 
 ROOT = Path(__file__).resolve().parents[1]
-APP = (ROOT / 'src' / 'MacRemuxHelperApp.swift').read_text(encoding='utf-8')
+APP = app_source()
 
 
 def function(signature):
@@ -26,16 +27,21 @@ class SharedJoinCheck(unittest.TestCase):
     # starting a join could skip a protection.
     def test_every_join_question_and_the_dry_run_are_reached_only_through_the_shared_check(self):
         shared = function('private func checkJoin(')
-        for call in ('choosePairing(', 'chooseSpeakers(', 'approveJoinLosses(', 'approveLeftOut(',
-                     'approveKeyframeStarts(', 'chooseAudioConversion(', 'compareClips(', 'stopJoinForSpace('):
+        # The worker is asked in one place, `runJoinCheck` (JoinChecking.swift), which the shared check and the review driver call and nothing else does.
+        # The one review window and its driver (D-522) replace the separate pop-ups; both are made only inside the shared check.
+        for call in ('JoinReviewDriver(', 'JoinReviewModel(', 'runJoinCheck('):
             # Every use of the name apart from its own declaration is inside the shared check.
             uses = [m for m in re.finditer(r'(?<![A-Za-z])' + re.escape(call), APP)
                     if not APP[:m.start()].endswith('func ')]
             self.assertGreater(len(uses), 0, call)
-            self.assertEqual(len(uses), len(re.findall(r'(?<![A-Za-z])' + re.escape(call), shared)), call)
+            # The review driver (JoinReviewBuilder.swift) also runs the check: it is the only other place that does.
+            elsewhere = len(re.findall(r'(?<![A-Za-z])' + re.escape(call), (ROOT / 'src' / 'apple' / 'JoinReviewBuilder.swift').read_text(encoding='utf-8'))) \
+                if call == 'runJoinCheck(' else 0
+            self.assertEqual(len(uses) - elsewhere, len(re.findall(r'(?<![A-Za-z])' + re.escape(call), shared)), call)
         # The dry run is started in one place only.
         self.assertEqual(APP.count('["--join-check", json]'), 1)
-        self.assertIn('["--join-check", json]', function('private func compareClips('))
+        pure = (ROOT / 'src' / 'apple' / 'JoinChecking.swift').read_text(encoding='utf-8')
+        self.assertIn('["--join-check", json]', pure[pure.index('func runJoinCheck('):])
         # The tool check and the Auro-3D check come first.
         self.assertIn('checkTools(script)', shared)
         self.assertIn('auroChoiceProblem(', shared)
@@ -53,7 +59,7 @@ class QueueJobsProgram(unittest.TestCase):
             program = folder / 'queue-jobs-check'
             built = subprocess.run(
                 ['/usr/bin/xcrun', 'swiftc', '-parse-as-library', '-swift-version', '5', '-suppress-warnings',
-                 '-module-cache-path', str(folder / 'cache'), str(ROOT / 'src' / 'QueueJobs.swift'),
+                 '-module-cache-path', str(folder / 'cache'), str(ROOT / 'src' / 'apple' / 'QueueJobs.swift'),
                  str(ROOT / 'tests' / 'queue_jobs_check.swift'), '-o', str(program)],
                 capture_output=True, text=True, timeout=600)
             self.assertEqual(built.returncode, 0, built.stderr[-3000:])
@@ -66,7 +72,7 @@ class OneQueue(unittest.TestCase):
     # Scenario: the rules file is built into the app, and remux jobs are checked with the shared clash rule.
     def test_the_rules_are_built_in_and_used(self):
         build = (ROOT / 'BuildApp.command').read_text(encoding='utf-8')
-        self.assertIn('"$sources/QueueJobs.swift"', build)
+        self.assertIn('"$apple_src/QueueJobs.swift"', build)
         self.assertIn('QueueJobRules.clash(', function('private func prepareJobs('))
 
 
@@ -74,7 +80,7 @@ class JoinInTheQueue(unittest.TestCase):
     # Scenario: Join Clips runs through the queue's runner, which checks the join again before it starts.
     def test_join_clips_runs_through_the_shared_runner(self):
         self.assertIn('startRun(script, alone: [job], keepingLog: true)', function('func joinClips()'))
-        self.assertEqual(APP.count('arguments: ["--join", json]'), 1)
+        self.assertEqual(APP.count('arguments: ["--join", ready.json]'), 1)
         run = function('private func startRun(')
         for needed in ('auroChoiceProblem(setup.clips, chosen: setup.auro', 'checkTools(script)', 'if stopRequested {'):
             self.assertIn(needed, run)
@@ -91,7 +97,7 @@ class JoinInTheQueue(unittest.TestCase):
         review = function('func review(_ stopped: UUID)')
         self.assertIn('LossNotice.jobAdding(', review)
         self.assertIn('QueueJobRules.orderProblem(', review)
-        notice = (ROOT / 'src' / 'LossNotice.swift').read_text(encoding='utf-8')
+        notice = (ROOT / 'src' / 'apple' / 'LossNotice.swift').read_text(encoding='utf-8')
         self.assertIn('"acceptedLosses"', notice)
         self.assertIn('"acceptedLossItems"', notice)
 
@@ -116,13 +122,55 @@ class AddJoinToQueue(unittest.TestCase):
         self.assertIn('Button("Add to Queue", action: workflow.addJoinToQueue)', APP)
 
 
+class QueueTabList(unittest.TestCase):
+    # Scenario (D-527): the Queue tab is one scrolling list; drag moves a waiting job by the same legal steps as Up and Down, which stay.
+    def test_one_scrolling_list_with_drag_to_reorder(self):
+        rows = function('func pendingQueue(')
+        self.assertIn('inList: Bool = false', rows)
+        self.assertIn('.draggable(job.id.uuidString)', rows)
+        self.assertIn('workflow.movePendingJob(moving, onto: job.id)', rows)
+        # The buttons stay for the keyboard and VoiceOver.
+        self.assertIn('workflow.movePendingJob(job.id, by: -1)', rows)
+        self.assertIn('workflow.movePendingJob(job.id, by: 1)', rows)
+        self.assertIn('pendingQueue(expanded: true, inList: true)', APP)
+        drop = function('func movePendingJob(_ id: UUID, onto targetID: UUID)')
+        self.assertIn('QueueJobRules.reachable(', drop)
+        self.assertIn('guard canChangeWaitingJobs', drop)
+        # The pure rule is built from single canMove steps.
+        rules = (ROOT / 'src' / 'apple' / 'QueueJobs.swift').read_text(encoding='utf-8')
+        self.assertIn('static func reachable(', rules)
+        self.assertIn('canMove(list, from: at, by: step, running: running)', rules)
+
+
+class RemuxAllNowButton(unittest.TestCase):
+    # Scenario (D-529): the start button reads Remux All Now (N), queues the ready files one by one and starts the queue; a file whose
+    # question is cancelled stays listed with the reason and the others still queue; the tooltip says why it is grey.
+    def test_the_start_button(self):
+        self.assertIn('Button(workflow.remuxAllNowLabel, action: workflow.remuxAllNow)', APP)
+        self.assertIn('.help(workflow.remuxAllNowHelp)', APP)
+        self.assertNotIn('canRemuxNow', APP)
+        self.assertNotIn('workflow.remuxNow', APP)
+        all_now = function('func remuxAllNow()')
+        # One file with nothing waiting keeps the run-straight-away path.
+        self.assertIn('RemuxAllNow.runsAlone(listed: sources.count, waiting: pendingJobs.count)', all_now)
+        # Each ready file is queued on its own, so one cancelled question leaves the others queued.
+        self.assertIn('appendToQueue([file])', all_now)
+        self.assertIn('notQueuedReasons[file] = reason', all_now)
+        # Then the queue starts, so jobs already waiting run too, and the reasons stay in the Run Log.
+        self.assertIn('runQueue(keepingLog: true)', all_now)
+        self.assertIn('keepingLog: keepingLog', function('func runQueue(keepingLog'))
+        self.assertIn('Not queued: ', (ROOT / 'src' / 'apple' / 'InputFileRow.swift').read_text(encoding='utf-8'))
+        rules = (ROOT / 'src' / 'apple' / 'QueueJobs.swift').read_text(encoding='utf-8')
+        self.assertIn('enum RemuxAllNow', rules)
+
+
 class QueueRows(unittest.TestCase):
     # Scenario: both tabs show the same rows with a state badge; Edit, Move and Remove are locked while the queue runs.
     def test_rows_have_a_state_edit_move_and_remove(self):
-        rows = function('private func pendingQueue(')
+        rows = function('func pendingQueue(')
         for needed in ('JobStateBadge(state: .waiting)', 'job.rowTitle', 'workflow.editPendingJob(job.id)',
                        'workflow.movePendingJob(job.id, by: -1)', 'workflow.movePendingJob(job.id, by: 1)',
-                       'workflow.removePendingJob(job.id)'):
+                       'workflow.removePendingJob(job.id, undoable: true)'):
             self.assertIn(needed, rows)
         self.assertIn('canChangeWaitingJobs', function('func canMovePendingJob('))
         self.assertIn('guard !running', function('func editPendingJob('))
@@ -164,7 +212,7 @@ class QueuedMetadataSave(unittest.TestCase):
 
     # Scenario: a queued package export shows no completion dialog, which would hold the queue up; one run by hand does.
     def test_a_queued_package_shows_no_dialog(self):
-        worker = (ROOT / 'src' / 'remux_helper.py').read_text(encoding='utf-8')
+        worker = (ROOT / 'src' / 'engine' / 'remux_helper.py').read_text(encoding='utf-8')
         self.assertIn('run_metadata_job(sys.argv[2], sys.argv[1], edits, batch=batch)', worker)
         self.assertIn('    if batch:\n        return\n    # Show the completion dialog', worker)
 
@@ -172,7 +220,7 @@ class QueuedMetadataSave(unittest.TestCase):
 class StaleRevision(unittest.TestCase):
     # Scenario: the file changed after the save was queued. Expects a refusal and nothing written or changed.
     def test_a_changed_file_fails_safely_and_changes_nothing(self):
-        sys.path.insert(0, str(ROOT / 'src'))
+        sys.path.insert(0, str(ROOT / 'src' / 'engine'))
         import remux_helper as worker
         with tempfile.TemporaryDirectory() as holder:
             folder = Path(holder).resolve()
@@ -205,7 +253,7 @@ class BatchJoin(unittest.TestCase):
             found = []
             for name, extra in (('alone.mkv', []), ('queued.mkv', ['--batch'])):
                 job = json.dumps({'sources': clips, 'destination': str(folder / name)})
-                done = subprocess.run([sys.executable, '-B', str(ROOT / 'src' / 'remux_helper.py'), *extra, '--join', job],
+                done = subprocess.run([sys.executable, '-B', str(ROOT / 'src' / 'engine' / 'remux_helper.py'), *extra, '--join', job],
                                       capture_output=True, text=True, timeout=600)
                 self.assertEqual(done.returncode, 0, done.stdout[-2000:] + done.stderr[-2000:])
                 hashes = subprocess.run(['ffmpeg', '-v', 'error', '-i', str(folder / name), '-map', '0', '-c', 'copy',
@@ -223,7 +271,7 @@ class ChangesDuringARun(unittest.TestCase):
     # job stays first. The app is not launched here; these are source rules, and the pure ordering rule is run above.
     def test_the_guards_are_lifted_for_a_queue_but_not_for_other_tasks(self):
         self.assertIn('fileprivate var queueRunning: Bool { running && queueProgress != nil }', APP)
-        self.assertIn('fileprivate var canChangeWaitingJobs: Bool { !running || queueRunning }', APP)
+        self.assertIn('var canChangeWaitingJobs: Bool { !running || queueRunning }', APP)
         self.assertIn('guard canChangeWaitingJobs', function('func removePendingJob('))
         self.assertIn('guard canChangeWaitingJobs', function('func canMovePendingJob('))
         # Edit stays locked during a run, in the rule and on the button.
@@ -235,7 +283,7 @@ class ChangesDuringARun(unittest.TestCase):
         self.assertIn('running: !first.isEmpty', can)
         self.assertIn('activeJob.map', can)
         self.assertIn('static func canMove(_ jobs: [QueueFiles], from index: Int, by offset: Int, running: Bool = false)',
-                      (ROOT / 'src' / 'QueueJobs.swift').read_text(encoding='utf-8'))
+                      (ROOT / 'src' / 'apple' / 'QueueJobs.swift').read_text(encoding='utf-8'))
         self.assertIn('updateQueueProgress()', function('func removePendingJob('))
         # Removing frees the name.
         self.assertIn('reservedDestinations.remove(', function('func removePendingJob('))
@@ -255,14 +303,17 @@ class ChangesDuringARun(unittest.TestCase):
         self.assertIn('notes: beside ? joinCheckLines : joinInformation', shared)
         self.assertIn('guard beside || !stopRequested', shared)
         self.assertIn('beside ? await checkToolsSeparately(script) : await checkTools(script)', shared)
-        compare = function('private func compareClips(')
-        self.assertIn('runSeparately(script, arguments: arguments, name: name)', compare)
+        # Every check, beside a queue or not, is run in its own process through one runner (J2); beside a queue it has no Stop handle.
+        runner = function('private func joinWorkerRunner(')
+        self.assertIn('runSeparately(script, arguments: arguments, name: name, stop: stop)', runner)
+        self.assertIn('let stopper = beside ? SeparateStop() : joinCheckStop', shared)
+        self.assertIn('stop: SeparateStop?', runner)
         # The separate process does not touch the running job's state.
         separate = function('private func runSeparately(')
         for shared_state in ('stoppableWorker', 'estimator', 'savedByWorker', 'transcript', 'progressValue', 'status ='):
             self.assertNotIn(shared_state, separate)
         # A failure beside a queue is a window, not the running job's status line.
-        stop = function('private func stopJoin(')
+        stop = function('private func stopJoin(_ message: String)')
         self.assertLess(stop.index('if joinChecking {'), stop.index('running = false'))
         self.assertIn('tellAboutQueueAdd(', stop)
         # The notes are replayed when the queued join runs.

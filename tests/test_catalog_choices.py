@@ -8,6 +8,7 @@ from pathlib import Path
 import shutil
 # sys lets the file put the tests folder on the import path.
 import sys
+from srclayout import src_folder  # which src/ folder holds a file name (D-440)
 # unittest is the test framework.
 import unittest
 
@@ -38,7 +39,7 @@ class WiredIn(unittest.TestCase):
         # The build script sits one folder above tests/.
         build = (Path(__file__).resolve().parents[1] / 'BuildApp.command').read_text()
         # The Swift source must be on the compile list.
-        self.assertIn('"$sources/CatalogChoices.swift"', build)
+        self.assertIn('"$apple_src/CatalogChoices.swift"', build)
         # The Python worker module must be copied into the app bundle.
         self.assertIn('catalog_lookup.py', build)       # a missing worker module once broke every job
 
@@ -49,14 +50,14 @@ class WiredIn(unittest.TestCase):
         root = Path(__file__).resolve().parents[1]
         # The whole build script as text.
         build = (root / 'BuildApp.command').read_text()
-        # Take the brace list after `cp "$sources"/{`, cut at the closing brace, and split on commas into names.
-        copied = set(build[build.index('cp "$sources"/{') :].split('}')[0].split(','))
+        # Take the brace list after `cp "$engine_src"/{`, cut at the closing brace, and split on commas into names.
+        copied = set(build[build.index('cp "$engine_src"/{') :].split('}')[0].split(','))
         # re is imported here because only this test needs it.
         import re
         # Collect module names from `import name` lines (the pattern accepts catalog_lookup or any lowercase name).
-        wanted = set(re.findall(r'^import (catalog_lookup|[a-z_]+)$', (root / 'src' / 'remux_helper.py').read_text(), re.M))
+        wanted = set(re.findall(r'^import (catalog_lookup|[a-z_]+)$', (root / 'src' / 'engine' / 'remux_helper.py').read_text(), re.M))
         # Keep only names that have a matching .py in src/ (standard-library imports have none).
-        local = {name for name in wanted if (root / 'src' / f'{name}.py').exists()}
+        local = {name for name in wanted if (root / 'src' / 'engine' / f'{name}.py').exists()}
         # A module is missing when its file name does not appear in the copy list.
         missing = {name for name in local if f'{name}.py' not in ' '.join(copied)}
         # The set must be empty; any name left over is a module the app would lack.

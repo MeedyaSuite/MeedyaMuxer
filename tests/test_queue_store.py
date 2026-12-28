@@ -1,6 +1,6 @@
 # The waiting queue survives a quit or a crash (D-315, D-378, D-387, D-355; issue #503, #542, #560, #506).
 # Copyright © 2026 MWBM Partners. All rights reserved.
-"""A compiled check of the saved-queue rules in src/QueueStore.swift, run in a scratch folder (the real Application Support
+"""A compiled check of the saved-queue rules in src/apple/QueueStore.swift, run in a scratch folder (the real Application Support
 folder is never touched), and source rules for how the app uses them. The app is not launched, no window is opened and no
 real quit or crash is tried: a quit is simulated by writing the file with one store and reading it with another."""
 import re
@@ -11,7 +11,7 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-APP = (ROOT / 'src' / 'MacRemuxHelperApp.swift').read_text(encoding='utf-8')
+APP = (ROOT / 'src' / 'apple' / 'MacRemuxHelperApp.swift').read_text(encoding='utf-8')
 BUILD = (ROOT / 'BuildApp.command').read_text(encoding='utf-8')
 
 
@@ -30,8 +30,8 @@ class SavedQueueProgram(unittest.TestCase):
             program = folder / 'queue-store-check'
             built = subprocess.run(
                 ['/usr/bin/xcrun', 'swiftc', '-parse-as-library', '-swift-version', '5', '-suppress-warnings',
-                 '-module-cache-path', str(folder / 'cache'), str(ROOT / 'src' / 'QueueJobs.swift'),
-                 str(ROOT / 'src' / 'QueueStore.swift'), str(ROOT / 'tests' / 'queue_store_check.swift'),
+                 '-module-cache-path', str(folder / 'cache'), str(ROOT / 'src' / 'apple' / 'QueueJobs.swift'),
+                 str(ROOT / 'src' / 'apple' / 'QueueStore.swift'), str(ROOT / 'tests' / 'queue_store_check.swift'),
                  '-o', str(program)], capture_output=True, text=True, timeout=600)
             self.assertEqual(built.returncode, 0, built.stderr[-3000:])
             scratch = folder / 'scratch'
@@ -44,7 +44,7 @@ class SavedQueueProgram(unittest.TestCase):
 class AppUsesTheSavedQueue(unittest.TestCase):
     # Scenario: the file is in the build, read at launch, written on every change and at quit, and never starts a job.
     def test_built_in_read_at_launch_and_written_at_quit(self):
-        self.assertIn('"$sources/QueueStore.swift"', BUILD)
+        self.assertIn('"$apple_src/QueueStore.swift"', BUILD)
         self.assertIn('Workflow.shared.restoreSavedQueue()', APP)
         self.assertIn('Workflow.shared.saveQueueNow()', APP[APP.index('func applicationWillTerminate'):])
         self.assertEqual(APP.count('didSet { scheduleClaimSync(); scheduleQueueSave() }'), 2)
@@ -97,7 +97,7 @@ class TimeMachineOffTheMainThread(unittest.TestCase):
         self.assertNotIn('timeMachineAssessmentNow', APP)
         self.assertNotIn('TimeMachineCheck.assess(outputPath: folder.path, runner: .live(), volumes: .live)', APP)
         self.assertIn('async -> [QueuedRemux]', APP)
-        run = function('func runQueue()')
+        run = function('func runQueue(keepingLog')
         self.assertIn('await askTimeMachineForWaitingJobs()', run)
         self.assertIn('queueStarting', run)
 
@@ -157,9 +157,9 @@ class SavedQueueHardening(unittest.TestCase):
         self.assertIn('job.savedRecord?.inputs = record.inputs.map { FileFacts.live.saved($0.path) }', function('func putBackInQueue('))
 
     def test_the_file_is_version_2_when_it_has_a_new_field(self):
-        store = (ROOT / 'src' / 'QueueStore.swift').read_text(encoding='utf-8')
-        self.assertIn('static let currentVersion = 2', store)
-        self.assertIn('version: usesNew ? 2 : 1', store)
+        store = (ROOT / 'src' / 'apple' / 'QueueStore.swift').read_text(encoding='utf-8')
+        self.assertIn('static let currentVersion = 3', store)
+        self.assertIn('version: holdsSettings ? 3 : usesNew ? 2 : 1', store)
 
     def test_the_quit_question_does_not_over_promise(self):
         self.assertEqual(APP.count('QueueJobRules.waitingWords(waiting, kept: Workflow.shared.queueIsKept)'), 2)

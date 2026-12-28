@@ -13,7 +13,7 @@ import unittest  # The test framework.
 # The worker's source folder is not a package, so it goes on the import path.
 SRC = Path(__file__).resolve().parents[1] / 'src'
 # Put src/ on the import path.
-sys.path.insert(0, str(SRC))
+sys.path.insert(0, str(SRC / 'engine'))
 import remux_helper as worker  # The worker.
 
 
@@ -27,7 +27,7 @@ class Stoppable(unittest.TestCase):
     # Both the enable and the finish test read the list, with no private copy left.
     def test_both_places_use_the_list(self):
         # Read the worker source as text; the check is about how often the list is named.
-        text = (SRC / 'remux_helper.py').read_text(encoding='utf-8')
+        text = (SRC / 'engine' / 'remux_helper.py').read_text(encoding='utf-8')
         # One use in dispatch and one in the end-of-program block.
         self.assertEqual(text.count('in STOPPABLE_COMMANDS'), 2)
         # No second hard-coded copy of the list.

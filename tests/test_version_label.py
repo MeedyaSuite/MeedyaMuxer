@@ -8,7 +8,7 @@ from pathlib import Path
 import unittest
 
 # The app's Swift source as text; every check here is a text search (the app is not run).
-SRC = (Path(__file__).resolve().parents[1] / 'src' / 'MacRemuxHelperApp.swift').read_text(encoding='utf-8')
+SRC = (Path(__file__).resolve().parents[1] / 'src' / 'apple' / 'MacRemuxHelperApp.swift').read_text(encoding='utf-8')
 
 
 # Protects (D-224): the version label at the bottom right shows the version and build number

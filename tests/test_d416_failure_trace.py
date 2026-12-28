@@ -1,5 +1,5 @@
 # D-416: a failed job's technical trace is shown in the Run Log, after the plain failure line, and never as the row's reason.
-# Covers report_failure in src/remux_helper.py and the guard in src/QueueProgress.swift (the Swift side is also run in
+# Covers report_failure in src/engine/remux_helper.py and the guard in src/apple/QueueProgress.swift (the Swift side is also run in
 # tests/test_queue_progress.py).
 import contextlib
 import io
@@ -10,11 +10,11 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / 'src'))
+sys.path.insert(0, str(ROOT / 'src' / 'engine'))
 
 import remux_helper as worker  # noqa: E402
 
-# The pattern of FailureReason.isFinalFailureLine in src/QueueProgress.swift (the worker's final failure line).
+# The pattern of FailureReason.isFinalFailureLine in src/apple/QueueProgress.swift (the worker's final failure line).
 FINAL_FAILURE = re.compile(r' failed: [A-Za-z_][A-Za-z0-9_]*:( |$)')
 
 
@@ -68,7 +68,7 @@ class FailureTraceCase(unittest.TestCase):
 
     # Scenario: the Swift side must skip indented lines, so the trace can never become the reason.
     def test_the_app_skips_indented_lines_when_choosing_the_reason(self):
-        text = (ROOT / 'src' / 'QueueProgress.swift').read_text(encoding='utf-8')
+        text = (ROOT / 'src' / 'apple' / 'QueueProgress.swift').read_text(encoding='utf-8')
         self.assertIn('first == " " || first == "\\t" { return false }', text)
 
 

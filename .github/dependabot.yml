@@ -1,0 +1,71 @@
+# Dependabot configuration for MeedyaMuxer.
+#
+# BRANCH MODEL: READ THIS FIRST
+# -----------------------------
+# This repository has four long-lived branches: main (the GitHub default
+# branch), alpha, beta and release-candidate.
+#
+# Dependabot SECURITY updates can only ever target the default branch, main.
+# That is a GitHub rule, not a setting we can change. Worse, giving an entry
+# below a `target-branch` switches security updates OFF for that entry. So this
+# file deliberately has NO `target-branch` lines: ALL Dependabot activity goes
+# to main only. Once a Dependabot pull request is merged into main (by a
+# person: nothing here merges anything), the workflow
+#   .github/workflows/backport-dependency-security.yml
+# copies the merged change onto alpha, beta and release-candidate as ordinary
+# pull requests for review. Full explanation and set-up steps:
+#   docs/ci/dependency-security-multi-branch.md
+#
+# WHAT THERE IS TO UPDATE
+# -----------------------
+# Only the GitHub Actions used by the workflows. There is no package.json,
+# Cargo.toml, requirements.txt or Package.swift: the Python app uses only the
+# standard library, and the few pieces of outside code it ships live in
+# third_party/ (checked by tools/check_vendored.py; updated by hand).
+# If a manifest is ever added, uncomment the matching block at the bottom.
+#
+# LABELS: Dependabot ignores a label that does not exist, so create
+# `dependencies` (and `backport`) once; see the set-up steps in the document above.
+version: 2
+updates:
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+      time: "06:00"
+      timezone: "Europe/London"
+    # Wait a week after a release before proposing it, so a bad or hijacked
+    # release is more likely to have been pulled before we see it.
+    cooldown:
+      default-days: 7
+    labels:
+      - "dependencies"
+    # ONE pull request per ecosystem for ALL updates (major, minor and patch), and one for all security updates, so no two
+    # dependency pull requests can race each other at merge time (standing rule, D-406). An ecosystem cannot share a group
+    # with another ecosystem, so one pull request per ecosystem and folder is the fewest GitHub can make.
+    groups:
+      all-version-updates:
+        applies-to: version-updates
+        patterns: ["*"]
+      all-security-updates:
+        applies-to: security-updates
+        patterns: ["*"]
+
+  # ---- Enable only if a manifest is added (still no target-branch) ----
+  #
+  # - package-ecosystem: "pip"          # needs requirements.txt or pyproject.toml
+  #   directory: "/"
+  #   schedule: { interval: "weekly", day: "monday", time: "06:00", timezone: "Europe/London" }
+  #   cooldown: { default-days: 7 }
+  #   labels: ["dependencies"]
+  #   groups:
+  #     pip-minor-patch: { update-types: ["minor", "patch"] }
+  #
+  # - package-ecosystem: "swift"        # needs a Package.swift
+  #   directory: "/"
+  #   schedule: { interval: "weekly", day: "monday", time: "06:00", timezone: "Europe/London" }
+  #   cooldown: { default-days: 7 }
+  #   labels: ["dependencies"]
+  #   groups:
+  #     swift-minor-patch: { update-types: ["minor", "patch"] }

@@ -27,7 +27,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 # Put src/ and tests/ first so the repository's modules and the hand-made MP4 builders import without installing.
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src' / 'engine'))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 # The modules under test.
 import lossless
@@ -76,7 +76,7 @@ class AnalysisUsage(unittest.TestCase):
     # Scenario: no arguments and one argument both give a usage line and status 2, not a traceback.
     def test_missing_arguments(self):
         # Path of the script under test.
-        script = Path(__file__).resolve().parents[1] / 'src' / 'media_analysis.py'
+        script = Path(__file__).resolve().parents[1] / 'src' / 'engine' / 'media_analysis.py'
         # Both too-short argument lists.
         for arguments in ([], ['only-one']):
             # The script's own folder is put on the import path by Python, so its sibling modules are found.

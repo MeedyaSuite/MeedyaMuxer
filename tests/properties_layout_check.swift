@@ -1,12 +1,12 @@
 // Hosts the real grouped Properties view in windows that are never shown, and measures what the view itself reports.
 // Copyright © 2026 MWBM Partners. All rights reserved.
 
-// Built by tests/test_properties_view.py as main.swift with src/PropertiesModel.swift, PropertiesView.swift, FormatBadge.swift,
+// Built by tests/test_properties_view.py as main.swift with src/apple/PropertiesModel.swift, PropertiesView.swift, FormatBadge.swift,
 // PaneSplit.swift, SettingsStore.swift and tests/memory_settings.swift. Argument 1: the folder of stored cases. Settings are
 // held in memory. Nothing is ordered front. With a second argument (a folder) a picture of each window is saved there.
 
 // Why Swift: the Properties window (grouped facts about a media file, with a sidebar of sections) is SwiftUI code in
-// src/PropertiesView.swift. Its layout can only be measured by really laying it out, so this program hosts it in windows
+// src/apple/PropertiesView.swift. Its layout can only be measured by really laying it out, so this program hosts it in windows
 // that are never shown (same technique as tests/player_layout_check.swift). test_properties_view.py compiles and runs it
 // and reads "FAIL:" and "MEASURED" lines. A failure means the sidebar or fact area would be the wrong width, a label
 // would be cut off, or a screen reader row would have no spoken text.

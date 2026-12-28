@@ -5,7 +5,7 @@
 Plan: Opus, 4 December 2026. Built on the branch `fix/join-space-and-output-names` (issue #309). The decision number is D-144, not the proposed 142.
 
 Planner: Opus, 4 December 2026. Analysis only (no repository changes). Code read at build 70 = `2dda274`
-(`src/lossless.py` there is identical to `origin/main`). The two source files are called **source file A** (clips 1
+(`src/engine/lossless.py` there is identical to `origin/main`). The two source files are called **source file A** (clips 1
 and 3) and **source file B** (clip 2) here. They were read with the owner's permission of 4 December 2026, headers and
 the few packets around the cut only, with `nice`; nothing was copied out of them except a 2-frame test result that was
 written to a scratch folder and deleted at once. All other measurements used generated clips.
@@ -115,7 +115,7 @@ otherwise: 4.9 s against 6 min 54 s. (Inference from the code and the two timing
 
 ## 4. The join check predicts it, and asks before a long join
 
-`recompression_forecast` (`src/remux_helper.py`) today asks only `lossless.uncopied_data`. Add, in `lossless.py`, a
+`recompression_forecast` (`src/engine/remux_helper.py`) today asks only `lossless.uncopied_data`. Add, in `lossless.py`, a
 cheap header-only function `unwritable_setup(ffmpeg, source, index, first_key, frame, pix_fmt)` that returns plain
 names of what the encoder cannot reproduce, using the same rules as the encoder (one source of truth):
 - `x265_aspect(...)` raises (reserved idc, a 0 term): "a pixel shape statement the encoder cannot write";
@@ -134,7 +134,7 @@ fault) and data found only while copying; those keep today's behaviour (fall bac
 
 ## 5. Work package WP-SAR (build: Sonnet, Medium effort; review: Opus, High effort)
 
-Files: `src/lossless.py`, `src/remux_helper.py` (`recompression_forecast` only), `tests/test_lossless.py`, a new
+Files: `src/engine/lossless.py`, `src/engine/remux_helper.py` (`recompression_forecast` only), `tests/test_lossless.py`, a new
 decision file, `docs/USER_GUIDE.md` only if it describes when an exact start falls back (check; change only if untrue).
 
 Steps: implement section 3 and section 4 as written; keep every existing check.
@@ -177,7 +177,7 @@ the only equivalence is "not stated" = "unspecified" (H.265 E.3.1). A statement 
 join check from the headers, before the join, and the person agrees to the keyframe start or cancels.
 **Rules out:** rounding the pixel shape; comparing it through FFprobe's text or the container's value; reading the
 whole file to learn one keyframe's shape.
-**Where:** `src/lossless.py`, `recompression_forecast` in `src/remux_helper.py`; `tests/test_lossless.py`.
+**Where:** `src/engine/lossless.py`, `recompression_forecast` in `src/engine/remux_helper.py`; `tests/test_lossless.py`.
 **Supersedes:** nothing (refines how #215 point 3 is met).
 **Issue:** (new issue)
 

@@ -83,6 +83,12 @@ if [[ -e "$app/Contents/MacOS/ffmpeg-fdk" || -e "$app/Contents/MacOS/ffprobe-fdk
     print -u2 "This app contains the FDK AAC encoder and may not be distributed. No DMG is made."
     exit 1
 fi
+# libdvdcss (the DVD decryption library, D-508) is built INTO the private ffmpeg-fdk, so the app is refused when a file is named after it, or when any program or library in the app holds its code (the function name dvdcss_open).
+if [[ -n "$(/usr/bin/find "$app" -iname '*libdvdcss*' -print -quit 2>/dev/null)" ]] \
+   || /usr/bin/grep -rqa -e 'dvdcss_open' "$app/Contents/MacOS" "$app/Contents/Frameworks" 2>/dev/null; then
+    print -u2 "This app contains libdvdcss (DVD decryption) and may not be distributed. No DMG is made."
+    exit 1
+fi
 # Same for the output folder.
 outdir=${outdir:a}
 # Safety rule: this script never writes into /Applications (the DMG only links to it).
@@ -339,6 +345,35 @@ if [[ -e "$app/Contents/MacOS/ImagePrepare" ]]; then
     # `fail` stops the run with the given message when the helper is missing or not executable.
     [[ -x "$inside/Contents/MacOS/ImagePrepare" ]] || fail "ImagePrepare is missing"
 fi
+# The helper programs built into the app (#712): whichever the source app has, the copy in the DMG must have, executable.
+for shipped_helper in hdr_measure pgs_states pgs_ocr pgs_images; do
+    # Only the ones the source app has are asked for (pgs_images is optional).
+    if [[ -e "$app/Contents/MacOS/$shipped_helper" ]]; then
+        [[ -x "$inside/Contents/MacOS/$shipped_helper" ]] || fail "$shipped_helper is missing"
+    fi
+done
+# The Live Activity add-on (D-440, D-441) is optional. When the packaged app has it, the copy in the DMG must have it too, with the
+# same version and build number as the app (A18); when the app has none, nothing is asked.
+live_appex="Contents/PlugIns/MeedyaMuxerLiveActivity.appex"
+if [[ -e "$app/$live_appex" ]]; then
+    # The add-on must be in the image.
+    [[ -d "$inside/$live_appex" ]] || fail "the Live Activity add-on is missing"
+    # Its version and build number, read from its own Info.plist inside the DMG.
+    live_version=$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$inside/$live_appex/Contents/Info.plist" 2>/dev/null || true)
+    # The add-on's build number.
+    live_build=$(/usr/libexec/PlistBuddy -c 'Print CFBundleVersion' "$inside/$live_appex/Contents/Info.plist" 2>/dev/null || true)
+    # Both must equal the app's.
+    [[ "$live_version" == "$version" && "$live_build" == "$build" ]] \
+        || fail "the Live Activity add-on's version differs from the app (add-on: $live_version build $live_build)"
+    # Its bundle id must be the add-on's own (D-443), or the system would not treat it as the Live Activity add-on.
+    live_id=$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$inside/$live_appex/Contents/Info.plist" 2>/dev/null || true)
+    # Anything else is refused.
+    [[ "$live_id" == com.MeedyaSuite.MeedyaMuxer.LiveActivity ]] || fail "the Live Activity add-on has the wrong bundle id (${live_id:-none})"
+    # It must still be sandboxed (D-443): a re-signing without its entitlements file strips the sandbox, and macOS would very likely refuse to load it.
+    live_entitlements=$(/usr/bin/codesign -d --entitlements :- "$inside/$live_appex" 2>/dev/null || true)
+    # The entitlements must name the app sandbox and set it to true.
+    [[ "$live_entitlements" == *com.apple.security.app-sandbox*"<true/>"* ]] || fail "the Live Activity add-on is not sandboxed (its sandbox entitlement is missing)"
+fi
 # Gatekeeper verdict line for the app inside, for the record.
 inside_spctl=""
 # Apple-side checks of the inner app; skipped in test mode.
@@ -347,6 +382,10 @@ if [[ "$skip" == false ]]; then
     /usr/bin/codesign --verify --deep --strict "$inside" || fail "codesign --verify --deep --strict failed"
     # The app inside must still carry its ticket.
     /usr/bin/xcrun stapler validate "$inside" >/dev/null || fail "the app inside is not stapled"
+    # The Live Activity add-on, when present, must be signed validly (it was signed before the app, so the app's seal covers it).
+    if [[ -e "$app/$live_appex" ]]; then
+        /usr/bin/codesign --verify --strict "$inside/$live_appex" || fail "the Live Activity add-on is not signed validly"
+    fi
     # Gatekeeper's assessment of the app as an executable.
     inside_assessment=$(/usr/sbin/spctl --assess --type execute -vv "$inside" 2>&1 || true)
     # Show the app's assessment.

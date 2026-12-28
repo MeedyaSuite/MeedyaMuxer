@@ -1,6 +1,6 @@
 # Every shared .meedyameta test vector gives its expected outcome and reason, plus matching, fingerprints and display escapes (#408, D-252).
 # Copyright © 2026 MWBM Partners. All rights reserved.
-"""Reads tests/vectors/meedyameta/index.json (written by make_vectors.py) and checks src/meedyameta.py against it.
+"""Reads tests/vectors/meedyameta/index.json (written by make_vectors.py) and checks src/engine/meedyameta.py against it.
 
 The vectors are the common ground for every MeedyaSuite reader (D-252), so this test must pass for exactly the outcomes
 and reason codes the index states. No network, no tool and no write: the reader only opens files for reading."""
@@ -18,7 +18,7 @@ import tempfile
 import unittest
 
 # The worker modules live in src/.
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src' / 'engine'))
 # The reader under test.
 import meedyameta as reader
 
@@ -107,7 +107,7 @@ class StoredVectors(unittest.TestCase):
     # specification copy have drifted apart.
     def test_schema_copy_next_to_the_reader_equals_the_specification_copy(self):
         # The copy the app bundle carries.
-        shipped = (ROOT / 'src' / 'meedyameta.schema.json').read_bytes()
+        shipped = (ROOT / 'src' / 'engine' / 'meedyameta.schema.json').read_bytes()
         # The copy in the specification folder.
         spec = (ROOT / 'docs' / 'specs' / 'meedyameta.schema.json').read_bytes()
         # Byte for byte equal.

@@ -10,3 +10,4 @@
 **Refines:** [D-131](131-one-bounded-reader-for-picture-files-what-is-kept-byte-for-byte-and-what-is-converted-location-removed-by-default-and-covers-kept-in-flac-and-ogg.md); follows [D-129](129-picture-size-limits-5000-for-cover-art-and-2160-for-chapter-pictures-on-the-longest-side-settings-only-lower-them-and-header-first-safety-limits.md).
 **Supersedes:** none.
 **Superseded in part by:** [D-376](376-artwork-is-always-the-biggest-available-never-a-small-copy-it-is-embedded-too-and-a-new-lookup-replaces-earlier-sidecar-artwork.md) (the small-picture fall-back and "an existing season picture is kept").
+**Refined by:** D-553

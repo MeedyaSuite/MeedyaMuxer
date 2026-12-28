@@ -16,7 +16,7 @@ import unittest
 from unittest.mock import patch
 
 # Put the project's src folder first on the import path so remux_helper is found.
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src' / 'engine'))
 # Put the tests folder on the path so the shared media_fixtures helper is found.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 # Helper that finds FFmpeg and builds small generated video clips for tests.

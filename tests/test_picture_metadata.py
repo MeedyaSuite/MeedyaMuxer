@@ -28,7 +28,7 @@ import unittest
 from unittest.mock import patch
 
 # Put src/ on the import path for the worker modules.
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src' / 'engine'))
 # Put tests/ on the import path for the shared helpers.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 # lossless holds the picture metadata copy code under test (sei_messages, copied_units, DOLBY_COPY and so on).

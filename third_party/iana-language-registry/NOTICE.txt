@@ -1,7 +1,7 @@
 IANA Language Subtag Registry, included in MeedyaMuxer
 =====================================================
 
-The file src/language-subtag-registry.txt is a verbatim copy of the IANA Language Subtag Registry
+The file src/engine/language-subtag-registry.txt is a verbatim copy of the IANA Language Subtag Registry
 (https://www.iana.org/assignments/language-subtag-registry/language-subtag-registry), the official list of every
 language, script, region and variant that a BCP 47 language tag (RFC 5646) may use. Its first line, File-Date, says
 which version the app carries; tools/update_language_registry.py refreshes it by hand at a release step.
@@ -12,5 +12,5 @@ may have are subject to the Creative Commons CC0 1.0 dedication
 (https://www.iana.org/help/licensing-terms, statement of 10 November 2021). Checked on 3 December 2026 by reading
 both pages. No notice has to travel with the file; this one records where it came from.
 
-src/iso-639-2.txt lists the ISO 639-2 codes, as printed by MKVToolNix's `mkvmerge --list-languages`. They are
+src/engine/iso-639-2.txt lists the ISO 639-2 codes, as printed by MKVToolNix's `mkvmerge --list-languages`. They are
 facts of a public standard.

@@ -1,10 +1,10 @@
 // Hosts the Settings window shell in windows that are never shown, and measures it (D-180).
 // Copyright © 2026 MWBM Partners. All rights reserved.
 
-// Built by tests/test_settings_layout.py with src/SettingsLayout.swift. Nothing is ordered front. Optional first
+// Built by tests/test_settings_layout.py with src/apple/SettingsLayout.swift. Nothing is ordered front. Optional first
 // argument: a folder to save a picture of each section's page there.
 
-// Why Swift: the Settings window (a sidebar of sections and a page for each) is SwiftUI code in src/SettingsLayout.swift
+// Why Swift: the Settings window (a sidebar of sections and a page for each) is SwiftUI code in src/apple/SettingsLayout.swift
 // (D-180). Its size rules (opening size, smallest size, scrolling of tall pages, no content wider than the page) can only
 // be measured by laying it out. This program hosts the real shell in unshown windows with made-up pages that hold the
 // hardest content the real pages have. test_settings_layout.py compiles and runs it and reads "FAIL:" and "MEASURED" lines.

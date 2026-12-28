@@ -20,7 +20,7 @@ import unittest  # The test framework.
 # The repository folder, and the worker's source folder (not a package, so it goes on the import path).
 ROOT = Path(__file__).resolve().parents[1]
 # Put src/ first on the import path so the worker imports from the repository.
-sys.path.insert(0, str(ROOT / 'src'))
+sys.path.insert(0, str(ROOT / 'src' / 'engine'))
 import remux_helper as worker  # The worker.
 
 # The program that makes the test clips; None when missing, which skips the clip tests.
@@ -149,7 +149,7 @@ class WiringTests(unittest.TestCase):
     # The queue reads only a true value of the job field and passes it to the remux.
     def test_worker_reads_the_setting(self):
         # The worker source.
-        text = (ROOT / 'src' / 'remux_helper.py').read_text(encoding='utf-8')
+        text = (ROOT / 'src' / 'engine' / 'remux_helper.py').read_text(encoding='utf-8')
         # Both the plan and the remux use the field.
         self.assertIn("job.get('replace_stereo_dolby') is True", text)
         # The remux passes the value on under a different name.
@@ -160,7 +160,7 @@ class WiringTests(unittest.TestCase):
     # The app has the setting off by default and sends it in the job.
     def test_app_sends_the_setting(self):
         # The app source.
-        text = (ROOT / 'src' / 'MacRemuxHelperApp.swift').read_text(encoding='utf-8')
+        text = (ROOT / 'src' / 'apple' / 'MacRemuxHelperApp.swift').read_text(encoding='utf-8')
         # Off by default, in Settings, and in the job.
         self.assertIn('private var replaceStereoDolby = false', text)
         # The label the user sees in Settings.

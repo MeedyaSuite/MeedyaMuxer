@@ -2,7 +2,7 @@
 # Copyright © 2026 MWBM Partners. All rights reserved.
 # Test framework: https://docs.python.org/3/library/unittest.html
 """Generated pictures (ImageMagick) and generated clips (FFmpeg) only. The cover rules are called directly; the picture helper is
-compiled from src/image_prepare.swift. Skipped without ImageMagick, the Swift compiler or FFmpeg."""
+compiled from src/apple/image_prepare.swift. Skipped without ImageMagick, the Swift compiler or FFmpeg."""
 # Path builds file paths.
 from pathlib import Path
 # subprocess runs FFmpeg.
@@ -16,7 +16,7 @@ import unittest
 from unittest import mock
 
 # The worker source folder is not a package, so add it to the import path first.
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src' / 'engine'))
 # The tests folder holds the shared fixture modules.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 # Tool paths.

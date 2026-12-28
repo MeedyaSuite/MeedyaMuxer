@@ -10,6 +10,9 @@ set -eu
 repo=${0:A:h}
 # Folder holding the Python, Swift and C sources that are copied or compiled into the app.
 sources="$repo/src"
+# The Swift app, the Mac helper programs, entitlements and icons live in src/apple; the Python worker, its C files and shared data live in src/engine (D-440, docs/LAYOUT.md).
+apple_src="$sources/apple"
+engine_src="$sources/engine"
 # Where an ordinary local build is written.
 default_destination="$repo/build/MeedyaMuxer.app"
 # Where a release build is written before it is zipped and turned into a DMG.
@@ -79,7 +82,7 @@ if [[ "${1:-}" == --release ]]; then
     # The bundled language registry's date is printed; one over 180 days old is a reminder to run
     # tools/update_language_registry.py (the build never downloads anything).
     # Read the date from the first line ('File-Date: ...') of the bundled IANA language registry; sed -n with 'p' prints only that line.
-    registry_date=$(/usr/bin/sed -n '1s/^File-Date: //p' "$sources/language-subtag-registry.txt")
+    registry_date=$(/usr/bin/sed -n '1s/^File-Date: //p' "$engine_src/language-subtag-registry.txt")
     # Show the registry date in the build output.
     print "Language registry (IANA) File-Date: ${registry_date:-unknown}"
     # Convert the date to seconds since 1970 with BSD date (-j: do not set the clock, -f: input format); 0 if it cannot be read.
@@ -549,6 +552,11 @@ if [[ "$release_build" == false ]]; then
         fdk_binary="$fdk_build/ffmpeg-fdk"
         # Its licences.
         fdk_licenses="$fdk_build/FDK Licenses"
+    # The full private Plus FFmpeg pair (every component, licence-restricted ones too; tools/build-plus-ffmpeg.zsh, D-499) when it has been built.
+    # Only the Plus copy and local builds reach this; the standard app never gets it (D-436, D-117).
+    elif [[ -x "$repo/build/tool-builds/plus-ffmpeg-full/bin/ffmpeg-fdk" && -x "$repo/build/tool-builds/plus-ffmpeg-full/bin/ffprobe-fdk" && -d "$repo/build/tool-builds/plus-ffmpeg-full/FDK Licenses" ]]; then
+        fdk_binary="$repo/build/tool-builds/plus-ffmpeg-full/bin/ffmpeg-fdk"
+        fdk_licenses="$repo/build/tool-builds/plus-ffmpeg-full/FDK Licenses"
     # The copy of the FDK build kept for this purpose.
     elif [[ -x "$repo/build/tool-builds/fdk/ffmpeg-fdk" ]]; then
         fdk_binary="$repo/build/tool-builds/fdk/ffmpeg-fdk"
@@ -597,11 +605,26 @@ if [[ "$release_build" == false ]]; then
     fi
     # Copy the licence folder.
     cp -R "$fdk_licenses" "$bundle/Contents/Resources/"
+    # D-508: the Plus copy ALWAYS carries libdvdcss (linked into ffmpeg-fdk, with its licence file in the licence folder). An FFmpeg without it is refused.
+    if ! /usr/bin/grep -qa -e 'dvdcss_open' "$fdk_binary" || [[ ! -f "$bundle/Contents/Resources/FDK Licenses/libdvdcss-COPYING-GPLv2.txt" ]]; then
+        # Explain the refusal.
+        print -u2 'The private FFmpeg has no libdvdcss (D-508). Rebuild it with tools/build-plus-ffmpeg.zsh.'
+        # Abort.
+        exit 1
+    fi
 fi
 # Copy the worker and its helper scripts into the app’s resource directory.
 # Brace expansion: copy every listed worker, data and helper file into the app's resources. A file missing from this list is missing from the built app, so a new module must be added here.
-cp "$sources"/{remux_helper.py,two_view_copy.py,audio_flags.py,audio_reencode.py,flac_streaminfo.py,mp4_audio_boxes.py,dts_variant.py,stereo_kind.py,meedyameta_fields.py,iamf_create.py,pgs_sets.py,remux_trim.py,trim_attachments.py,caption_tracks.py,catalog_lookup.py,music_catalog.py,embedded_captions.py,flac_removal.py,library_metadata.py,video_preservation.py,hdr_metadata.py,trickplay.py,media_analysis.py,job_control.py,file_claims.py,leftovers.py,audio_export.py,plain_copy.py,properties_model.py,properties_read.py,properties_ours.py,inventory.py,job_progress.py,check_steps.py,packet_memory.py,quick_check.py,join_space.py,output_names.py,loss_items.py,recording_details.py,ffmpeg_choice.py,exact_starts.py,exact_sections.py,mp4_edits.py,web_optimised.py,chapters.py,ordered_editions.py,edition_filter.py,chapter_files.py,chapter_signals.py,chapter_summary.py,chapter_suggest.py,chapter_save.py,chapter_sound.py,chapter_mp4.py,chapter_pictures.py,meedyameta.py,meedyameta_write.py,meedyameta_sidecar.py,meedyameta.schema.json,image_rules.py,svg_clean.py,lead_in_checks.py,lossless.py,matroska_details.py,matroska_keep.py,auro_detect.py,picture_shapes.py,ts_segments.py,safe_xml.py,damaged_input.py,broadcast_guide.py,compact_flac.c,pgs_images.c,pgs_ocr.swift,ocr_corrections.py,ocr_corrections.json,language-names.txt,language_tags.py,language-subtag-registry.txt,iso-639-2.txt} \
+cp "$engine_src"/{remux_helper.py,disc_common.py,disc_bluray.py,disc_dvd.py,disc_save.py,disc_custom_path.py,two_view_copy.py,audio_flags.py,audio_reencode.py,flac_streaminfo.py,mp4_audio_boxes.py,dts_variant.py,stereo_kind.py,meedyameta_fields.py,iamf_create.py,pgs_sets.py,remux_trim.py,trim_attachments.py,caption_tracks.py,catalog_lookup.py,music_catalog.py,embedded_captions.py,flac_removal.py,library_metadata.py,subtitle_files.py,video_preservation.py,hdr_metadata.py,shipped_helpers.py,hdr_measure.py,trickplay.py,media_analysis.py,job_control.py,file_claims.py,leftovers.py,audio_export.py,plain_copy.py,properties_model.py,properties_read.py,properties_ours.py,inventory.py,job_progress.py,check_steps.py,packet_memory.py,quick_check.py,join_space.py,output_names.py,loss_items.py,recording_details.py,ffmpeg_choice.py,exact_starts.py,exact_sections.py,mp4_edits.py,web_optimised.py,chapters.py,ordered_editions.py,edition_filter.py,chapter_files.py,chapter_signals.py,letterbox.py,display_section.py,display_signals.py,display_write.py,afd.py,dv_level5.py,chapter_summary.py,chapter_suggest.py,chapter_save.py,chapter_sound.py,chapter_mp4.py,chapter_pictures.py,meedyameta.py,meedyameta_write.py,meedyameta_sidecar.py,meedyameta.schema.json,image_rules.py,svg_clean.py,lead_in_checks.py,lossless.py,matroska_details.py,matroska_keep.py,auro_detect.py,picture_shapes.py,ts_segments.py,safe_xml.py,damaged_input.py,input_format.py,broadcast_guide.py,compact_flac.c,pgs_images.c,pgs_states.c,singalong.py,singalong_step.py,ocr_corrections.py,ocr_corrections.json,language-names.txt,language_tags.py,language-subtag-registry.txt,iso-639-2.txt} \
     "$bundle/Contents/Resources/"
+# The brightness measuring for measured HDR10+ and Dolby Vision 8.1 (H5, H6): the Python rules and the C program the worker compiles when it first needs it (like pgs_states.c).
+cp "$engine_src"/{hdr_measure.py,hdr_measure.c} "$bundle/Contents/Resources/"
+# pgs_ocr.swift is Apple-only source (it uses Vision) but the worker compiles it from beside itself, so it is copied flat into the same folder.
+cp "$apple_src/pgs_ocr.swift" "$bundle/Contents/Resources/"
+# The self-contained subtitle writer package (D-449): copied as a folder beside the worker, without its tests or caches.
+rm -rf "$bundle/Contents/Resources/subtitle_writer"
+cp -R "$engine_src/subtitle_writer" "$bundle/Contents/Resources/subtitle_writer"
+rm -rf "$bundle/Contents/Resources/subtitle_writer/tests" "$bundle/Contents/Resources/subtitle_writer/__pycache__"
 # Credit and licences for the Auro-3D detection code that auro_detect.py was rewritten from.
 # Create the notices folder.
 mkdir -p "$bundle/Contents/Resources/Auro-3D Detection Notices"
@@ -618,7 +641,7 @@ mkdir -p "$bundle/Contents/Resources/Language Registry Notices"
 # Copy the notice.
 cp "$sources/../third_party/iana-language-registry/NOTICE.txt" "$bundle/Contents/Resources/Language Registry Notices/"
 # The text the standard About window shows by itself (D-409).
-cp "$sources/Credits.html" "$bundle/Contents/Resources/Credits.html"
+cp "$apple_src/Credits.html" "$bundle/Contents/Resources/Credits.html"
 # The in-app guide is the repository's user guide.
 # Copy the guide.
 cp "$sources/../docs/USER_GUIDE.md" "$bundle/Contents/Resources/"
@@ -630,16 +653,37 @@ if ! command -v rsvg-convert >/dev/null; then
     exit 1
 fi
 # The icon's source picture.
-icon_source="$sources/MeedyaMuxer.svg"
+icon_source="$apple_src/MeedyaMuxer.svg"
 # Build the .icns icon file from the SVG.
-/usr/bin/python3 "$sources/build_app_icon.py" "$icon_source" "$bundle/Contents/Resources/MeedyaMuxer.icns"
+/usr/bin/python3 "$apple_src/build_app_icon.py" "$icon_source" "$bundle/Contents/Resources/MeedyaMuxer.icns"
 # Also ship the SVG itself.
 cp "$icon_source" "$bundle/Contents/Resources/"
 # Render the TMDB logo to a 192 pixel wide PNG for the About/credits screen.
-rsvg-convert -w 192 "$sources/TMDB-Approved.svg" -o "$bundle/Contents/Resources/TMDB-Approved.png"
+rsvg-convert -w 192 "$apple_src/TMDB-Approved.svg" -o "$bundle/Contents/Resources/TMDB-Approved.png"
 # Use a UTC timestamp so the app title and logs identify the exact build.
 # UTC date and time, written into Info.plist as MacRemuxBuildID. NOTE: this is a timestamp, separate from CFBundleVersion (the build number); A18 says the shown number must be the build number, not a timestamp.
 build_id=$(/bin/date -u +%Y%m%d-%H%M%S)
+# The build number and version, typed by hand for each release (A18: the number only counts up). The Live Activity add-on uses the same two values.
+app_build=101
+app_version=0.38.0
+# The Live Activity gate (D-440, D-441, D-443): decided BEFORE the app is compiled, because the app's own Swift files only use ActivityKit
+# when the SDK has it for the Mac (27.3 or newer). Older SDKs list ActivityKit but mark every type unavailable on macOS.
+# The installed SDK's version, for example 27.3; empty when xcrun cannot say (then the add-on is simply left out).
+live_sdk=$(/usr/bin/xcrun --show-sdk-version 2>/dev/null || true)
+# True only when that SDK is 27.3 or newer; sort -V orders version numbers and the oldest comes first. A failed lookup counts as "not included".
+live_activity_included=false
+if [[ -n "$live_sdk" && "$(printf '%s\n27.3\n' "$live_sdk" | /usr/bin/sort -V | /usr/bin/head -n 1)" == 27.3 ]]; then
+    live_activity_included=true
+fi
+# Extra compiler words for the app, and the app plist's Live Activity key: both stay empty unless the add-on is included.
+live_app_flags=()
+live_plist_key=""
+if [[ "$live_activity_included" == true ]]; then
+    # The flag turns the ActivityKit code on; ActivityKit is linked weakly so the app still starts on macOS 13.
+    live_app_flags=(-D MEEDYA_LIVE_ACTIVITY -Xlinker -weak_framework -Xlinker ActivityKit)
+    # The app says it supports Live Activities only when the add-on is in the bundle.
+    live_plist_key="<key>NSSupportsLiveActivities</key><true/>"
+fi
 # Write Info.plist from a here-document. It is unquoted, so $build_id is expanded. (No comments can go inside it.) CFBundleVersion and CFBundleShortVersionString are typed by hand for each release.
 cat > "$bundle/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
@@ -652,8 +696,8 @@ cat > "$bundle/Contents/Info.plist" <<PLIST
     <key>CFBundleExecutable</key><string>MeedyaMuxer</string>
     <key>CFBundleIconFile</key><string>MeedyaMuxer.icns</string>
     <key>CFBundlePackageType</key><string>APPL</string>
-    <key>CFBundleVersion</key><string>87</string>
-    <key>CFBundleShortVersionString</key><string>0.36.0</string>
+    <key>CFBundleVersion</key><string>$app_build</string>
+    <key>CFBundleShortVersionString</key><string>$app_version</string>
     <key>MacRemuxBuildID</key><string>$build_id</string>
     <key>MeedyaTakesCopySlot</key><true/>
     <key>CFBundleDocumentTypes</key>
@@ -665,8 +709,16 @@ cat > "$bundle/Contents/Info.plist" <<PLIST
             <key>CFBundleTypeExtensions</key>
             <array><string>mkv</string><string>mp4</string><string>m4v</string><string>mov</string><string>mk3d</string><string>webm</string><string>ogv</string><string>mpg</string><string>mpeg</string><string>vob</string><string>ts</string><string>m2ts</string><string>mts</string><string>avi</string><string>wmv</string><string>asf</string><string>flv</string><string>3gp</string><string>3g2</string><string>mxf</string><string>h264</string><string>264</string><string>avc</string><string>h265</string><string>265</string><string>hevc</string><string>m2v</string><string>m1v</string><string>m4a</string><string>m4b</string><string>qta</string><string>mka</string><string>weba</string><string>mp3</string><string>mp2</string><string>mpa</string><string>aac</string><string>ac3</string><string>eac3</string><string>ec3</string><string>ac4</string><string>dts</string><string>dtshd</string><string>thd</string><string>truehd</string><string>mlp</string><string>flac</string><string>wav</string><string>aif</string><string>aiff</string><string>caf</string><string>wma</string><string>ogg</string><string>oga</string><string>opus</string><string>vorbis</string><string>tta</string><string>w64</string><string>rf64</string><string>bwf</string><string>m2t</string><string>tp</string><string>trp</string><string>evo</string><string>evob</string><string>mod</string><string>tod</string><string>vro</string><string>wtv</string><string>f4v</string><string>divx</string><string>dv</string><string>nut</string><string>ivf</string><string>obu</string><string>av1</string></array>
         </dict>
+        <dict>
+            <key>CFBundleTypeName</key><string>Disc image</string>
+            <key>CFBundleTypeRole</key><string>Viewer</string>
+            <key>LSHandlerRank</key><string>Alternate</string>
+            <key>CFBundleTypeExtensions</key>
+            <array><string>iso</string></array>
+        </dict>
     </array>
     <key>LSMinimumSystemVersion</key><string>13.0</string>
+    $live_plist_key
     <key>NSHighResolutionCapable</key><true/>
     <key>NSAppleEventsUsageDescription</key><string>MeedyaMuxer asks System Events to put the Mac to sleep, restart it or shut it down when every queued job has finished, only if you chose that in Settings.</string>
 </dict>
@@ -677,31 +729,106 @@ PLIST
 /usr/bin/xcrun swiftc -parse-as-library -swift-version 5 -O \
     -target "$(/usr/bin/uname -m)-apple-macos13.0" \
     -module-cache-path "$scratch/cache" \
-    "$sources/MacRemuxHelperApp.swift" "$sources/CatalogSettings.swift" "$sources/FFmpegSide.swift" "$sources/LanguageSuggestionField.swift" "$sources/CatalogChoices.swift" "$sources/CatalogQuestion.swift" "$sources/AppIdentity.swift" "$sources/InstanceSlots.swift" "$sources/FileClaims.swift" "$sources/TrimPlayer.swift" "$sources/HelpGuide.swift" "$sources/LossNotice.swift" "$sources/CompanionPlans.swift" "$sources/OptionApplicability.swift" "$sources/TrimUnitSwitch.swift" "$sources/StereoChoice.swift" "$sources/ChapterModel.swift" "$sources/ChapterPlayer.swift" "$sources/ChapterEditor.swift" "$sources/EditionFilterSheet.swift" "$sources/SuggestChaptersSheet.swift" "$sources/ChapterWorkerStream.swift" "$sources/ChapterPictures.swift" "$sources/ResizableSheet.swift" "$sources/SettingsStore.swift" "$sources/PaneSplit.swift" "$sources/InstallPlace.swift" "$sources/OutputName.swift" "$sources/OutputNameViews.swift" "$sources/ProgressEstimate.swift" "$sources/AnalysisProgress.swift" "$sources/QueueProgress.swift" "$sources/QueueJobs.swift" "$sources/QueueStore.swift" "$sources/TimeMachineDrive.swift" "$sources/MetadataMarks.swift" "$sources/ProgressViews.swift" "$sources/OutputPump.swift" "$sources/WorkerText.swift" "$sources/CompletionAction.swift" "$sources/PropertiesModel.swift" "$sources/PropertiesView.swift" "$sources/PropertiesReading.swift" "$sources/FormatBadge.swift" "$sources/PropertiesTextView.swift" "$sources/SettingsLayout.swift" "$sources/MainWindowLayout.swift" "$sources/AudioReencodeViews.swift" -o "$bundle/Contents/MacOS/MeedyaMuxer"
+    "$apple_src/MacRemuxHelperApp.swift" "$apple_src/CatalogSettings.swift" "$apple_src/FFmpegSide.swift" "$apple_src/LanguageSuggestionField.swift" "$apple_src/CatalogChoices.swift" "$apple_src/CatalogQuestion.swift" "$apple_src/AppIdentity.swift" "$apple_src/InstanceSlots.swift" "$apple_src/FileClaims.swift" "$apple_src/TrimPlayer.swift" "$apple_src/HelpGuide.swift" "$apple_src/LossNotice.swift" "$apple_src/CompanionPlans.swift" "$apple_src/OptionApplicability.swift" "$apple_src/TrimUnitSwitch.swift" "$apple_src/StereoChoice.swift" "$apple_src/JoinAudioChoice.swift" "$apple_src/JoinSoundDrift.swift" "$apple_src/ChapterModel.swift" "$apple_src/ChapterPlayer.swift" "$apple_src/ChapterEditor.swift" "$apple_src/EditionFilterSheet.swift" "$apple_src/SuggestChaptersSheet.swift" "$apple_src/BlackBarsInVideoSheet.swift" "$apple_src/ChapterWorkerStream.swift" "$apple_src/ChapterPictures.swift" "$apple_src/ResizableSheet.swift" "$apple_src/SettingsStore.swift" "$apple_src/PaneSplit.swift" "$apple_src/InstallPlace.swift" "$apple_src/OutputName.swift" "$apple_src/OutputNameViews.swift" "$apple_src/ProgressEstimate.swift" "$apple_src/AnalysisProgress.swift" "$apple_src/QueueProgress.swift" "$apple_src/QueueJobs.swift" "$apple_src/QueueStore.swift" "$apple_src/TimeMachineDrive.swift" "$apple_src/MetadataMarks.swift" "$apple_src/ProgressViews.swift" "$apple_src/OutputPump.swift" "$apple_src/WorkerText.swift" "$apple_src/CompletionAction.swift" "$apple_src/PropertiesModel.swift" "$apple_src/PropertiesView.swift" "$apple_src/PropertiesReading.swift" "$apple_src/FormatBadge.swift" "$apple_src/PropertiesTextView.swift" "$apple_src/SettingsLayout.swift" "$apple_src/MainWindowLayout.swift" "$apple_src/AudioReencodeViews.swift" "$apple_src/LiveActivityState.swift" "$apple_src/LiveActivityAttributes.swift" "$apple_src/LiveActivityBridge.swift" "$apple_src/DiscModel.swift" "$apple_src/DiscEngine.swift" "$apple_src/DiscSheetModel.swift" "$apple_src/DiscSheet.swift" "$apple_src/DiscScenePicker.swift" "$apple_src/QueueOptions.swift" "$apple_src/QueueInspection.swift" "$apple_src/HDRToggles.swift" "$apple_src/OptionControls.swift" "$apple_src/FileOptionsEditor.swift" "$apple_src/InputFileRow.swift" "$apple_src/QueuePane.swift" "$apple_src/OptionResolver.swift" "$apple_src/OptionDefaults.swift" "$apple_src/OptionGroups.swift" "$apple_src/FileReadiness.swift" "$apple_src/OptionText.swift" "$apple_src/HDROptions.swift" "$apple_src/OptionColumns.swift" "$apple_src/DroppedFiles.swift" "$apple_src/InputRowParts.swift" "$apple_src/ListUndo.swift" "$apple_src/JoinChecking.swift" "$apple_src/ClipLengths.swift" "$apple_src/TrimText.swift" "$apple_src/JoinRefusal.swift" "$apple_src/JoinAlerts.swift" "$apple_src/JoinReview.swift" "$apple_src/JoinReviewBuilder.swift" "$apple_src/JoinReviewWindow.swift" "$apple_src/KeptPart.swift" "$apple_src/JoinClipRows.swift" "$apple_src/RunLogText.swift" "$apple_src/RunLogDock.swift" "$apple_src/JoinReviewLayout.swift" "$apple_src/EngineLines.swift" "$apple_src/EngineCall.swift" "$apple_src/CoverRules.swift" "$apple_src/CoverPicture.swift" "$apple_src/LookUpModel.swift" "$apple_src/LookUpSession.swift" "$apple_src/LookUpWindow.swift" "${live_app_flags[@]}" -o "$bundle/Contents/MacOS/MeedyaMuxer"
 # Compile TrashOriginal, the separate helper that moves a file to the Trash.
 /usr/bin/xcrun swiftc -swift-version 5 -O \
     -target "$(/usr/bin/uname -m)-apple-macos13.0" \
     -module-cache-path "$scratch/cache" \
-    "$sources/TrashOriginal.swift" -o "$bundle/Contents/MacOS/TrashOriginal"
+    "$apple_src/TrashOriginal.swift" -o "$bundle/Contents/MacOS/TrashOriginal"
 # Compile AppleAudioCopy, a helper that uses Apple's audio frameworks.
 /usr/bin/xcrun swiftc -parse-as-library -swift-version 5 -O \
     -target "$(/usr/bin/uname -m)-apple-macos13.0" \
     -module-cache-path "$scratch/cache" \
-    "$sources/AppleAudioCopy.swift" -o "$bundle/Contents/MacOS/AppleAudioCopy"
+    "$apple_src/AppleAudioCopy.swift" -o "$bundle/Contents/MacOS/AppleAudioCopy"
 # Compile AppleDecodeCheck, a helper that checks whether Apple can decode a file.
 /usr/bin/xcrun swiftc -parse-as-library -swift-version 5 -O \
     -target "$(/usr/bin/uname -m)-apple-macos13.0" \
     -module-cache-path "$scratch/cache" \
-    "$sources/apple_decode_check.swift" -o "$bundle/Contents/MacOS/AppleDecodeCheck"
+    "$apple_src/apple_decode_check.swift" -o "$bundle/Contents/MacOS/AppleDecodeCheck"
 # The picture helper: reads one picture file in its own process, shrinking it while it decodes (D-131).
 # Compile ImagePrepare (the picture helper described above).
 /usr/bin/xcrun swiftc -parse-as-library -swift-version 5 -O \
     -target "$(/usr/bin/uname -m)-apple-macos13.0" \
     -module-cache-path "$scratch/cache" \
-    "$sources/image_prepare.swift" -o "$bundle/Contents/MacOS/ImagePrepare"
+    "$apple_src/image_prepare.swift" -o "$bundle/Contents/MacOS/ImagePrepare"
+# The helper programs the worker used to compile on the user's Mac (#712): built here, signed below, and found by the worker first
+# (src/engine/shipped_helpers.py). The compile steps in the worker stay as the development fallback. Same CPU as the other helpers.
+# hdr_measure: measures the brightness of each scene (plain C, maths library only).
+/usr/bin/xcrun clang -O2 -target "$(/usr/bin/uname -m)-apple-macos13.0" "$engine_src/hdr_measure.c" -o "$bundle/Contents/MacOS/hdr_measure" -lm
+# pgs_states: reads the pixel colours of a Blu-ray picture subtitle (plain C, maths library only).
+/usr/bin/xcrun clang -O2 -target "$(/usr/bin/uname -m)-apple-macos13.0" "$engine_src/pgs_states.c" -o "$bundle/Contents/MacOS/pgs_states" -lm
+# pgs_ocr: reads the text of a subtitle picture with Apple's Vision framework.
+/usr/bin/xcrun swiftc -swift-version 5 -O -target "$(/usr/bin/uname -m)-apple-macos13.0" -module-cache-path "$scratch/cache" \
+    "$apple_src/pgs_ocr.swift" -o "$bundle/Contents/MacOS/pgs_ocr"
+# pgs_images: turns picture subtitles into PNG files. It uses FFmpeg's libraries and libpng, so it is shipped only when those can be
+# linked in without leaving anything outside macOS itself (a static FFmpeg kit named by MEEDYA_PGS_IMAGES_PKG_CONFIG_PATH, a pkg-config folder).
+# Otherwise it is left out, said so plainly, and the worker compiles it where a compiler exists or refuses as before.
+pgs_images_built=false
+if [[ -n "${MEEDYA_PGS_IMAGES_PKG_CONFIG_PATH:-}" ]]; then
+    pgs_flag_text=$(PKG_CONFIG_PATH="$MEEDYA_PGS_IMAGES_PKG_CONFIG_PATH" /usr/bin/env pkg-config --static --cflags --libs libavformat libavcodec libavutil libpng 2>/dev/null || true)
+    if [[ -n "$pgs_flag_text" ]] \
+        && /usr/bin/xcrun clang -O2 -target "$(/usr/bin/uname -m)-apple-macos13.0" "$engine_src/pgs_images.c" -o "$bundle/Contents/MacOS/pgs_images" ${=pgs_flag_text} 2>/dev/null \
+        && /usr/bin/otool -L "$bundle/Contents/MacOS/pgs_images" | /usr/bin/awk 'NR > 1 && $1 !~ /^\/usr\/lib\// && $1 !~ /^\/System\/Library\// { exit 1 }'; then
+        pgs_images_built=true
+    else
+        /bin/rm -f -- "$bundle/Contents/MacOS/pgs_images"
+        print "NOTE: pgs_images was NOT built into the app (the FFmpeg kit could not be linked cleanly); the worker compiles it where a compiler exists."
+    fi
+else
+    print "NOTE: MEEDYA_PGS_IMAGES_PKG_CONFIG_PATH is not set, so pgs_images is not built into the app; the worker compiles it where a compiler exists."
+fi
+# Where the add-on goes inside the app.
+live_appex="$bundle/Contents/PlugIns/MeedyaMuxerLiveActivity.appex"
+if [[ "$live_activity_included" == true ]]; then
+    # An extension is a small bundle: Contents/MacOS holds its program, Contents/Info.plist describes it.
+    mkdir -p "$live_appex/Contents/MacOS"
+    # Same version and build number as the app (A18). No App Group is used.
+    cat > "$live_appex/Contents/Info.plist" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "https://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
+    <key>CFBundleDevelopmentRegion</key><string>en</string>
+    <key>CFBundleSupportedPlatforms</key><array><string>MacOSX</string></array>
+    <key>CFBundleDisplayName</key><string>MeedyaMuxer Live Activity</string>
+    <key>CFBundleName</key><string>MeedyaMuxerLiveActivity</string>
+    <key>CFBundleIdentifier</key><string>com.MeedyaSuite.MeedyaMuxer.LiveActivity</string>
+    <key>CFBundleExecutable</key><string>MeedyaMuxerLiveActivity</string>
+    <key>CFBundlePackageType</key><string>XPC!</string>
+    <key>CFBundleVersion</key><string>$app_build</string>
+    <key>CFBundleShortVersionString</key><string>$app_version</string>
+    <key>LSMinimumSystemVersion</key><string>27.3</string>
+    <key>NSExtension</key>
+    <dict>
+        <key>NSExtensionPointIdentifier</key><string>com.apple.widgetkit-extension</string>
+    </dict>
+</dict>
+</plist>
+PLIST
+    # Compile the add-on as an app extension (-application-extension); its entry point is the system's extension loader.
+    /usr/bin/xcrun swiftc -parse-as-library -application-extension -swift-version 5 -O \
+        -target "$(/usr/bin/uname -m)-apple-macos27.3" \
+        -module-cache-path "$scratch/cache" \
+        -D MEEDYA_LIVE_ACTIVITY -Xlinker -e -Xlinker _NSExtensionMain \
+        "$apple_src/LiveActivityState.swift" "$apple_src/LiveActivityAttributes.swift" "$apple_src/LiveActivityWidget.swift" \
+        -o "$live_appex/Contents/MacOS/MeedyaMuxerLiveActivity"
+    # Sign the add-on first, sandboxed, with the same options as the other programs; the app is signed after it.
+    "${sign[@]}" --force --entitlements "$apple_src/MeedyaMuxerLiveActivity.entitlements" "$live_appex"
+else
+    # Say so plainly, so nobody thinks the build has the feature.
+    print "Live Activity not included: the installed SDK (${live_sdk:-unknown}) is older than 27.3."
+fi
 # Sign each helper. The main program is signed with the whole bundle below.
 "${sign[@]}" --force "$bundle/Contents/MacOS/AppleDecodeCheck"
 "${sign[@]}" --force "$bundle/Contents/MacOS/ImagePrepare"
+# The helpers made above (#712), signed with the hardened runtime like the others.
+for shipped_helper in hdr_measure pgs_states pgs_ocr pgs_images; do
+    # pgs_images exists only when it could be built.
+    if [[ -f "$bundle/Contents/MacOS/$shipped_helper" ]]; then
+        "${sign[@]}" --force "$bundle/Contents/MacOS/$shipped_helper"
+    fi
+done
 "${sign[@]}" --force "$bundle/Contents/MacOS/AppleAudioCopy"
 # --force replaces the signature the compiler already put on the program, as for the other helpers, so it carries the hardened runtime (D-095).
 "${sign[@]}" --force "$bundle/Contents/MacOS/TrashOriginal"
@@ -721,7 +848,7 @@ if [[ "$release_build" == false ]]; then
 fi
 # Sign the complete bundle after adding its helper executables and resources.
 # Sign the whole app with its entitlements file (the permissions it asks for).
-"${sign[@]}" --entitlements "$sources/MeedyaMuxer.entitlements" "$bundle"
+"${sign[@]}" --entitlements "$apple_src/MeedyaMuxer.entitlements" "$bundle"
 # Verify the finished bundle, including everything inside it.
 /usr/bin/codesign --verify --deep --strict "$bundle"
 if [[ "$sign_identity" != - ]]; then
@@ -778,10 +905,10 @@ if [[ "$release_build" == true ]]; then
 fi
 # Use the signed-bundle publication helper after verification succeeds.
 # Copy the installer source to main.swift (a Swift program's entry file must have that name).
-cp "$sources/InstallApp.swift" "$scratch/main.swift"
+cp "$apple_src/InstallApp.swift" "$scratch/main.swift"
 # Compile the installer together with AppIdentity.swift.
 /usr/bin/xcrun swiftc -swift-version 5 -module-cache-path "$scratch/cache" \
-    "$scratch/main.swift" "$sources/AppIdentity.swift" -o "$scratch/install-app"
+    "$scratch/main.swift" "$apple_src/AppIdentity.swift" -o "$scratch/install-app"
 # Run it: it puts the finished app at the destination safely (replace or new).
 "$scratch/install-app" "$bundle" "$destination" "$install_mode"
 # Release only: make the archive and DMG.

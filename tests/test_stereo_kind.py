@@ -1,4 +1,4 @@
-# Tests for the kinds of two-channel sound (src/stereo_kind.py, D-316, D-318, #504) and the places that use it.
+# Tests for the kinds of two-channel sound (src/engine/stereo_kind.py, D-316, D-318, #504) and the places that use it.
 # Copyright © 2026 MWBM Partners. All rights reserved.
 # Test framework: https://docs.python.org/3/library/unittest.html
 """What says a track is matrixed, made for headphones or binaural; that a tag or name is never shown as if the sound
@@ -15,7 +15,7 @@ import unittest
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / 'src'))
+sys.path.insert(0, str(ROOT / 'src' / 'engine'))
 import library_metadata as library
 import properties_model
 import remux_helper as worker

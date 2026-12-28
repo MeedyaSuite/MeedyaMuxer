@@ -1,6 +1,6 @@
 // Check program for tests/test_p5_440_swift_faults.py: ChapterDocument.remove with a position outside the list.
 // Copyright © 2026 MWBM Partners. All rights reserved.
-// How it fits: compiled with src/ChapterModel.swift only; no window is opened. Prints FAIL lines and then DONE.
+// How it fits: compiled with src/apple/ChapterModel.swift only; no window is opened. Prints FAIL lines and then DONE.
 import Foundation
 
 /// @main marks the struct as the program entry point.

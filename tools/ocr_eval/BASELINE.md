@@ -1,6 +1,6 @@
 # OCR baseline (D-300, step 1)
 
-Measured on 2026-12-09, macOS 27.2.1 (build 26B131), with `src/pgs_ocr.swift` from commit fd30f72 (unchanged by this work).
+Measured on 2026-12-09, macOS 27.2.1 (build 26B131), with `src/apple/pgs_ocr.swift` from commit fd30f72 (unchanged by this work).
 Set: 219 synthetic pictures from `make_set.py`, one run. Fonts drawn: Arial, Verdana, Helvetica Neue, Trebuchet MS (regular
 and italic faces; all macOS system fonts, used only to draw test pictures, never shipped).
 

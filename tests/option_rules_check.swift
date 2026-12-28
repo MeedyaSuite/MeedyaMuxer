@@ -1,14 +1,14 @@
-// Checks the pure option rules (src/OptionApplicability.swift) with no window.
+// Checks the pure option rules (src/apple/OptionApplicability.swift) with no window.
 // Copyright © 2026 MWBM Partners. All rights reserved.
 
-// Built with src/OptionApplicability.swift (plus the files it needs) by tests/test_option_rules.py. Modes:
+// Built with src/apple/OptionApplicability.swift (plus the files it needs) by tests/test_option_rules.py. Modes:
 //
 //   rules                          fixed cases for every option row, the batch rule and `effective`
 //   facts INSPECTION.json FORMAT [audioChanges=on|off]   reads a worker inspection (the JSON the app decodes) and prints, as JSON on standard
 //                                  output, the answer for every option with default choices in that output format
 
 // How it fits the project: the Edit Options sheet greys out options that cannot apply to a file (for example CEA-608
-// captions on a file with no subtitles) and says why. Those rules live in src/OptionApplicability.swift as pure
+// captions on a file with no subtitles) and says why. Those rules live in src/apple/OptionApplicability.swift as pure
 // functions, so they can be tested here without any window. Each rules() case builds a made-up worker inspection
 // ("facts", as JSON), picks a choice, and asserts the answer: applies, does not apply (with a reason), or unknown (enabled
 // with a note). Output: "FAIL: ..." lines then PASSED or FAILED; exit status 0 only when nothing failed.
@@ -59,6 +59,7 @@ struct OptionRulesCheck {
         var choice = OptionChoice() // default choices
         choice.format = format // in the requested output format
         if arguments.count > 4 { choice.audioChanges = arguments[4] == "audioChanges=on" } // optional: the AAC changes choice
+        choice.overwrite = true // replacing is off by default (D-519); these cases are for a person who ticked it
         choice.cea608 = true // ask for both caption kinds, as a person who ticked them
         choice.cea708 = true
         // Every option the "facts" mode reports, paired with the name the Python test uses for it.
@@ -76,6 +77,7 @@ struct OptionRulesCheck {
             let state: String
             switch answer {
             case .applies: state = "applies"
+            case .appliesWithNote: state = "applies"
             case .unknown: state = "unknown"
             case .doesNotApply: state = "doesNotApply"
             }
@@ -331,6 +333,31 @@ struct OptionRulesCheck {
         let noPlan = facts(#"{"capabilities":["audio","companion-alac"]}"#)
         // Without a plan both options fall back to "unknown": enabled, no note.
         expect(judge(.alac, noPlan, alacOn) == .unknown("") && judge(.speakerFallback, noPlan, alacOn) == .unknown(""), "no plan: fall back to the capability")
+        // D-517: a copy that only renames the side surrounds is offered, enabled, with the worker's note under the option.
+        let sideNote = "Speaker labels: 5.1(side) → 5.1. Every channel is kept."
+        // A plan whose ALAC copy carries that note (the same plan for every setting).
+        let sideFacts = facts("""
+        {"capabilities":["audio","companion-alac"],"container":"MKV",
+         "companionPlans":{"MP4":{"alac":{"flac-and-alac-wide":[{"track":2,"source":"x","adds":[{"codec":"alac","layout":"5.1","title":"t","encoder":"e","upToBytes":1,"changes":["Speaker labels: 5.1(side) → 5.1. Every channel is kept."]}],"skipped":[]}]},"flac":[]}}}
+        """)
+        // Enabled, and the note is the answer's text.
+        expect(judge(.alac, sideFacts, alacOn) == .appliesWithNote(sideNote), "ALAC: enabled with the speaker-label note")
+        // It is enabled and says the note.
+        expect(judge(.alac, sideFacts, alacOn).isEnabled && judge(.alac, sideFacts, alacOn).text == sideNote, "ALAC note is shown and the box is usable")
+        // An older worker sends no changes: the plain answer, no note.
+        let oldWorker = facts(#"{"capabilities":["audio","companion-alac"],"companionPlans":{"MP4":{"alac":{"flac-and-alac-wide":[{"track":2,"source":"x","adds":[{"codec":"alac","layout":"5.1","title":"t","encoder":"e","upToBytes":1}],"skipped":[]}]},"flac":[]}}}"#)
+        // No note, still enabled.
+        expect(judge(.alac, oldWorker, alacOn) == .applies, "an older worker (no changes) still applies, no note")
+        // Batch: every file with the same note shows it; a file without the note hides it; the option stays enabled.
+        expect(OptionRules.batch([("a", .appliesWithNote(sideNote)), ("b", .appliesWithNote(sideNote))]).caption == sideNote, "batch: a shared note is shown")
+        // Mixed notes: nothing is shown, but the option is enabled.
+        let mixedNote = OptionRules.batch([("a", .appliesWithNote(sideNote)), ("b", .applies)])
+        // Enabled and silent.
+        expect(mixedNote.enabled && mixedNote.caption == nil, "batch: a note not shared by every file is not shown")
+        // The worker's rows: the detail line names the codec and the note.
+        let outcomes = CompanionRows.outcomes(try! JSONDecoder().decode(CompanionContainerPlans.self, from: Data(#"{"alac":{"x":[{"track":2,"source":"x","adds":[{"codec":"alac","layout":"5.1","title":"t","encoder":"e","upToBytes":1,"changes":["Speaker labels: 5.1(side) → 5.1. Every channel is kept."]}],"skipped":[]}]},"flac":[]}"#.utf8)), wantALAC: true, wantFLAC: false, fallback: "x")
+        // The Edit Options lines carry the note.
+        expect((outcomes ?? []).flatMap(CompanionRows.detailLines).contains("ALAC copy: " + sideNote), "Edit Options shows the note")
         // With no lossless track at all, ALAC is disabled.
         expect(!judge(.alac, mkvNoSub, alacOn).isEnabled, "no lossless track at all")
 
@@ -352,7 +379,9 @@ struct OptionRulesCheck {
         // Nor make a package.
         expect(judge(.package, trimmed) == .doesNotApply(OptionRules.trimmedPackage), "trim blocks package")
         // When replacing, trashing is already implied.
-        expect(judge(.trashSource, sameMP4) == .doesNotApply(OptionRules.alreadyReplaced), "replacing already trashes")
+        var replaceOn = OptionChoice() // replacing is off by default (D-519), so this case ticks it
+        replaceOn.overwrite = true
+        expect(judge(.trashSource, sameMP4, replaceOn) == .doesNotApply(OptionRules.alreadyReplaced), "replacing already trashes")
         // A choice that keeps both files.
         var keepBoth = OptionChoice()
         // Turn overwrite off.
@@ -471,8 +500,17 @@ struct OptionRulesCheck {
         expect(judge(.iamfInMovie, iamfRefused) == .doesNotApply("track 1 cannot be converted: it is stereo, so an IAMF copy would add nothing."), "the worker's reason is shown for the in-movie sound too")
         expect(judge(.iamfInMovie, iamfNoChecker) == .doesNotApply(OptionRules.iamfNeedsChecker), "no checker, no IAMF sound inside the movie")
         expect(judge(.iamfInMovie, iamfTrimmed) == .doesNotApply(OptionRules.iamfNotTrimmed), "a trimmed file gets no IAMF sound inside the movie")
-        // Build 84 review: an MP4 source with the sound inside the movie and Replace Same-Format Sources on (the default) is a NEW file.
+        // Build 84 review: an MP4 source with the sound inside the movie and replace the original when the format stays the same on (the default) is a NEW file.
         let mp4Source = facts(#"{"container":"MP4","capabilities":["audio","iamf-create","iamf-check","iamf-opus"],"iamfPlan":{"available":true,"track":1,"kind":"exact","statement":"S","layout":"5.1","coding":"24-bit uncompressed audio","estimatedBytes":1000,"refusals":[],"checker":"own read-back"}}"#)
+        // D-519: replace the original when the format stays the same is off in a fresh choice, so an MKV source copied to MKV is a new file and the source is untouched.
+        let mkvSource = facts(#"{"container":"MKV","capabilities":["audio"]}"#)
+        var mkvCopy = OptionChoice()
+        mkvCopy.format = "MKV"
+        expect(!mkvCopy.overwrite, "replace the original when the format stays the same is off by default (D-519)")
+        expect(!OptionRules.replacesInPlace(facts: mkvSource, choice: mkvCopy, isAudio: false, reencodesSound: false), "MKV to MKV with Replace off is a new file, not a replacement")
+        mkvCopy.overwrite = true
+        expect(OptionRules.replacesInPlace(facts: mkvSource, choice: mkvCopy, isAudio: false, reencodesSound: false), "a file's own Replace tick still replaces")
+        expect(!OptionRules.replacesInPlace(facts: mkvSource, choice: mkvCopy, isAudio: true, reencodesSound: false), "an audio output never replaces its original (D-030)")
         var replaceMP4 = OptionChoice()
         replaceMP4.format = "MP4"
         replaceMP4.overwrite = true
@@ -575,10 +613,10 @@ struct OptionRulesCheck {
         expect(HDRChoices().dolbyVision7To81 == false, "off by default")
 
         // Exclusive with add and remove Dolby Vision, whichever is turned on last.
-        var picks = HDRChoices(); picks.set(\.removeDolbyVision, to: true); picks.set(\.dolbyVisionFromHDR10, to: true)
+        var picks = HDRChoices(); picks.set(\.removeDolbyVision, to: true); picks.set(\.addDolbyVision, to: true)
         picks.set(\.removeHDR10Plus, to: true)
         picks.set(\.dolbyVision7To81, to: true)
-        expect(picks.dolbyVision7To81 && !picks.removeDolbyVision && !picks.dolbyVisionFromHDR10 && !picks.dolbyVisionFromHDR10Plus, "turning 7 to 8.1 on turns add/remove Dolby Vision off")
+        expect(picks.dolbyVision7To81 && !picks.removeDolbyVision && !picks.addDolbyVision, "turning 7 to 8.1 on turns add/remove Dolby Vision off")
         expect(picks.removeHDR10Plus, "removing HDR10+ is not part of the clash")
         picks.set(\.removeDolbyVision, to: true)
         expect(picks.removeDolbyVision && !picks.dolbyVision7To81, "turning remove Dolby Vision on turns 7 to 8.1 off")
@@ -597,7 +635,7 @@ struct OptionRulesCheck {
         expect(!OptionRules.hdrPlan(facts: mel.videoHdr[0], choices: wantRemoveDV).losesFullLayer, "removing Dolby Vision from a MEL film loses no second layer worth asking about")
         expect(!OptionRules.hdrPlan(facts: p5.videoHdr[0], choices: wantRemoveDV).losesFullLayer, "removing profile 5 has no second layer")
         expect(!OptionRules.hdrPlan(facts: fel.videoHdr[0], choices: HDRChoices()).losesFullLayer, "no choice, no loss row")
-        var everything = want81; everything.removeDolbyVision = true; everything.dolbyVisionFromHDR10 = true // a stale per-track mix
+        var everything = want81; everything.removeDolbyVision = true; everything.addDolbyVision = true // a stale per-track mix
         let mixed = OptionRules.hdrPlan(facts: fel.videoHdr[0], choices: everything)
         expect(mixed.convertTo81 && mixed.generate == nil && !mixed.stripDolbyVision, "if a mix ever arrives, the change alone is done")
         // A choice made on the track wins and a batch-wide one reaches every video track (scope like removals).
@@ -615,20 +653,20 @@ struct OptionRulesCheck {
         expect(OptionRules.fullLayerLoss(track: 1, converting: false, identified: false).effect.contains("Removing Dolby Vision")
                && OptionRules.fullLayerLoss(track: 1, converting: false, identified: false).effect.contains("treated as full"), "wording for removal and for an unidentified layer")
         // The resolver (the one rule the job, the row note and the per-track display share).
-        let wantAdd = HDRChoices(dolbyVisionFromHDR10Plus: false, dolbyVisionFromHDR10: true, removeDolbyVision: false, removeHDR10Plus: false)
+        let wantAdd = HDRChoices(addDolbyVision: true, removeDolbyVision: false, removeHDR10Plus: false)
         let main1 = OptionRules.resolvedHDR(fileWide: wantAdd, perTrack: nil, isMain: true, scope: HDRAddScope.main)
         let second1 = OptionRules.resolvedHDR(fileWide: wantAdd, perTrack: nil, isMain: false, scope: HDRAddScope.main)
         let secondEvery = OptionRules.resolvedHDR(fileWide: wantAdd, perTrack: nil, isMain: false, scope: HDRAddScope.every)
-        expect(main1.dolbyVisionFromHDR10, "batch add reaches the main video under main")
-        expect(!second1.dolbyVisionFromHDR10, "batch add does not reach track 2 under main (no job for stream 1)")
-        expect(secondEvery.dolbyVisionFromHDR10, "batch add reaches track 2 under every")
+        expect(main1.addDolbyVision, "batch add reaches the main video under main")
+        expect(!second1.addDolbyVision, "batch add does not reach track 2 under main (no job for stream 1)")
+        expect(secondEvery.addDolbyVision, "batch add reaches track 2 under every")
         expect(OptionRules.resolvedHDR(fileWide: wantAdd, perTrack: nil, isMain: false, scope: "nonsense") == second1, "an unknown scope means the main video only")
         // A tick made on a track wins, whichever the scope.
-        let ownAdd = HDRChoices(dolbyVisionFromHDR10Plus: false, dolbyVisionFromHDR10: true, removeDolbyVision: false, removeHDR10Plus: false)
+        let ownAdd = HDRChoices(addDolbyVision: true, removeDolbyVision: false, removeHDR10Plus: false)
         expect(OptionRules.resolvedHDR(fileWide: HDRChoices(), perTrack: ownAdd, isMain: false, scope: HDRAddScope.main) == ownAdd, "a per-track tick wins under main")
         expect(OptionRules.resolvedHDR(fileWide: wantAdd, perTrack: HDRChoices(), isMain: false, scope: HDRAddScope.every) == HDRChoices(), "a per-track untick wins under every")
         // A batch removal reaches every track whatever the scope; the worker's checks keep it to tracks that have the layer.
-        let wantRemove = HDRChoices(dolbyVisionFromHDR10Plus: false, dolbyVisionFromHDR10: false, removeDolbyVision: true, removeHDR10Plus: true)
+        let wantRemove = HDRChoices(addDolbyVision: false, removeDolbyVision: true, removeHDR10Plus: true)
         expect(OptionRules.resolvedHDR(fileWide: wantRemove, perTrack: nil, isMain: false, scope: HDRAddScope.main) == wantRemove, "removals reach track 2 under main")
         expect(OptionRules.resolvedHDR(fileWide: wantRemove, perTrack: nil, isMain: false, scope: HDRAddScope.every) == wantRemove, "removals reach track 2 under every")
         // The setting reads a stand-in store: missing and unknown mean the main video only.
@@ -654,6 +692,111 @@ struct OptionRulesCheck {
         expect(greyed?.enabled == false && greyed?.caption == OptionRules.noSecondVideoForDV, "the picker is greyed with the reason when no later track can take it")
         let ownFile = BatchFile(name: "own.mkv", usesDefaults: false, facts: twoVideos)
         expect(OptionRules.addScopeOffer(files: [ownFile, hdrPlain]) == nil, "a file with its own options does not count for the picker")
+        // --- The HDR options each kind of file shows (D-549, D-552): one adaptive Add Dolby Vision, the rest hidden when they cannot apply ---
+        /// One video track as the worker sends it: its picture kinds, codec, Dolby Vision record and what it can do.
+        func track(_ formats: [String], codec: String = "hevc", dv: String? = nil, eligible: [String] = []) -> HDRFacts {
+            let list = formats.map { "\"\($0)\"" }.joined(separator: ",")
+            let ok = eligible.map { "\"\($0)\"" }.joined(separator: ",")
+            let record = dv.map { ",\"dolbyVision\":\($0)" } ?? ""
+            return facts(#"{"videoHdr":[{"stream":0,"track":1,"summary":"x","codec":"\#(codec)","formats":[\#(list)],"eligible":[\#(ok)],"reasons":{}\#(record)}]}"#).videoHdr[0]
+        }
+        /// The options a track shows, as one comparable line.
+        func line(_ t: HDRFacts) -> String {
+            let shown = HDRShown.of(t)
+            var parts: [String] = []
+            if !shown.addKinds.isEmpty { parts.append(shown.addLabel) }
+            if shown.change7 { parts.append("change7") }
+            if !shown.removeBases.isEmpty { parts.append(shown.removeLabel(keepsHDR10Plus: false)) }
+            if shown.addHDR10Plus { parts.append("addHDR10+") }
+            if shown.removeHDR10Plus { parts.append("removeHDR10+") }
+            if shown.notHDR { parts.append("notHDR") }
+            if !shown.keptReasons.isEmpty { parts.append("kept") }
+            return parts.joined(separator: " | ")
+        }
+        expect(line(track(["hdr10plus", "hdr10"], eligible: ["dv-from-hdr10plus", "strip-hdr10plus"])) == "Add Dolby Vision 8.1 (from HDR10+) | removeHDR10+", "HDR10+ file: Add DV 8.1 (from HDR10+) and Remove HDR10+")
+        expect(line(track(["hdr10"], eligible: ["dv-from-hdr10"])) == "Add Dolby Vision 8.1 (from HDR10) | addHDR10+", "HDR10 file: Add DV 8.1 (from HDR10) and Add HDR10+")
+        expect(line(track(["hlg"], eligible: ["dv84-from-hlg"])) == "Add Dolby Vision 8.4 (from HLG)", "HLG file: only Add DV 8.4 (from HLG), no HDR10+")
+        expect(line(track(["dolby-vision", "hdr10"], dv: #"{"profile":8,"compatibility":1}"#, eligible: ["strip-dv"])) == "Remove Dolby Vision (Keep HDR10 Base) | addHDR10+", "DV 8.1: remove DV and Add HDR10+")
+        expect(line(track(["dolby-vision", "hdr10", "hdr10plus"], dv: #"{"profile":8,"compatibility":1}"#, eligible: ["strip-dv", "strip-hdr10plus"])) == "Remove Dolby Vision (Keep HDR10 Base) | removeHDR10+", "DV 8.1 with HDR10+: remove DV and Remove HDR10+")
+        expect(line(track(["dolby-vision", "hdr10"], dv: #"{"profile":7,"compatibility":6}"#, eligible: ["strip-dv", "dv-to-81"])) == "change7 | Remove Dolby Vision (Keep HDR10 Base)", "DV 7: change 7 to 8.1 and remove DV, no HDR10+")
+        expect(line(track(["dolby-vision", "hdr10", "hdr10plus"], dv: #"{"profile":7,"compatibility":6}"#, eligible: ["strip-dv", "dv-to-81", "strip-hdr10plus"])).hasSuffix("removeHDR10+"), "DV 7 with HDR10+ also offers Remove HDR10+")
+        expect(line(track(["dolby-vision", "hlg"], dv: #"{"profile":8,"compatibility":4}"#, eligible: ["strip-dv"])) == "Remove Dolby Vision (Keep HLG Base)", "DV 8.4: remove DV only, HDR10+ hidden")
+        expect(line(track(["dolby-vision", "sdr"], dv: #"{"profile":8,"compatibility":2}"#, eligible: ["strip-dv"])) == "Remove Dolby Vision (Keep SDR Base)", "DV 8.2: remove DV only, HDR10+ hidden")
+        expect(line(track(["sdr"])) == "notHDR", "a plain picture shows one line: This video is not HDR")
+        for profile in [5, 9, 10, 20] {
+            expect(line(track(["dolby-vision"], dv: #"{"profile":\#(profile),"compatibility":0}"#)) == "kept", "Dolby Vision \(profile) is kept as it is")
+        }
+        expect(line(track(["hdr10"], codec: "av1")) == "kept" && line(track(["hlg"], codec: "vp9")) == "kept", "HDR in AV1 or VP9 is kept as it is")
+        expect(line(track(["sdr"], codec: "av1")) == "notHDR", "SDR in AV1 is simply not HDR")
+        expect(HDRShown.of(track(["hdr10"], codec: "av1")).keptReasons[0].contains("AV1"), "the reason names the codec")
+        // Several files: the union, and the combined wording when the kinds differ.
+        let plus = track(["hdr10plus"], eligible: ["dv-from-hdr10plus"]), hlg = track(["hlg"], eligible: ["dv84-from-hlg"])
+        expect(HDRShown.of([plus], everyTrack: false).addLabel == "Add Dolby Vision 8.1 (from HDR10+)", "one kind keeps its own wording")
+        expect(HDRShown.of([plus, hlg], everyTrack: true).addLabel == "Add Dolby Vision (8.1 or 8.4, to suit each file)", "different kinds read: 8.1 or 8.4, to suit each file")
+        expect(HDRShown.of([plus, hlg], everyTrack: false).addLabel == "Add Dolby Vision 8.1 (from HDR10+)", "under main-video scope only the main video decides the kind")
+        // The one add choice picks, per file, HDR10+, then HDR10, then HLG; the job key is the worker's word.
+        var add = HDRChoices(); add.set(\.addDolbyVision, to: true)
+        expect(OptionRules.hdrPlan(facts: plus, choices: add).generate == "hdr10plus", "plan: HDR10+ file uses hdr10plus")
+        expect(OptionRules.hdrPlan(facts: track(["hdr10"], eligible: ["dv-from-hdr10"]), choices: add).generate == "hdr10", "plan: HDR10 file uses hdr10")
+        expect(OptionRules.hdrPlan(facts: hlg, choices: add).generate == "hlg", "plan: HLG file uses hlg (Dolby Vision 8.4)")
+        expect(OptionRules.hdrPlan(facts: track(["hlg"]), choices: add).isEmpty, "plan: a file that cannot take it gets no change")
+        // Add HDR10+ is shown but greyed with "not available in this build yet" while the worker does not offer it; allowed when it does.
+        let measuredOff = facts(#"{"videoHdr":[{"stream":0,"track":1,"summary":"x","codec":"hevc","formats":["hdr10"],"eligible":["dv-from-hdr10"],"reasons":{}}]}"#)
+        expect(judge(.hdr("add-hdr10plus"), measuredOff) == .doesNotApply(OptionRules.addHDR10PlusNotYet), "Add HDR10+ is greyed with the not-yet reason when the worker lacks it")
+        let measuredOn = facts(#"{"videoHdr":[{"stream":0,"track":1,"summary":"x","codec":"hevc","formats":["hdr10"],"eligible":["dv-from-hdr10","add-hdr10plus"],"reasons":{}}]}"#)
+        expect(judge(.hdr("add-hdr10plus"), measuredOn) == .applies, "Add HDR10+ applies when the worker offers it")
+        var measured = HDRChoices(); measured.set(\.addHDR10Plus, to: true)
+        expect(OptionRules.hdrPlan(facts: measuredOn.videoHdr[0], choices: measured).addHDR10Plus, "plan: Add HDR10+ is carried when eligible")
+        expect(!OptionRules.hdrPlan(facts: measuredOff.videoHdr[0], choices: measured).addHDR10Plus, "plan: Add HDR10+ is dropped when the worker lacks it")
+        measured.set(\.removeHDR10Plus, to: true)
+        expect(!measured.addHDR10Plus, "adding and removing HDR10+ turn each other off")
+        // S3 (build 99 review): Remove Dolby Vision and Add HDR10+ exclude each other in the screen, and a batch that combines them drops the add.
+        var stripThenAdd = HDRChoices(); stripThenAdd.set(\.removeDolbyVision, to: true); stripThenAdd.set(\.addHDR10Plus, to: true)
+        expect(stripThenAdd.addHDR10Plus && !stripThenAdd.removeDolbyVision, "S3: ticking Add HDR10+ turns Remove Dolby Vision off")
+        stripThenAdd.set(\.removeDolbyVision, to: true)
+        expect(!stripThenAdd.addHDR10Plus && stripThenAdd.removeDolbyVision, "S3: ticking Remove Dolby Vision turns Add HDR10+ off")
+        let dv81 = track(["dolby-vision", "hdr10"], dv: #"{"profile":8,"compatibility":1}"#, eligible: ["strip-dv", "add-hdr10plus"])
+        let combined = HDRChoices(removeDolbyVision: true, addHDR10Plus: true) // a batch can still hold both
+        expect(OptionRules.hdrPlan(facts: dv81, choices: combined).stripDolbyVision && !OptionRules.hdrPlan(facts: dv81, choices: combined).addHDR10Plus, "S3: plan drops the HDR10+ add when Dolby Vision is removed")
+        // S2: a profile 7 film in a batch with Add HDR10+ but without the 8.1 change gets no HDR10+ add; with the change it does.
+        let film7 = track(["dolby-vision", "hdr10"], dv: #"{"profile":7,"compatibility":6}"#, eligible: ["strip-dv", "dv-to-81", "add-hdr10plus"])
+        var plusOnly = HDRChoices(); plusOnly.set(\.addHDR10Plus, to: true)
+        expect(!OptionRules.hdrPlan(facts: film7, choices: plusOnly).addHDR10Plus, "S2: profile 7 without the 8.1 change gets no HDR10+ add")
+        expect(OptionRules.hdrPlan(facts: film7, choices: plusOnly).hdr10PlusSkippedForProfile7, "S2: the skipped profile 7 film gets a reason note")
+        expect(!OptionRules.hdrPlan(facts: track(["hdr10"], eligible: ["add-hdr10plus"]), choices: plusOnly).hdr10PlusSkippedForProfile7, "S2: a plain HDR10 file has no skip note")
+        expect(OptionRules.hdrPlan(facts: track(["hdr10"], eligible: ["add-hdr10plus"]), choices: plusOnly).addHDR10Plus, "S2: a plain HDR10 file in the same batch still gets it")
+        var plusAnd81 = plusOnly; plusAnd81.set(\.dolbyVision7To81, to: true)
+        expect(OptionRules.hdrPlan(facts: film7, choices: plusAnd81).addHDR10Plus && OptionRules.hdrPlan(facts: film7, choices: plusAnd81).convertTo81, "S2: profile 7 with the 8.1 change gets both")
+        // The one add switch is judged by the picture's own kind.
+        let hlgFile = facts(#"{"videoHdr":[{"stream":0,"track":1,"summary":"x","codec":"hevc","formats":["hlg"],"eligible":["dv84-from-hlg"],"reasons":{}}]}"#)
+        expect(judge(.hdr(OptionRules.addDolbyVisionAction), hlgFile) == .applies, "the one add switch applies to an HLG file through its own action")
+        // Measured routes (D-552): no MaxCLL/MaxFALL means the measured route; the setting and a same-job HDR10+ choose it too.
+        let noLight = track(["hdr10"], eligible: ["dv-from-measured", "add-hdr10plus"])
+        expect(noLight.addAction == "dv-from-measured", "an HDR10 picture with no brightness figures is added to by measuring")
+        expect(OptionRules.hdrPlan(facts: noLight, choices: add).generate == "measured", "plan: no MaxCLL means measured")
+        let bothRoutes = track(["hdr10"], eligible: ["dv-from-hdr10", "dv-from-measured", "add-hdr10plus"])
+        expect(OptionRules.hdrPlan(facts: bothRoutes, choices: add).generate == "hdr10", "plan: the quick route is the default")
+        expect(OptionRules.hdrPlan(facts: bothRoutes, choices: add, measureEveryScene: true).generate == "measured", "plan: the setting measures every scene")
+        var addBoth = add; addBoth.set(\.addHDR10Plus, to: true)
+        expect(OptionRules.hdrPlan(facts: bothRoutes, choices: addBoth).generate == "measured" && OptionRules.hdrPlan(facts: bothRoutes, choices: addBoth).addHDR10Plus, "plan: HDR10+ in the same job makes the measured data free")
+        // Two views (3D): no HDR switch at all, one line.
+        let twoView = facts(#"{"videoHdr":[{"stream":0,"track":1,"summary":"x","codec":"hevc","formats":["hdr10","dolby-vision"],"twoView":true,"eligible":["strip-dv"],"reasons":{},"dolbyVision":{"profile":20,"compatibility":0}}]}"#).videoHdr[0]
+        let shown3D = HDRShown.of(twoView)
+        expect(!shown3D.hasOptions && shown3D.twoViewLine == HDRShown.twoViewText(dolbyVision20: true), "Dolby Vision 20: every switch hidden, the 3D line shown")
+        expect(shown3D.twoViewLine?.hasPrefix("Dolby Vision 20 (3D, two views).") == true, "profile 20 wording names Dolby Vision 20")
+        let plain3D = facts(#"{"videoHdr":[{"stream":0,"track":1,"summary":"x","codec":"hevc","formats":["hdr10"],"twoView":true,"eligible":["dv-from-hdr10"],"reasons":{}}]}"#).videoHdr[0]
+        expect(!HDRShown.of(plain3D).hasOptions && HDRShown.of(plain3D).twoViewLine?.contains("Dolby Vision") == false, "other 3D video: the same line without the Dolby Vision part")
+        // M2 (build 99 review): the app's own decoder (VideoHDRInspection) must keep twoView and lightLevels from the worker's hdr_streams entry,
+        // or the 3D line never shows. The sample has the keys the worker writes (remux_helper.py, hdr_streams.append).
+        let workerEntry = #"{"stream":0,"track":1,"codec":"hevc","summary":"HDR10","formats":["hdr10"],"dolbyVision":null,"lightLevels":false,"twoView":true,"eligible":["dv-from-measured"],"reasons":{}}"#
+        let decoded = try! JSONDecoder().decode(VideoHDRInspection.self, from: Data(workerEntry.utf8))
+        expect(decoded.twoView == true && decoded.lightLevels == false, "M2: VideoHDRInspection decodes twoView and lightLevels")
+        expect(decoded.facts.twoView == true && decoded.facts.lightLevels == false, "M2: the facts carry twoView and lightLevels on")
+        expect(!HDRShown.of(decoded.facts).hasOptions && HDRShown.of(decoded.facts).twoViewLine != nil, "M2: a two-view HDR10 file shows the 3D line, no switches")
+        // Removal wording: HDR10+ kept, or the picture that stays.
+        var kept = HDRShown(); kept.removeBases = [.hdr10]
+        expect(kept.removeLabel(keepsHDR10Plus: true) == "Remove Dolby Vision (Keep HDR10+)", "removal that keeps HDR10+ says so")
+        expect(kept.removeLabel(keepsHDR10Plus: false) == "Remove Dolby Vision (Keep HDR10 Base)", "removal wording: HDR10 base")
         // A choice for MKV with 608 captions.
         var clash = OptionChoice()
         // Pick MKV.

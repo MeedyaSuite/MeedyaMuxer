@@ -11,7 +11,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT / 'src'))
+sys.path.insert(0, str(ROOT / 'src' / 'engine'))
 sys.path.insert(0, str(ROOT / 'tests'))
 import media_fixtures as media  # noqa: E402
 import mp4_edits  # noqa: E402
@@ -103,7 +103,7 @@ class WriteOnceTests(unittest.TestCase):
 
     # The job passes the flag only for a package of an MP4 or MOV output.
     def test_run_native_job_passes_the_flag_for_a_package(self):
-        text = (ROOT / 'src' / 'remux_helper.py').read_text(encoding='utf-8')
+        text = (ROOT / 'src' / 'engine' / 'remux_helper.py').read_text(encoding='utf-8')
         self.assertIn('package_follows=bool(package and quicktime)', text)
 
 

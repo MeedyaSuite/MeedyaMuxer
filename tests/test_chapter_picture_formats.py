@@ -21,7 +21,7 @@ import unittest
 from unittest import mock
 
 # The worker source folder is not a package, so add it to the import path first.
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src' / 'engine'))
 # The tests folder holds the shared fixture modules.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 # The worker function behind the picture command (picture_job).
@@ -287,7 +287,7 @@ class StoreCap(unittest.TestCase):
     # A failure means a frame grab would ignore a lowered size setting. This pins source text, so a comment must not be placed inside that line.
     def test_the_grab_size_follows_a_lower_setting(self):
         # The worker source as text.
-        source = (Path(__file__).resolve().parents[1] / 'src' / 'chapter_pictures.py').read_text()
+        source = (Path(__file__).resolve().parents[1] / 'src' / 'engine' / 'chapter_pictures.py').read_text()
         # The grab size is the chapter side limit itself (D-377); there is no fixed 1280 any more.
         self.assertIn("grab_side = image_rules.side_limit('chapter')", source)
         self.assertNotIn('GRAB_SIDE', source)

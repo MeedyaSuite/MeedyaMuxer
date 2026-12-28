@@ -17,7 +17,7 @@ import tempfile
 import unittest
 
 # Make the application source importable.
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src' / 'engine'))
 # Make the tests folder importable for the fixture modules.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 # Chapter file jobs, including generate_job, which wraps the edition generator.
@@ -657,7 +657,7 @@ class JobTests(unittest.TestCase):
     # Scenario: the worker command line knows --generate-edition. Failure means the app's command would not run.
     def test_the_command_is_wired_into_the_worker(self):
         # Read the worker's source.
-        source = (Path(__file__).resolve().parents[1] / 'src' / 'remux_helper.py').read_text(encoding='utf-8')
+        source = (Path(__file__).resolve().parents[1] / 'src' / 'engine' / 'remux_helper.py').read_text(encoding='utf-8')
         # The option appears in the list of chapter options.
         self.assertIn("'--chapter-bars', '--generate-edition'", source)
         # It is mapped to generate_job.

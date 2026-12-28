@@ -25,7 +25,7 @@ import unittest
 # The repository root.
 ROOT = Path(__file__).resolve().parents[1]
 # Put the project's src folder first on the import path.
-sys.path.insert(0, str(ROOT / 'src'))
+sys.path.insert(0, str(ROOT / 'src' / 'engine'))
 # Put the tests folder on the path so media_fixtures is found.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 # Helper that finds FFmpeg and builds generated clips.
@@ -143,7 +143,7 @@ class CzechClipsJoinTests(unittest.TestCase):
         job = {'sources': [str(first), str(second)], 'destination': str(base / 'out.mkv'),
                'trims': [{'start': '', 'end': '', 'unit': 'time'}] * 2}
         # Run the worker's --join-check as a separate program.
-        check = subprocess.run([sys.executable, '-B', str(ROOT / 'src' / 'remux_helper.py'), '--join-check',
+        check = subprocess.run([sys.executable, '-B', str(ROOT / 'src' / 'engine' / 'remux_helper.py'), '--join-check',
                                 json.dumps(job)], capture_output=True, text=True, env=env, stdin=subprocess.DEVNULL)
         # Find the check's output line.
         line = next(l for l in check.stdout.splitlines() if l.startswith('MEEDYA_JOIN_CHECK='))
@@ -154,7 +154,7 @@ class CzechClipsJoinTests(unittest.TestCase):
         # No tracks need to be paired by hand.
         self.assertFalse((result.get('pairing') or {}).get('rows'), result.get('pairing'))
         # Run the real join.
-        done = subprocess.run([sys.executable, '-B', str(ROOT / 'src' / 'remux_helper.py'), '--join', json.dumps(job)],
+        done = subprocess.run([sys.executable, '-B', str(ROOT / 'src' / 'engine' / 'remux_helper.py'), '--join', json.dumps(job)],
                               capture_output=True, text=True, env=env, stdin=subprocess.DEVNULL)
         # Output path.
         output = base / 'out.mkv'
@@ -181,7 +181,7 @@ def join_check(base, sources, destination, name='check'):
     job = {'sources': [str(s) for s in sources], 'destination': str(base / destination),
            'trims': [{'start': '', 'end': '', 'unit': 'time'}] * len(sources)}
     # Run the check.
-    done = subprocess.run([sys.executable, '-B', str(ROOT / 'src' / 'remux_helper.py'), '--join-check',
+    done = subprocess.run([sys.executable, '-B', str(ROOT / 'src' / 'engine' / 'remux_helper.py'), '--join-check',
                            json.dumps(job)], capture_output=True, text=True, env=dict(os.environ, HOME=str(home)),
                           stdin=subprocess.DEVNULL)
     # Find the line, or None.

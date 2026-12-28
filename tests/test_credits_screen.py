@@ -10,8 +10,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 BUILD = (ROOT / 'BuildApp.command').read_text(encoding='utf-8')
-CREDITS = (ROOT / 'src' / 'CatalogSettings.swift').read_text(encoding='utf-8')
-LAYOUT = (ROOT / 'src' / 'SettingsLayout.swift').read_text(encoding='utf-8')
+CREDITS = (ROOT / 'src' / 'apple' / 'CatalogSettings.swift').read_text(encoding='utf-8')
+LAYOUT = (ROOT / 'src' / 'apple' / 'SettingsLayout.swift').read_text(encoding='utf-8')
 GUIDE = (ROOT / 'docs' / 'USER_GUIDE.md').read_text(encoding='utf-8')
 
 
@@ -84,13 +84,13 @@ class PageContent(unittest.TestCase):
 class AboutText(unittest.TestCase):
     # Scenario: Credits.html is there, is copied, has the notice and loads nothing.
     def test_credits_html(self):
-        html = (ROOT / 'src' / 'Credits.html').read_text(encoding='utf-8')
+        html = (ROOT / 'src' / 'apple' / 'Credits.html').read_text(encoding='utf-8')
         self.assertIn('Credits and Licences', html)
         self.assertIn('This product uses the TMDB API but is not endorsed or certified by TMDB.', html)
         self.assertIn('Catalog data from TheTVDB, TMDB, MusicBrainz and IMDb.', html)
         for banned in ('<script', 'http://', 'https://', '<link', '<img', '<iframe', 'src='):
             self.assertNotIn(banned, html.lower(), banned)
-        self.assertIn('cp "$sources/Credits.html" "$bundle/Contents/Resources/Credits.html"', BUILD)
+        self.assertIn('cp "$apple_src/Credits.html" "$bundle/Contents/Resources/Credits.html"', BUILD)
 
 
 # Protects the licence of the Rust libraries inside the helper.

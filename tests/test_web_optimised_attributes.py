@@ -22,7 +22,7 @@ from pathlib import Path
 # The repository root.
 ROOT = Path(__file__).resolve().parent.parent
 # Make src importable.
-sys.path.insert(0, str(ROOT / 'src'))
+sys.path.insert(0, str(ROOT / 'src' / 'engine'))
 # Make the shared fixtures importable.
 sys.path.insert(0, str(ROOT / 'tests'))
 # Helpers that generate clips and run FFmpeg (noqa E402: the import must follow the sys.path change).

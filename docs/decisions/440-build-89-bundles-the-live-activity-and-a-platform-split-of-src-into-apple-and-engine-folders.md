@@ -1,0 +1,12 @@
+# D-440 · Build 89 bundles the Live Activity and a platform split of `src/` into `apple/` and `engine/` folders
+
+**Date:** 2026-12-16
+**Status:** in force
+
+**Question:** The owner asked (a) to add a Live Activity (macOS menu-bar and Dynamic Island progress) "now, for build 89", and (b) to separate the source files by platform because other platforms are planned, and then to "incorporate the Live Activity dev work and the repo folder (re-)structure into the same bundle of work". Which folder shape, and in what order? (owner, 16 December 2026; the shape was Opus's recommendation of the same day, issue #594)
+**Answer:** One bundle of work, build 89, in this order: (1) the folder split first, as ONE commit that changes no behaviour: `src/apple/` for the Swift app, the Mac helper programs, entitlements and icons; `src/engine/` for the Python worker, the C files it uses and the shared data files; `windows/`, `linux/` and `android/` folders are created only when work on them starts; `tests/`, `tools/`, `docs/`, `third_party/` and `build/` stay where they are; (2) the Live Activity is then built on top in the new layout (progress for the running job plus a "N more waiting" count, a Settings switch that is OFF by default until the owner has seen it work on real hardware, macOS 27.3 and later only, older systems keep the Dock badge). The worker inside the built app keeps its flat layout, so the app's contents do not change. Proof for the split: the full test suite, and a built app whose files match the previous build's. Shared logic still moves to MeedyaSuite-core where possible (D-307).
+**Old paths:** earlier decision records name the old `src/<file>` paths and are never edited. Map: every `src/*.swift`, `src/*.entitlements`, icons and Mac-helper sources are now `src/apple/<file>`; every `src/*.py`, `src/*.c` used by the worker and data files are now `src/engine/<file>`; `docs/LAYOUT.md` lists the exact places.
+**Rules out:** moving files without the full suite passing; any behaviour change inside the split commit; creating empty platform folders now; moving the decision files.
+**Where:** `docs/LAYOUT.md`, `BuildApp.command`, issue #594 (layout), issue #15 (Live Activity).
+**Supersedes:** none.
+**Refines:** [D-307](307-encoding-decoding-and-conversion-logic-is-built-once-in-meedyasuite-core-where-possible-and-the-apps-use-that-one-implementation.md) (shared logic goes to MeedyaSuite-core where possible).

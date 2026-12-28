@@ -9,14 +9,15 @@ import re
 import unittest
 # Path builds file names.
 from pathlib import Path
+from swift_source import app_source
 
 # The repository folder.
 ROOT = Path(__file__).resolve().parents[1]
 # The app source, the rules file, the dialog file, the worker and the guide.
-APP = (ROOT / 'src' / 'MacRemuxHelperApp.swift').read_text(encoding='utf-8')
-RULES = (ROOT / 'src' / 'OptionApplicability.swift').read_text(encoding='utf-8')
-DIALOG = (ROOT / 'src' / 'LossNotice.swift').read_text(encoding='utf-8')
-WORKER = (ROOT / 'src' / 'remux_helper.py').read_text(encoding='utf-8')
+APP = app_source()
+RULES = (ROOT / 'src' / 'apple' / 'OptionApplicability.swift').read_text(encoding='utf-8')
+DIALOG = (ROOT / 'src' / 'apple' / 'LossNotice.swift').read_text(encoding='utf-8')
+WORKER = (ROOT / 'src' / 'engine' / 'remux_helper.py').read_text(encoding='utf-8')
 GUIDE = (ROOT / 'docs' / 'USER_GUIDE.md').read_text(encoding='utf-8')
 BUILD = (ROOT / 'BuildApp.command').read_text(encoding='utf-8')
 
@@ -77,12 +78,12 @@ class OptionPins(unittest.TestCase):
         self.assertIn('gate(.iamf, \\.iamf)', RULES)
         self.assertIn('case .iamf:', RULES)
         # The capability word is the worker's.
-        self.assertIn("'iamf-create'", (ROOT / 'src' / 'remux_helper.py').read_text(encoding='utf-8'))
+        self.assertIn("'iamf-create'", (ROOT / 'src' / 'engine' / 'remux_helper.py').read_text(encoding='utf-8'))
         self.assertIn('static let capability = "iamf-create"', RULES)
 
     # Scenario: the tick box is in the video panel and the audio-export panel, with the owner's wording.
     def test_row_in_both_panels(self):
-        self.assertEqual(APP.count('option("Also make an Eclipsa Audio (IAMF) copy", \\.iamf, .iamf,'), 2)
+        self.assertEqual(APP.count('option(OptionText.iamf, \\.iamf, .iamf,'), 2)
 
     # Scenario: the row summary says so when the copy will be made.
     def test_row_summary_mentions_the_copy(self):
@@ -138,10 +139,10 @@ class JobPins(unittest.TestCase):
         self.assertIn('OptionRules.applicability(of: .iamf', wanted)
         self.assertIn('trashesSourceAfterExport: false', block(APP, r'private func iamfJob\('))
 
-    # Scenario: Remux Now runs ALL of a file's prepared jobs (the IAMF copy, then the normal one), not only the first, and a
+    # Scenario: Remux Now (one file, nothing waiting; D-529) runs ALL of a file's prepared jobs (the IAMF copy, then the normal one), not only the first, and a
     # stop puts the file back in the list from the job that has its facts.
     def test_remux_now_runs_every_prepared_job(self):
-        now = block(APP, r'func remuxNow\(\)')
+        now = block(APP, r'func runSingleFileNow\(\)')
         self.assertNotIn('.first', now)
         self.assertIn('startRun(script, alone: jobs)', now)
         run = APP[APP.index('private func startRun('):]
@@ -176,7 +177,7 @@ class GuidePins(unittest.TestCase):
     # Scenario: the guide section names the tick box, the settings, the order and the limits of what was tried.
     def test_section(self):
         section = GUIDE.split('### Eclipsa Audio (IAMF) copy\n', 1)[1].split('\n### ', 1)[0]
-        for words in ('Also make an Eclipsa Audio (IAMF) copy', '_IAMF', 'IAMF sound coding', 'Follow the source',
+        for words in ('Also save a separate Eclipsa Audio (IAMF) copy', '_IAMF', 'IAMF sound coding', 'Follow the source',
                       'Allow approximate speaker mixes from Atmos and DTS:X', 'Make the IAMF Copy', 'Skip the IAMF Copy',
                       'There is no AAC choice', 'just before the file', 'have not been played on a real IAMF device'):
             self.assertIn(words, section)

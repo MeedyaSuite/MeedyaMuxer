@@ -2,7 +2,7 @@
 # Copyright © 2026 MWBM Partners. All rights reserved.
 # Test framework: https://docs.python.org/3/library/unittest.html
 """Generated clips only (FFmpeg lavfi sources and one generated title picture); the owner's film is never touched. The text
-check needs the bundled picture helper, which is compiled from src/image_prepare.swift; the tests skip when it cannot be built."""
+check needs the bundled picture helper, which is compiled from src/apple/image_prepare.swift; the tests skip when it cannot be built."""
 # Path builds file paths.
 from pathlib import Path
 # subprocess runs FFmpeg to make the clips.
@@ -18,7 +18,7 @@ import unittest
 from unittest import mock
 
 # The worker source folder is not a package, so add it to the import path first.
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src' / 'engine'))
 # The tests folder holds the shared fixture modules.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 # Tool paths (ffmpeg, ffprobe).

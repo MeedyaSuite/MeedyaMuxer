@@ -1,11 +1,12 @@
 # Check the app's side of separate copies: copy numbers, the step-aside rule and claims shared with the worker (D-326).
 # Copyright © 2026 MWBM Partners. All rights reserved.
 #
-# Purpose: builds tests/instance_check.swift with src/InstanceSlots.swift, src/FileClaims.swift and src/OutputName.swift,
-# runs it as real processes against scratch folders, and compares its claim keys with src/file_claims.py. It starts no
+# Purpose: builds tests/instance_check.swift with src/apple/InstanceSlots.swift, src/apple/FileClaims.swift and src/apple/OutputName.swift,
+# runs it as real processes against scratch folders, and compares its claim keys with src/engine/file_claims.py. It starts no
 # app. Skipped without swiftc.
 """Two processes get different copy numbers; the app and the worker see each other's claims."""
 import os
+from srclayout import src_folder  # which src/ folder holds a file name (D-440)
 from pathlib import Path
 import shutil
 import subprocess
@@ -16,7 +17,7 @@ import unittest
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / 'src'))
+sys.path.insert(0, str(ROOT / 'src' / 'engine'))
 import file_claims  # noqa: E402
 
 
@@ -30,7 +31,7 @@ class InstanceCopyTests(unittest.TestCase):
         arch = subprocess.check_output(['/usr/bin/uname', '-m'], text=True).strip()
         subprocess.run(['/usr/bin/xcrun', 'swiftc', '-parse-as-library', '-swift-version', '5', '-suppress-warnings',
                         '-target', f'{arch}-apple-macos13.0', '-module-cache-path', str(Path(scratch.name, 'cache')),
-                        *(str(ROOT / 'src' / name) for name in ('InstanceSlots.swift', 'FileClaims.swift', 'OutputName.swift', 'SettingsStore.swift')),
+                        *(str(ROOT / 'src' / src_folder(name) / name) for name in ('InstanceSlots.swift', 'FileClaims.swift', 'OutputName.swift', 'SettingsStore.swift')),
                         str(ROOT / 'tests' / 'instance_check.swift'), '-o', str(cls.program)], check=True)
 
     def setUp(self):
@@ -64,12 +65,12 @@ class InstanceCopyTests(unittest.TestCase):
                               check=True).stdout.splitlines()
 
     def test_new_instance_empties_every_install_marker(self):
-        place = (ROOT / 'src' / 'InstallPlace.swift').read_text(encoding='utf-8')
-        slots = (ROOT / 'src' / 'InstanceSlots.swift').read_text(encoding='utf-8')
+        place = (ROOT / 'src' / 'apple' / 'InstallPlace.swift').read_text(encoding='utf-8')
+        slots = (ROOT / 'src' / 'apple' / 'InstanceSlots.swift').read_text(encoding='utf-8')
         for variable in ('MEEDYA_INSTALLED_TO', 'MEEDYA_INSTALLED_BY', 'MEEDYA_EJECT'):
             self.assertIn(f'= "{variable}"', place)
             self.assertIn(f'"{variable}": ""', slots)
-        app = (ROOT / 'src' / 'MacRemuxHelperApp.swift').read_text(encoding='utf-8')
+        app = (ROOT / 'src' / 'apple' / 'MacRemuxHelperApp.swift').read_text(encoding='utf-8')
         self.assertIn('configuration.environment = InstanceSlots.newInstanceEnvironment', app)
 
     def test_the_rules(self):

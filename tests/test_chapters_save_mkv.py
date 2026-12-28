@@ -2,7 +2,7 @@
 # Copyright © 2026 MWBM Partners. All rights reserved.
 # How this file fits: an end-to-end test of the in-place chapter save for Matroska (MKV) and WebM files. It builds small
 # clips with FFmpeg, edits their chapters with MKVToolNix (mkvpropedit and mkvextract), and checks through the real
-# worker code (src/remux_helper.py save_chapters, src/chapter_save.py, src/chapter_files.py, src/chapters.py) that the edit
+# worker code (src/engine/remux_helper.py save_chapters, src/engine/chapter_save.py, src/engine/chapter_files.py, src/engine/chapters.py) that the edit
 # lands, that nothing else in the file changes, and that a failure leaves the original and no temporary files. The
 # Trash is replaced by a folder (tests/chapter_saving.py Saver), so nothing real is deleted.
 """Generated clips only; real FFmpeg and MKVToolNix; the Trash is a folder. Nothing is played."""
@@ -22,7 +22,7 @@ import unittest
 from unittest.mock import patch
 
 # Make src importable without installing.
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src' / 'engine'))
 # Make the sibling fixture modules importable.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 # Job level chapter functions: read, modify, revision.
@@ -657,7 +657,7 @@ class SaveMkvTests(unittest.TestCase):
         # Imported here because only this test needs it.
         import json
         # Path of the worker script.
-        script = Path(__file__).resolve().parents[1] / 'src' / 'remux_helper.py'
+        script = Path(__file__).resolve().parents[1] / 'src' / 'engine' / 'remux_helper.py'
         # A minimal environment so the program cannot touch the real home folder.
         env = {'PATH': '/opt/homebrew/bin:/usr/bin:/bin', 'HOME': str(self.folder), 'TMPDIR': str(self.folder)}
         # Run it as a child process and capture its output.

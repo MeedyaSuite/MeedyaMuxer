@@ -14,7 +14,7 @@ import unittest
 # The repository root.
 ROOT = Path(__file__).resolve().parents[1]
 # Make src/ importable.
-sys.path.insert(0, str(ROOT / 'src'))
+sys.path.insert(0, str(ROOT / 'src' / 'engine'))
 # properties_read holds run_tool, the code under test.
 import properties_read as read
 

@@ -3,7 +3,7 @@
 # Copyright © 2026 MWBM Partners. All rights reserved.
 
 """The app is Swift and is not launched. What runs: the worker on generated clips, and tests/loss_notice_check.swift
-(built with src/LossNotice.swift and src/CompanionPlans.swift, no window opened). HOME and TMPDIR must be scratch
+(built with src/apple/LossNotice.swift and src/apple/CompanionPlans.swift, no window opened). HOME and TMPDIR must be scratch
 folders. Skipped without swiftc, FFmpeg with x264, or MKVToolNix."""
 # io.StringIO captures printed output.
 import io
@@ -27,7 +27,7 @@ from unittest.mock import patch
 # The repository root (parent of tests/), used to find source files.
 ROOT = Path(__file__).resolve().parents[1]
 # Put the project's src folder first on the import path.
-sys.path.insert(0, str(ROOT / 'src'))
+sys.path.insert(0, str(ROOT / 'src' / 'engine'))
 # Put the tests folder on the path so the shared helpers are found.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 # Module under test: builds and cleans the 'details not kept' items shown to the user.
@@ -38,9 +38,10 @@ import media_fixtures as media
 import preference_guard
 # Worker module under test.
 import remux_helper as worker
+from swift_source import app_source
 
 # The text of the Swift app source; some tests pin wording in it. The app is never launched.
-APP = (ROOT / 'src' / 'MacRemuxHelperApp.swift').read_text(encoding='utf-8')
+APP = app_source()
 # Path of swiftc, or None; the Swift-building tests are skipped when absent.
 SWIFTC = shutil.which('swiftc')
 # True when FFmpeg with x264 is present.
@@ -252,8 +253,8 @@ class TextFromAFilesOwnTags(unittest.TestCase):
             # Compile with swiftc through xcrun: library mode, Swift 5, no warnings, private module cache and the sources listed.
             built = subprocess.run(
                 ['/usr/bin/xcrun', 'swiftc', '-parse-as-library', '-swift-version', '5', '-suppress-warnings',
-                 '-module-cache-path', str(folder / 'cache'), str(ROOT / 'src' / 'LossNotice.swift'),
-                 str(ROOT / 'src' / 'CompanionPlans.swift'), str(ROOT / 'src' / 'SettingsStore.swift'),
+                 '-module-cache-path', str(folder / 'cache'), str(ROOT / 'src' / 'apple' / 'LossNotice.swift'),
+                 str(ROOT / 'src' / 'apple' / 'CompanionPlans.swift'), str(ROOT / 'src' / 'apple' / 'SettingsStore.swift'),
                  str(ROOT / 'tests' / 'memory_settings.swift'), str(ROOT / 'tests' / 'loss_notice_check.swift'),
                  '-o', str(program)], capture_output=True, text=True, timeout=600)
             # Compilation must succeed; the last 3000 characters of the error are the message.
@@ -292,8 +293,8 @@ class TextFromAFilesOwnTags(unittest.TestCase):
             # Compile as above.
             built = subprocess.run(
                 ['/usr/bin/xcrun', 'swiftc', '-parse-as-library', '-swift-version', '5', '-suppress-warnings',
-                 '-module-cache-path', str(folder / 'cache'), str(ROOT / 'src' / 'LossNotice.swift'),
-                 str(ROOT / 'src' / 'CompanionPlans.swift'), str(ROOT / 'src' / 'SettingsStore.swift'),
+                 '-module-cache-path', str(folder / 'cache'), str(ROOT / 'src' / 'apple' / 'LossNotice.swift'),
+                 str(ROOT / 'src' / 'apple' / 'CompanionPlans.swift'), str(ROOT / 'src' / 'apple' / 'SettingsStore.swift'),
                  str(ROOT / 'tests' / 'memory_settings.swift'), str(ROOT / 'tests' / 'loss_notice_check.swift'),
                  '-o', str(program)], capture_output=True, text=True, timeout=600)
             # Must succeed.
@@ -336,10 +337,11 @@ class Wording(unittest.TestCase):
     def test_the_join_dialog_no_longer_claims_mkv_keeps_everything(self):
         # The false claim is absent.
         self.assertNotIn('MKV keeps all of them', APP)
-        # The new line builder is used.
-        self.assertIn('LossNotice.joinSwitchLine(keepsAll: keepsAll)', APP)
-        # The value from the worker is passed.
-        self.assertIn('keepsAll: check.keepsAll', APP)
+        # The new line builder is used, in the one review window (D-522), with the value the worker sent.
+        builder = (ROOT / 'src' / 'apple' / 'JoinReviewBuilder.swift').read_text(encoding='utf-8')
+        window = (ROOT / 'src' / 'apple' / 'JoinReviewWindow.swift').read_text(encoding='utf-8')
+        self.assertIn('LossNotice.joinSwitchLine(keepsAll: found.keepsAll)', builder)
+        self.assertIn('state.check.switchLine', window)
 
     # Scenario: take the app's lossless(for:) function body. Expectation: it suggests only formats whose loss list is empty.
     # A failure means the remux dialog could suggest a lossy format. Pins source text.
@@ -358,9 +360,11 @@ class Wording(unittest.TestCase):
         # Agreeable filter on the list.
         self.assertIn('LossNotice.agreeable(lossItems(for: source))', APP)
         # Only agreeable ids are sent.
-        self.assertIn('LossNotice.ids(LossNotice.agreeable(losses))', APP)
-        # The guarded button appears twice.
-        self.assertEqual(APP.count('proceedTitle: mayContinue ? "Continue Without Them" : nil'), 2)
+        # (The join's own list is agreed in the review window: only agreeable ids go, and a detail that can never be agreed leaves Join off.)
+        self.assertIn('LossNotice.ids(agreeable)', (ROOT / 'src' / 'apple' / 'JoinReviewBuilder.swift').read_text(encoding='utf-8'))
+        self.assertIn('LossNotice.notAgreeable', (ROOT / 'src' / 'apple' / 'JoinReviewWindow.swift').read_text(encoding='utf-8'))
+        # The guarded button appears once, in the remux dialog; the join has no Continue button to guard.
+        self.assertEqual(APP.count('proceedTitle: mayContinue ? "Continue Without Them" : nil'), 1)
 
     # Scenario: check the app source for the queue summary call and the single-remux wording. Expectation: both present.
     # A failure means a stopped job could be counted as finished or the user not told where the file went. Pins source text.

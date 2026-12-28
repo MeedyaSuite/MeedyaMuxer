@@ -36,7 +36,7 @@ import unittest
 from unittest.mock import patch
 
 # Put src/ first so the worker modules import from the repository, not an installed copy.
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src' / 'engine'))
 # Put tests/ on the path so sibling test helper modules import by name.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 # apple_check decodes files with Apple's own decoder (through a small Swift helper) for the cross-check.
@@ -75,7 +75,7 @@ class Mp4Tests(unittest.TestCase):
         # Compile the worker's Swift decode-check source into the helper; check=True raises if swiftc fails.
         subprocess.run((apple_check.SWIFTC, '-parse-as-library', '-suppress-warnings', '-module-cache-path',
                         # The module cache is private to the folder so the user's real cache is untouched.
-                        str(cls.folder / 'cache'), str(Path(worker.__file__).with_name('apple_decode_check.swift')),
+                        str(cls.folder / 'cache'), str(Path(worker.__file__).resolve().parent.parent / 'apple' / 'apple_decode_check.swift'),
                         # -o names the output program.
                         '-o', str(cls.helper)), check=True, capture_output=True)
 

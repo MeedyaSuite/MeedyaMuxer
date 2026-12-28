@@ -30,7 +30,7 @@ from unittest.mock import patch
 # The repository root.
 ROOT = Path(__file__).resolve().parent.parent
 # Make src importable.
-sys.path.insert(0, str(ROOT / 'src'))
+sys.path.insert(0, str(ROOT / 'src' / 'engine'))
 # Make the shared fixtures importable.
 sys.path.insert(0, str(ROOT / 'tests'))
 # Helpers that build MP4 files with chapters (noqa E402: import after the path change).

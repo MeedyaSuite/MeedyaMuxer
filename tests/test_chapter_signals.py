@@ -31,7 +31,7 @@ import unittest
 # Repository root.
 ROOT = Path(__file__).resolve().parents[1]
 # src/ holds chapter_signals; tests/ holds the shared clip generator.
-sys.path.insert(0, str(ROOT / 'src'))
+sys.path.insert(0, str(ROOT / 'src' / 'engine'))
 # Also put the tests folder on the path so the fixture module imports by name.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 # The module under test.
@@ -285,6 +285,28 @@ class Store(Base):
         self.assertAlmostEqual(found.scene[1], 1.0)
         # Permissions are exactly 0600 (read and write for the owner only).
         self.assertEqual(oct(path.stat().st_mode & 0o777), oct(0o600))
+
+    # Scenario: the crop numbers round-trip, a store of version 1 (no crop part) is refused rather than misread, and a crop part whose
+    # length is not four a picture is refused. Failure means old caches could be read as new ones or a bad crop part be trusted.
+    def test_the_crop_part_round_trips_and_old_versions_are_refused(self):
+        self.cache.mkdir()
+        path = self.cache / 'c.chapsig'
+        crop = [0, 48, 639, 311, 1, 2, 3, 4]
+        signals.write_store(path, {'lookWidth': 640}, [0, 40_000_000], [0, 0], [0, 0], bytes(288), [], crop)
+        found = signals.read_store(path)
+        self.assertEqual(found.crop, crop)
+        self.assertEqual(signals.VERSION, 2)
+        # The same file with its version changed to 1 is "another version".
+        data = path.read_bytes().replace(b'"version": 2', b'"version": 1')
+        old = self.cache / 'old.chapsig'
+        old.write_bytes(data)
+        with self.assertRaises(ValueError):
+            signals.read_store(old)
+        # Seven numbers for two pictures: refused.
+        bad = self.cache / 'bad.chapsig'
+        signals.write_store(bad, {}, [0, 40_000_000], [0, 0], [0, 0], bytes(288), [], crop[:7])
+        with self.assertRaises(ValueError):
+            signals.read_store(bad)
 
     # Scenario: take a real store and damage it six ways (cut at 20 bytes, last 3 bytes missing, an extra byte, empty, text,
     # wrong format version). Each read must raise ValueError whose text contains 'damaged'. Failure means a corrupt cache
@@ -647,6 +669,21 @@ class Parsing(unittest.TestCase):
         # 1e999 and -5 read as 0 (not trusted), 99.9 is cut to 99.
         self.assertEqual(black, [0, 0, 99])
 
+    # Scenario: cropdetect lines give four numbers a picture; a missing line, a negative or fractional number, a number of 65535 or more,
+    # and an empty box (x1 after x2, as a fully black picture gives) all read as NO_CROP. Failure means a bad line could place a crop.
+    def test_crop_values_are_range_checked(self):
+        # Four pictures: a good one, one with a missing y2 and a negative x1, a fully black one, one with odd numbers.
+        path = self.write('frame:0\nlavfi.cropdetect.x1=0\nlavfi.cropdetect.x2=639\nlavfi.cropdetect.y1=48\nlavfi.cropdetect.y2=311\n'
+                          'lavfi.cropdetect.w=640\nframe:1\nlavfi.cropdetect.x1=-4\nlavfi.cropdetect.x2=639\nlavfi.cropdetect.y1=48\n'
+                          'frame:2\nlavfi.cropdetect.x1=639\nlavfi.cropdetect.x2=0\nlavfi.cropdetect.y1=359\nlavfi.cropdetect.y2=0\n'
+                          'frame:3\nlavfi.cropdetect.x1=1.5\nlavfi.cropdetect.x2=70000\nlavfi.cropdetect.y1=nan\nlavfi.cropdetect.y2=7\n')
+        scene, black, crop = signals.parse_picture_stats(path, with_crop=True)
+        self.assertEqual(len(scene), 4)
+        none = [signals.NO_CROP] * 4
+        self.assertEqual(crop, [0, 48, 639, 311] + none + none + none)
+        # Without the flag the old two lists come back.
+        self.assertEqual(len(signals.parse_picture_stats(path)), 2)
+
     # Scenario: sound level lines of -inf, nan, +12.5, -23.04, text and -250 dB. Unreadable or very quiet values become -1000
     # (silence, tenths of a dB), +12.5 clamps to 0 and -23.04 becomes -230. Failure means levels are wrong or crash the parse.
     def test_level_values_are_clamped_and_unreadable_ones_are_silence(self):
@@ -686,6 +723,35 @@ class Parsing(unittest.TestCase):
         with self.assertRaises(ValueError):
             # Parse with the default cap; only MAX_FRAMES was lowered.
             signals.parse_picture_stats(path)
+
+
+    # Scenario (#618 review): the real picture-pass filter text, run on a generated 60-picture clip, prints well under
+    # PICTURE_BYTES_MAX bytes a picture even with the longest picture numbers and times added, still carries the four crop edges, and
+    # the picture text cap covers MAX_FRAMES at that bound, so the picture count is always reached before the text cap. Failure means
+    # a long file (7.8 hours at 60 pictures a second before the fix) would be refused as "printed more than expected".
+    @unittest.skipUnless(fx.AVAILABLE, 'FFmpeg is needed')
+    def test_the_picture_text_is_small_and_the_cap_covers_the_picture_limit(self):
+        folder = Path(tempfile.mkdtemp(prefix='bytes-'))
+        self.addCleanup(shutil.rmtree, folder, True)
+        # The real graph on a generated clip (stream 0), printed text kept in a file.
+        text = folder / 'text'
+        with open(text, 'wb') as out:
+            subprocess.run([fx.FFMPEG, '-nostdin', '-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=s=1280x720:r=60:d=1', '-filter_complex',
+                            signals.picture_graph(0), '-map', '[s]', '-fps_mode', 'passthrough', '-f', 'null', '-', '-map', '[g]',
+                            '-f', 'null', '-'], stdout=out, check=True)
+        scene, black, crop = signals.parse_picture_stats(text, with_crop=True)
+        self.assertEqual(len(scene), 60)
+        # The four edges are still there (not the no-measurement marker).
+        self.assertNotIn(signals.NO_CROP, crop)
+        # Bytes a picture, with room added for the longest picture number and time of a file at the picture limit.
+        longest = len('frame:2999999 pts:2999999999 pts_time:99999.999999\n') - len('frame:59 pts:59 pts_time:0.983333\n')
+        per_picture = text.stat().st_size / 60 + longest
+        self.assertLess(per_picture, signals.PICTURE_BYTES_MAX)
+        self.assertLess(per_picture, 220)
+        # No unused cropdetect line is printed.
+        self.assertNotIn(b'cropdetect.limit', text.read_bytes())
+        # The cap covers every allowed picture at the bound, so MAX_FRAMES is reached first.
+        self.assertGreaterEqual(signals.PICTURE_TEXT_CAP, signals.MAX_FRAMES * per_picture)
 
 
 # StopAndStall protects stop and stall handling using a fake FFmpeg that hangs or stops half way: a stall must end the run
@@ -818,7 +884,7 @@ class StopAndStall(Base):
         code = ("import sys; sys.path.insert(0, %r)\nimport chapter_signals as s\n"
                 "tools = {'ffmpeg': %r, 'ffprobe': %r}\n"
                 "s.analyse_job({'source': %r, 'cache': %r, 'tools': tools})\n"
-                % (str(ROOT / 'src'), fake, fx.FFPROBE, str(self.clips['25-mkv'][0]), str(self.cache)))
+                % (str(ROOT / 'src' / 'engine'), fake, fx.FFPROBE, str(self.clips['25-mkv'][0]), str(self.cache)))
         # Start the child with output captured.
         # Start the child with its output captured.
         process = subprocess.Popen([sys.executable, '-B', '-c', code], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
@@ -876,7 +942,7 @@ class StopAndStall(Base):
         code = ("import sys; sys.path.insert(0, %r)\nimport chapter_signals as s, job_progress\n"
                 "tools = {'ffmpeg': %r, 'ffprobe': %r}\n"
                 "s.analyse_job({'source': %r, 'cache': %r, 'tools': tools})\n"
-                % (str(ROOT / 'src'), fx.FFMPEG, fx.FFPROBE, str(path), str(self.cache)))
+                % (str(ROOT / 'src' / 'engine'), fx.FFMPEG, fx.FFPROBE, str(path), str(self.cache)))
         # Run it for at most two minutes.
         done = subprocess.run([sys.executable, '-B', '-c', code], capture_output=True, text=True, timeout=120)
         # It must exit cleanly.
@@ -919,7 +985,7 @@ class Memory(unittest.TestCase):
                 "r = s.analyse({'source': %r, 'cache': %r, 'threads': 4}, {'ffmpeg': %r, 'ffprobe': %r}, progress=False)\n"
                 "print(r['summary']['pictures'], resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss,"
                 " resource.getrusage(resource.RUSAGE_SELF).ru_maxrss)\n"
-                % (str(ROOT / 'src'), str(clip), str(folder / 'cache'), fx.FFMPEG, fx.FFPROBE))
+                % (str(ROOT / 'src' / 'engine'), str(clip), str(folder / 'cache'), fx.FFMPEG, fx.FFPROBE))
         # Run the child for at most 300 seconds.
         done = subprocess.run([sys.executable, '-B', '-c', code], capture_output=True, text=True, timeout=300)
         # It must exit cleanly.

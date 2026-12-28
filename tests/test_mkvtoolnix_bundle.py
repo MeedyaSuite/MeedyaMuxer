@@ -30,7 +30,7 @@ from unittest.mock import patch
 # Repository root, found from this file's own location.
 ROOT = Path(__file__).resolve().parent.parent
 # Make src importable first.
-sys.path.insert(0, str(ROOT / 'src'))
+sys.path.insert(0, str(ROOT / 'src' / 'engine'))
 # The module under test: contains choose_mkv_tool and related helpers.
 import remux_helper as worker  # noqa: E402
 
@@ -182,13 +182,13 @@ class BuildScriptTests(unittest.TestCase):
         # Read the build script as text.
         script = (ROOT / 'BuildApp.command').read_text()
         # Module file names listed inside the cp ... {a,b,c} brace list.
-        listed = set(re.findall(r'([\w-]+\.py)', re.search(r'cp "\$sources"/\{(.*?)\}', script, re.S).group(1)))
+        listed = set(re.findall(r'([\w-]+\.py)', re.search(r'cp "\$engine_src"/\{(.*?)\}', script, re.S).group(1)))
         # Names of all modules in src.
-        modules = {p.stem for p in (ROOT / 'src').glob('*.py')}
+        modules = {p.stem for p in (ROOT / 'src' / 'engine').glob('*.py')}
         # Modules some source imports.
         needed = set()
         # Scan every source file.
-        for source in (ROOT / 'src').glob('*.py'):
+        for source in (ROOT / 'src' / 'engine').glob('*.py'):
             # Examine each line for import statements.
             for line in source.read_text().splitlines():
                 # Matches 'import x' or 'from x import'.

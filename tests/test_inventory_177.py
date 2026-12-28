@@ -19,7 +19,7 @@ import unittest
 import unittest.mock
 
 # Put the project src folder first so the code under test is imported.
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src' / 'engine'))
 # Put the tests folder on the path as well.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 # inventory compares what a file held before a copy with what it holds after, and lists the losses.

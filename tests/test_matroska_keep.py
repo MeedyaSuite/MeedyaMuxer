@@ -20,7 +20,7 @@ from unittest.mock import patch
 import zlib
 
 # Put src/ on the import path so the worker modules load without installing anything.
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src' / 'engine'))
 # Put tests/ on the path for the shared Matroska fixtures.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 # Reader for the Matroska structure (tracks, chapters, attachments, blocks).
@@ -489,6 +489,22 @@ class MatroskaKeepTests(unittest.TestCase):
 # Protects the choice of default sound track in an MKV copy: the best track of the default language and role is
 # marked default and no other flag changes (D-061). Skipped without FFmpeg and MKVToolNix. A failure means the wrong
 # track plays by default, or an unrelated flag is altered.
+class TagLanguageTests(unittest.TestCase):
+    """A plain BCP 47 code that newer mkvpropedit writes next to a three-letter tag language is not a difference (#620)."""
+
+    # Scenario: "en" next to "eng" is dropped when comparing a tag entry; "en-GB" and a lone "en" are kept; nested entries too.
+    def test_derived_language_is_ignored_but_real_differences_show(self):
+        ids = matroska_details.IDS
+        name, lang, bcp, text = ids['TagName'], ids['TagLanguage'], ids['TagLanguageBCP47'], ids['TagString']
+        plain = [(name, 'BPS'), (lang, 'eng'), (text, '1')]
+        derived = plain + [(bcp, 'en')]
+        self.assertEqual(matroska_keep._entry(plain), matroska_keep._entry(derived))
+        self.assertNotEqual(matroska_keep._entry(plain), matroska_keep._entry(plain + [(bcp, 'en-GB')]))
+        self.assertNotEqual(matroska_keep._entry([(name, 'BPS'), (text, '1')]), matroska_keep._entry([(name, 'BPS'), (text, '1'), (bcp, 'en')]))
+        nested = matroska_details.IDS['SimpleTag']
+        self.assertEqual(matroska_keep._entry([(nested, plain)]), matroska_keep._entry([(nested, derived)]))
+
+
 @unittest.skipIf(fixtures.MISSING, 'FFmpeg or MKVToolNix is missing')
 class DefaultSoundTests(unittest.TestCase):
     """An MKV copy marks the best sound track of the default language and role (D-061) and changes no other flag."""
@@ -862,6 +878,59 @@ class MatroskaReaderTests(unittest.TestCase):
             self.assertEqual(len(matroska_details.tracks(matroska_details.read(short))), 1)
             # Reading the blocks must not raise.
             matroska_details.blocks(short)
+
+
+# The minimum cache setting of a track is dropped without asking and named in the Run Log (D-472, #621).
+class MinimumCacheTests(unittest.TestCase):
+    """quiet_drops and verify_matroska_details, with the file comparison stood in for by a fixed list of lost details."""
+
+    # Scenario: the MakeMKV phrase is split off. A failure means a MakeMKV rip would stop the job again.
+    def test_the_minimum_cache_is_split_off_and_named_in_plain_words(self):
+        # Every other phrase stays on the list that needs approval, in order.
+        needed, notes = matroska_keep.quiet_drops(['the minimum cache of track 1', 'the maximum cache of track 1', 'the file family identifier'])
+        # The maximum cache and the family identifier still need approval.
+        self.assertEqual(needed, ['the maximum cache of track 1', 'the file family identifier'])
+        # One plain sentence for the minimum cache.
+        self.assertEqual(notes, ['The minimum-cache setting (an old playback hint) of track 1 was not kept.'])
+
+    # Scenario: the prediction before a job no longer lists the minimum cache, for any value; the maximum cache is still listed.
+    def test_the_prediction_does_not_list_the_minimum_cache(self):
+        # A source whose track carries minimum cache 1 (MakeMKV) or a large value, and a maximum cache.
+        for value in (1, 4096):
+            # The track's elements, flattened the way expected_losses reads them.
+            with self.subTest(minimum_cache=value), patch.object(matroska_keep.mkv, 'read', return_value={matroska_keep.mkv.INFO: []}), \
+                    patch.object(matroska_keep.mkv, 'tracks', return_value=[0]), \
+                    patch.object(matroska_keep.mkv, 'compression', return_value=False), \
+                    patch.object(matroska_keep.mkv, 'get', return_value=None), \
+                    patch.object(matroska_keep.mkv, 'children', return_value=[]), \
+                    patch.object(matroska_keep, '_paths', return_value={}), \
+                    patch.object(matroska_keep, '_flat', side_effect=lambda *_: [('MinCache', value), ('MaxCache', 8)]):
+                # Only the maximum cache is predicted as lost.
+                self.assertEqual(matroska_keep.expected_losses('x.mkv'), ['the maximum cache of track 1'])
+
+    # Scenario: a MakeMKV-style copy whose only difference is the minimum cache completes with no approval and says so.
+    def test_a_minimum_cache_alone_does_not_stop_the_job(self):
+        # Lines the job reports.
+        said = []
+        # No approval and no way to ask.
+        with patch.dict(worker.detail_approval, {'accepted': set(), 'confirm': None}), \
+                patch.object(matroska_keep, 'differences', return_value=['the minimum cache of track 1']):
+            # Must not raise UnagreedLosses.
+            worker.verify_matroska_details('a.mkv', 'b.mkv', [], (), said.append)
+        # The Run Log sentence is there.
+        self.assertIn('The minimum-cache setting (an old playback hint) of track 1 was not kept.', said)
+
+    # Scenario: any other unwritable item still stops the job, even beside a minimum cache.
+    def test_another_unwritable_item_still_stops_the_job(self):
+        # No approval and no way to ask.
+        with patch.dict(worker.detail_approval, {'accepted': set(), 'confirm': None}), \
+                patch.object(matroska_keep, 'differences', return_value=['the minimum cache of track 1', 'the maximum cache of track 1']):
+            # The maximum cache is not covered by D-472.
+            with self.assertRaises(worker.UnagreedLosses) as stopped:
+                # Checked after a copy.
+                worker.verify_matroska_details('a.mkv', 'b.mkv', [], (), lambda _: None)
+        # Only the maximum cache is named as unagreed.
+        self.assertEqual(stopped.exception.names, ['the maximum cache of track 1'])
 
 
 # Run the tests when this file is executed directly.

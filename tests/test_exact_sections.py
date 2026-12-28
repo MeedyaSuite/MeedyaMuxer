@@ -35,7 +35,7 @@ import unittest
 from unittest.mock import patch
 
 # Make src/ (the worker modules) and tests/ (media_fixtures) importable; the later insert ends up first on the path.
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src' / 'engine'))
 # Put tests/ on the import path (it ends up first).
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 # exact_sections and lossless hold the exact-start logic under test; media_fixtures makes clips; remux_helper is the worker.
@@ -573,7 +573,8 @@ class JoinTests(unittest.TestCase):
         # Output path for the converting join.
         output = base / 'converted.mkv'
         # convertAudioTo=-1 asks the join to convert sound to PCM.
-        text = sections_joined([(base / '0.mp4', None, None), (other, 13, None)], output, {'convertAudioTo': -1})
+        text = sections_joined([(base / '0.mp4', None, None), (other, 13, None)], output,
+                               {'convertAudioTo': -1, 'acceptedLosses': ['audio track 2: night-mode values (dynamic range) in clip 2']})
         # The reason for the PCM conversion is stated.
         self.assertIn('cannot append the PCM sound this join converts to', text)
         # And no re-compression is tried.

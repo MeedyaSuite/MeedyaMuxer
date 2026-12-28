@@ -24,7 +24,7 @@ import unittest
 from unittest.mock import patch
 
 # Put src/ first so the repository's worker imports.
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src' / 'engine'))
 # Put tests/ on the path so media_fixtures imports by name.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 # Builders for small test clips and a runner for external tools.

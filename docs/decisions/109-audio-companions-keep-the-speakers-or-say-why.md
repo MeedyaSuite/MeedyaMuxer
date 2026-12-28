@@ -8,5 +8,6 @@
 **Rules out:** silently mixing down; silently skipping the companion; dropping the rear speakers without saying so; making an ALAC companion whose speaker labels are wrong.
 **Where:** not built yet. To be built in #219 after the Opus design of the audio companions. D-016 (a join keeps the speakers by default) is unchanged.
 **Supersedes:** nothing.
+**Refined by:** [D-517](517-an-alac-copy-that-only-renames-the-side-surrounds-is-made-when-the-option-is-ticked-with-a-note.md)
 
 **Issue:** [#219](https://github.com/MeedyaSuite/MacRemuxHelper/issues/219)

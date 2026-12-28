@@ -275,32 +275,21 @@ plus_copy="$scratch/plus/MeedyaMuxer.app"
 run /bin/mkdir -p "${plus_copy:h}"
 # ditto keeps symbolic links, permissions and extended attributes.
 run "$ditto" "$plus_app" "$plus_copy"
-# The signing words, as BuildApp.command uses for a release build.
+# The signing words, as BuildApp.command uses for a release build (kept here for the dry-run text).
 sign=("$codesign" --force --options runtime --timestamp --sign "$sign_identity")
-# Every nested Mach-O program and library, deepest first.
+# Programs and libraries, then each add-on bundle with its own sandbox entitlements (D-443), then the app, all by one script that tests can run.
 if [[ "$dry" == true ]]; then
     # The list depends on the built app, so describe it.
-    print -r -- "   would find every Mach-O file inside the copy (find, then file -b), sort deepest first and run for each:"
+    print -r -- "   would find every Mach-O file inside the copy except those inside an add-on (.appex), sort deepest first and run for each:"
     # The command for one file.
     print -r -- "   would run: ${(j: :)${(q-)sign[@]}} <each Mach-O file>"
-# Real run: find them.
+    # The add-on step.
+    print -r -- "   would then sign each .appex bundle with --entitlements src/apple/MeedyaMuxerLiveActivity.entitlements, and the app with --entitlements src/apple/MeedyaMuxer.entitlements."
+# Real run: the script does all three steps.
 else
-    # Collect the Mach-O files.
-    macho=()
-    # find -print0 handles spaces in names; each file is tested with file -b.
-    while IFS= read -r -d '' item; do
-        # Mach-O programs and libraries only.
-        if "$file" -b "$item" | /usr/bin/grep -q 'Mach-O'; then macho+=("$item"); fi
-    done < <(/usr/bin/find "$plus_copy" -type f -print0)
-    # Sort by the number of slashes, deepest first (the depth and a tab go in front, then are cut off again).
-    sorted=(${(f)"$(for item in $macho; do print -r -- "${#${(s:/:)item}}"$'\t'"$item"; done | /usr/bin/sort -rn | /usr/bin/cut -f2-)"})
-    # Sign each one.
-    for item in $sorted; do "${sign[@]}" "$item"; done
-    # Say how many.
-    print -r -- "   Signed ${#sorted} program(s) and library file(s)."
+    "$repo/tools/resign_scratch_app.zsh" --app "$plus_copy" --identity "$sign_identity" --codesign "$codesign" --file "$file" \
+        --app-entitlements "$repo/src/apple/MeedyaMuxer.entitlements" --addon-entitlements "$repo/src/apple/MeedyaMuxerLiveActivity.entitlements"
 fi
-# Then the app itself, with the entitlements.
-run "${sign[@]}" --entitlements "$repo/src/MeedyaMuxer.entitlements" "$plus_copy"
 # The re-signed copy must pass the strict check before it goes to Apple.
 run "$codesign" --verify --deep --strict "$plus_copy"
 
@@ -354,6 +343,11 @@ check_app() {
         # No file of that name may exist anywhere in the normal app.
         [[ -z "$(/usr/bin/find "$app" \( -name 'ffmpeg-fdk' -o -name 'ffprobe-fdk' \) -print -quit)" ]] || die "$label: the normal app contains ffmpeg-fdk or ffprobe-fdk, which must never be in it."
     fi
+    # The Live Activity add-on, when the app has one, must still be sandboxed (D-443): re-signing without its entitlements would strip that.
+    if [[ -d "$app/Contents/PlugIns/MeedyaMuxerLiveActivity.appex" ]]; then
+        # The entitlements the add-on carries now.
+        [[ "$("$codesign" -d --entitlements :- "$app/Contents/PlugIns/MeedyaMuxerLiveActivity.appex" 2>/dev/null)" == *"com.apple.security.app-sandbox"* ]] || die "$label: the Live Activity add-on has lost its sandbox entitlement."
+    fi
     # All passed for this app.
     print -r -- "   $label: all checks passed."
 }
@@ -406,8 +400,34 @@ for staged in "$test_dir/.MeedyaMuxer.app.new" "$test_dir/.MeedyaMuxerPlus.app.n
     # Ticket check.
     run "$xcrun" stapler validate "$staged"
 done
-# Replace the two apps (only these two names are touched; everything else in the folder stays).
-run /bin/rm -rf -- "$test_dir/MeedyaMuxer.app" "$test_dir/MeedyaMuxerPlus.app"
+# Keep the previous two apps (only these two names are touched; everything else in the folder stays). They are never deleted:
+# they are moved into build/test/build<N>/, N being the previous app's build number (a number is added to the folder name
+# when that folder already exists, so nothing is ever overwritten).
+if [[ "$dry" == true ]]; then
+    # Dry run: say what a real run would do.
+    print -r -- "+ move any previous MeedyaMuxer.app and MeedyaMuxerPlus.app into $test_dir/build<previous build number>/"
+elif [[ -e "$test_dir/MeedyaMuxer.app" || -e "$test_dir/MeedyaMuxerPlus.app" ]]; then
+    # The previous build number, from the previous normal app (else the previous Plus app), else "unknown".
+    previous_build=""
+    for previous_app in "$test_dir/MeedyaMuxer.app" "$test_dir/MeedyaMuxerPlus.app"; do
+        # The first readable build number wins.
+        if [[ -z "$previous_build" && -f "$previous_app/Contents/Info.plist" ]]; then
+            previous_build=$("$plistbuddy" -c 'Print CFBundleVersion' "$previous_app/Contents/Info.plist" 2>/dev/null) || previous_build=""
+        fi
+    done
+    # Only plain digits and letters go into a folder name.
+    previous_build=${previous_build//[^0-9A-Za-z]/}
+    [[ -n "$previous_build" ]] || previous_build="unknown"
+    # A folder that does not exist yet: build<N>, else build<N>-2, build<N>-3 and so on.
+    archive="$test_dir/build$previous_build"
+    suffix=2
+    while [[ -e "$archive" ]]; do archive="$test_dir/build$previous_build-$suffix"; suffix=$((suffix + 1)); done
+    run /bin/mkdir -- "$archive"
+    for previous_app in MeedyaMuxer.app MeedyaMuxerPlus.app; do
+        # Move each previous app that is there.
+        if [[ -e "$test_dir/$previous_app" ]]; then run /bin/mv "$test_dir/$previous_app" "$archive/$previous_app"; fi
+    done
+fi
 # Move the staged normal app into place.
 run /bin/mv "$test_dir/.MeedyaMuxer.app.new" "$test_dir/MeedyaMuxer.app"
 # Move the staged Plus app into place.

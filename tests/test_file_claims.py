@@ -1,7 +1,7 @@
 # Check the claims that keep separate copies of MeedyaMuxer off each other's files (D-326).
 # Copyright © 2026 MWBM Partners. All rights reserved.
 #
-# Purpose: real processes race for src/file_claims.py claims, and the real worker is started on a claimed file to show
+# Purpose: real processes race for src/engine/file_claims.py claims, and the real worker is started on a claimed file to show
 # that every entry point refuses before it does anything. HOME is a scratch folder throughout; nothing real is touched.
 """Two copies never work on the same file; a crashed copy never leaves one blocked."""
 import contextlib
@@ -19,7 +19,7 @@ import unittest
 from unittest.mock import patch
 
 SRC = Path(__file__).resolve().parents[1] / 'src'
-sys.path.insert(0, str(SRC))
+sys.path.insert(0, str(SRC / 'engine'))
 import file_claims  # noqa: E402
 import leftovers  # noqa: E402
 
@@ -57,7 +57,7 @@ class ClaimCase(unittest.TestCase):
 
     def racer(self, go, done, path, role='source', launch='', copy=''):
         env = dict(os.environ, MEEDYA_INSTANCE=launch, MEEDYA_COPY=copy)
-        process = subprocess.Popen([sys.executable, '-B', '-c', RACER, str(SRC), str(go), str(done), str(path), role],
+        process = subprocess.Popen([sys.executable, '-B', '-c', RACER, str(SRC / 'engine'), str(go), str(done), str(path), role],
                                    stdout=subprocess.PIPE, text=True, env=env)
 
         def end():
@@ -225,7 +225,7 @@ class WorkerEntryTests(ClaimCase):
         extra = ['--settings-input'] if settings is not None else []
         given = json.dumps(dict({'key': '', 'pin': ''}, **settings)) + '\n' if settings is not None else ''
         env = dict(os.environ, MEEDYA_INSTANCE='other-launch', MEEDYA_COPY='2')
-        return subprocess.run([sys.executable, '-B', str(SRC / 'remux_helper.py'), *extra, *arguments], input=given,
+        return subprocess.run([sys.executable, '-B', str(SRC / 'engine' / 'remux_helper.py'), *extra, *arguments], input=given,
                               capture_output=True, text=True, env=env, timeout=120)
 
     def test_every_entry_point_that_works_on_a_file_refuses_a_claimed_one(self):

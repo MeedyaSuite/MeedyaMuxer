@@ -1,7 +1,7 @@
 # Check the broadcast guide read as tags (P34, D-046).
 # Copyright © 2026 MWBM Partners. All rights reserved.
 #
-# Purpose: guards src/broadcast_guide.py, which reads the electronic
+# Purpose: guards src/engine/broadcast_guide.py, which reads the electronic
 # programme guide (EIT event tables, service table SDT, clock tables TDT/TOT)
 # that digital TV recordings (MPEG transport streams, .ts) carry, and turns it
 # into file tags such as title, description, genre and date. The fake guide
@@ -29,7 +29,7 @@ import unittest
 import unittest.mock
 
 # Repository src/ on the import path (parents[1] of tests/x.py is the repo root).
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src' / 'engine'))
 # The tests folder, for the shared broadcast_fixtures helper.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 # Builders for fake DVB guide sections and test recordings.

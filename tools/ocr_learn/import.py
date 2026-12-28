@@ -3,7 +3,7 @@
 # Copyright © 2026 MWBM Partners. All rights reserved.
 # How this file fits: collect.py makes *.ocrlearn files (counts of short mix-ups, no dialogue). This tool reads one or many of
 # them, adds the counts together, and says which mix-ups have been seen often enough, across enough tracks, and consistently
-# enough to be worth a rule. It only writes a report. It never edits src/ocr_corrections.json or any app code: a proposal is not
+# enough to be worth a rule. It only writes a report. It never edits src/engine/ocr_corrections.json or any app code: a proposal is not
 # a rule. Optionally, --gate measures a candidate table with the tools/ocr_eval scorer and refuses it if any category got worse.
 """Merge `.ocrlearn` files and propose OCR correction rules.
 
@@ -37,7 +37,7 @@ MAX_COMPETITOR = 0.10  # no other replacement for the same token may take more t
 MAX_FALSE_NOTE = 0.005
 
 # The one line that must appear in every report (the plan's wording).
-NOT_A_RULE = ('A proposal is NOT a rule: it enters src/ocr_corrections.json only after test pictures for it exist, '
+NOT_A_RULE = ('A proposal is NOT a rule: it enters src/engine/ocr_corrections.json only after test pictures for it exist, '
               'tools/ocr_eval/score.py --cleanup shows no category\'s CER rising and false-note rate <= 0.5%, '
               'and an Opus review finds no serious problem.')
 
@@ -58,7 +58,7 @@ def load_module(name, path):
 # collect.py holds the file format name, schema number and the privacy self-check; reuse them so the two never disagree.
 collect = load_module('ocr_learn_collect', Path(__file__).resolve().parent / 'collect.py')
 # The shipped correction table's matching code (pure Python, no Vision).
-sys.path.insert(0, str(ROOT / 'src'))
+sys.path.insert(0, str(ROOT / 'src' / 'engine'))
 import ocr_corrections  # noqa: E402
 # The look-alike letters the collector counts as left alone (the same set as collect.py's KEPT_LETTERS).
 KEPT_TOKENS = set('lI1|0Oi!')

@@ -1,9 +1,9 @@
-// Runs the sizing rules of src/ResizableSheet.swift without opening a window.
+// Runs the sizing rules of src/apple/ResizableSheet.swift without opening a window.
 // Copyright © 2026 MWBM Partners. All rights reserved.
 
-// Built with src/ResizableSheet.swift by test_resizable_sheets.py. Prints "FAIL ..." for each wrong answer and "DONE" at the end.
+// Built with src/apple/ResizableSheet.swift by test_resizable_sheets.py. Prints "FAIL ..." for each wrong answer and "DONE" at the end.
 
-// Why Swift: SheetSizing (src/ResizableSheet.swift) decides how big every resizable sheet window opens and where it is
+// Why Swift: SheetSizing (src/apple/ResizableSheet.swift) decides how big every resizable sheet window opens and where it is
 // placed. These are pure sums on sizes, so the check needs no window. A failure means a sheet could open bigger than the
 // screen, below its minimum, or off-screen. test_resizable_sheets.py compiles and runs it and looks for "FAIL".
 import AppKit  // AppKit supplies CGSize and CGRect.

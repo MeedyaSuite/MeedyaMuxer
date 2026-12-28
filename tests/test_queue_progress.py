@@ -1,11 +1,11 @@
 # Issue #404: the pure rules for the overall queue progress and the job states.
 # Copyright © 2026 MWBM Partners. All rights reserved.
 #
-# This test module protects the queue progress rules in src/QueueProgress.swift. It has two halves: one compiles
+# This test module protects the queue progress rules in src/apple/QueueProgress.swift. It has two halves: one compiles
 # and runs a small Swift program against the real rules file, and the other reads the app source as plain text to
 # pin structural promises (the rules file stays free of UI code, is in the build list, and both tabs share one view).
 
-"""The app is Swift and is not launched here. src/QueueProgress.swift is built with tests/queue_progress_check.swift (no
+"""The app is Swift and is not launched here. src/apple/QueueProgress.swift is built with tests/queue_progress_check.swift (no
 window is opened) and run; the source rules check the file stays pure, is in the build list and that both tabs use the
 one shared view. HOME and TMPDIR must be scratch folders. Skipped without swiftc."""
 # Path gives object-style file paths instead of string juggling.
@@ -20,15 +20,16 @@ import subprocess
 import tempfile
 # unittest is the standard test framework used by the whole tests folder.
 import unittest
+from swift_source import app_source
 
 # Repository root: this file is tests/<name>.py, so parents[1] is the folder above tests/.
 ROOT = Path(__file__).resolve().parents[1]
 # Location of the Swift compiler, or None; used to skip the compile test when Swift is not installed.
 SWIFTC = shutil.which('swiftc')
 # Text of the pure queue-progress rules file, read once so the source tests can search it.
-RULES = (ROOT / 'src' / 'QueueProgress.swift').read_text(encoding='utf-8')
+RULES = (ROOT / 'src' / 'apple' / 'QueueProgress.swift').read_text(encoding='utf-8')
 # Text of the main app file, searched to prove the tabs use the shared progress view.
-APP = (ROOT / 'src' / 'MacRemuxHelperApp.swift').read_text(encoding='utf-8')
+APP = app_source()
 # Text of the build script, searched to prove the rules file is compiled into the app.
 BUILD = (ROOT / 'BuildApp.command').read_text(encoding='utf-8')
 
@@ -53,7 +54,7 @@ class QueueProgressProgram(unittest.TestCase):
                 # -parse-as-library lets the check file hold top-level types; warnings are hidden to keep output short.
                 ['/usr/bin/xcrun', 'swiftc', '-parse-as-library', '-swift-version', '5', '-suppress-warnings',
                  # A private module cache keeps the compile away from the user's real cache.
-                 '-module-cache-path', str(folder / 'cache'), str(ROOT / 'src' / 'QueueProgress.swift'),
+                 '-module-cache-path', str(folder / 'cache'), str(ROOT / 'src' / 'apple' / 'QueueProgress.swift'), str(ROOT / 'src' / 'apple' / 'LossNotice.swift'), str(ROOT / 'src' / 'apple' / 'SettingsStore.swift'),
                  # The check program and the output path complete the swiftc command line.
                  str(ROOT / 'tests' / 'queue_progress_check.swift'), '-o', str(program)],
                 # Ten minutes is generous because the first Swift compile on a cold machine can be slow.
@@ -76,7 +77,7 @@ class QueueProgressSource(unittest.TestCase):
     # tested without a window).
     def test_the_file_is_in_the_build_list_and_stays_pure(self):
         # The quoted path must appear in BuildApp.command's compile list.
-        self.assertIn('"$sources/QueueProgress.swift"', BUILD)
+        self.assertIn('"$apple_src/QueueProgress.swift"', BUILD)
         # These imports and types would tie the rules to the UI or to saved settings.
         for word in ('import SwiftUI', 'import AppKit', 'UserDefaults', 'NSAlert'):
             # The word is passed as the message so a failure names which forbidden item was found.
@@ -103,6 +104,23 @@ class QueueProgressSource(unittest.TestCase):
     def test_the_overall_fraction_comes_from_the_pure_rules_not_a_second_copy(self):
         # The app must call the tested function by name.
         self.assertIn('QueueProgressMath.fraction(', APP)
+
+
+    # Scenario (D-527): finished rows know where they saved and where their log is; the Queue tab offers Show in Finder and Show Log.
+    def test_finished_rows_offer_show_in_finder_and_show_log(self):
+        self.assertIn('var savedPath: String? = nil', RULES)
+        self.assertIn('var logPath: String? = nil', RULES)
+        self.assertIn('Button("Show in Finder")', APP)
+        self.assertIn('Button("Show Log")', APP)
+        # The rows are made with the saved file and the worker's log path.
+        # A disc save may become an MKV, so the saved path is the worker's own when it gave one (S2).
+        self.assertIn('savedPath: savedPath, logPath: workerLogPath', APP)
+        self.assertIn('let savedPath = discSaved?.path ?? job.folder.appendingPathComponent(job.outputName).path', APP)
+        # A failed row keeps its log path in the saved queue, as an optional key so older files still load.
+        store = (ROOT / 'src' / 'apple' / 'QueueStore.swift').read_text(encoding='utf-8')
+        self.assertIn('var logPath: String? = nil', store)
+        self.assertIn('SavedPutBack(job: record($0), note: row.note, logPath: row.logPath)', APP)
+        self.assertIn('static let currentVersion = 3', store)
 
 
 # Standard idiom: running this file directly runs its tests.

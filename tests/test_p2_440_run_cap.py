@@ -10,7 +10,7 @@ import unittest
 from pathlib import Path
 
 # Make src/ importable: the worker modules are not an installed package.
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src' / 'engine'))
 # chapter_files._run runs a program and caps how much it may print.
 import chapter_files
 

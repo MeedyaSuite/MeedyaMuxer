@@ -1,4 +1,4 @@
-// Fixed cases for the queue job rules (src/QueueJobs.swift). No window; nothing is written.
+// Fixed cases for the queue job rules (src/apple/QueueJobs.swift). No window; nothing is written.
 // Copyright © 2026 MWBM Partners. All rights reserved.
 
 import Foundation
@@ -57,7 +57,7 @@ struct QueueJobsCheck {
               "metadata row")
 
         // Words.
-        check(QueueJobKind.allCases.map(\.bannerWord) == ["Remux", "IAMF copy", "Join", "Metadata", "Look up & tag"], "banner words")
+        check(QueueJobKind.allCases.map(\.bannerWord) == ["Remux", "IAMF copy", "Join", "Metadata", "Look up & tag", "Disc"], "banner words")
         check(QueueJobRules.clashMessage(a).contains("a.mkv"), "the message names the file")
         check(QueueJobRules.waitingWords(1).hasPrefix("1 job is"), "one job")
         check(QueueJobRules.waitingWords(3).hasPrefix("3 jobs are"), "three jobs")
@@ -83,6 +83,11 @@ struct QueueJobsCheck {
         check(QueueJobKind.lookupTag.rowTitle(source: "Film.mkv", clips: 0, output: "Film - library package")
               == "Look up & tag · Film.mkv → Film - library package", "lookup row")
         check(QueueJobKind.lookupTag.runningWords == "Looking up and tagging", "lookup running words")
+        // D-469: the queued disc save (the last case, so the saved words of the others never move).
+        check(QueueJobKind.discSave.rawValue == "discSave" && QueueJobKind.allCases.last == .discSave, "the saved word for the disc kind, last")
+        check(QueueJobKind.discSave.rowTitle(source: "Film.iso", clips: 0, output: "Film (Version 1, angle 1).mkv")
+              == "Disc · Film.iso → Film (Version 1, angle 1).mkv", "disc row")
+        check(QueueJobKind.discSave.runningWords == "Saving from the disc", "disc running words")
         let folder = URL(fileURLWithPath: "/tmp/queue-jobs-check/out", isDirectory: true)
         func refusal(_ name: String, chosen: [URL] = [], has: Set<String> = [], reserved: Set<String> = [],
                      existing: [QueueFiles] = []) -> String? {
@@ -99,6 +104,47 @@ struct QueueJobsCheck {
         check(refusal("Film.mkv", reserved: ["Film - library package"])?.contains("already saves") == true, "name kept by a queued job")
         check(refusal("a.mkv", existing: [trashA]) == QueueJobRules.clashMessage(a), "clash with a waiting job")
         check(refusal("a.mkv", existing: [readA]) == nil, "a reader does not block a lookup")
+
+        // D-527: a drag goes by legal single steps, as far as it can, and never past a job that still needs the file.
+        let freeA = QueueFiles(inputs: [file("p.mkv")])
+        let freeB = QueueFiles(inputs: [file("q.mkv")])
+        let freeC = QueueFiles(inputs: [file("r.mkv")])
+        check(QueueJobRules.reachable([freeA, freeB, freeC], from: 0, to: 2) == 2, "a free job can be dragged to the end")
+        check(QueueJobRules.reachable([freeA, freeB, freeC], from: 2, to: 0) == -2, "a free job can be dragged to the top")
+        check(QueueJobRules.reachable([freeA, freeB, freeC], from: 1, to: 1) == 0, "the same place is no move")
+        check(QueueJobRules.reachable([freeA, freeB, freeC], from: 0, to: 5) == 0, "a place outside the list is no move")
+        // The remover may not pass its copy: dragging it to the top stops where the rule stops it.
+        check(QueueJobRules.reachable([readA, freeB, trashA], from: 2, to: 0) == -1, "a remover stops in front of the job that reads its file")
+        check(QueueJobRules.reachable([readA, trashA], from: 1, to: 0) == 0, "a remover next to its reader cannot move at all")
+        // The running job stays first: nothing goes in front of it.
+        check(QueueJobRules.reachable([freeA, freeB, freeC], from: 2, to: 0, running: true) == -1, "nothing passes the running job")
+        check(QueueJobRules.reachable([freeA, freeB, freeC], from: 0, to: 2, running: true) == 0, "the running job itself cannot be dragged")
+        // The result agrees with the one-step rule: every step it took was legal.
+        var walked = [readA, freeB, trashA]
+        let travelled = QueueJobRules.reachable(walked, from: 2, to: 0)
+        walked = QueueJobRules.moved(walked, from: 2, by: travelled) ?? walked
+        check(QueueJobRules.orderProblem(walked) == nil, "a dragged order never breaks the file order")
+
+        // D-529: the start button's name, tooltip and grey reasons.
+        check(RemuxAllNow.label(listed: 1, ready: 1, waiting: 0) == "Remux Now", "one file, nothing waiting: Remux Now")
+        check(RemuxAllNow.label(listed: 0, ready: 0, waiting: 0) == "Remux Now", "no file: Remux Now")
+        check(RemuxAllNow.label(listed: 3, ready: 3, waiting: 0) == "Remux All Now (3)", "three ready files: Remux All Now (3)")
+        check(RemuxAllNow.label(listed: 4, ready: 2, waiting: 0) == "Remux All Now (2)", "the number is the ready files")
+        check(RemuxAllNow.label(listed: 1, ready: 1, waiting: 2) == "Remux All Now (1)", "one file with jobs waiting queues and starts")
+        check(RemuxAllNow.runsAlone(listed: 1, waiting: 0) && !RemuxAllNow.runsAlone(listed: 1, waiting: 1) && !RemuxAllNow.runsAlone(listed: 2, waiting: 0),
+              "only one file with an empty queue runs alone")
+        check(RemuxAllNow.disabledReason(running: true, inspecting: false, listed: 2, ready: 2)?.contains("already running") == true, "grey while running")
+        check(RemuxAllNow.disabledReason(running: false, inspecting: true, listed: 2, ready: 2)?.contains("still being read") == true, "grey while reading")
+        check(RemuxAllNow.disabledReason(running: false, inspecting: false, listed: 0, ready: 0)?.contains("Add a file") == true, "grey with no file")
+        check(RemuxAllNow.disabledReason(running: false, inspecting: false, listed: 2, ready: 0)?.contains("No file is ready") == true, "grey with none ready")
+        check(RemuxAllNow.disabledReason(running: false, inspecting: false, listed: 2, ready: 1) == nil, "one ready file is enough")
+        check(RemuxAllNow.help(running: false, inspecting: false, listed: 3, ready: 3, waiting: 2).contains("2 jobs already waiting in the queue run too"),
+              "the tooltip says waiting jobs run too")
+        check(!RemuxAllNow.help(running: false, inspecting: false, listed: 3, ready: 3, waiting: 0).contains("already waiting"), "no mention when none wait")
+        check(RemuxAllNow.help(running: true, inspecting: false, listed: 3, ready: 3, waiting: 0) == RemuxAllNow.disabledReason(running: true, inspecting: false, listed: 3, ready: 3),
+              "a grey button's tooltip is the reason")
+        check(RemuxAllNow.notQueuedLine(name: "a.mkv", reason: "A question was cancelled.") == "a.mkv was not queued: A question was cancelled. It is still in the list.",
+              "the line for a file that was not queued")
 
         if failures > 0 { exit(1) }
         print("OK")

@@ -15,7 +15,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 # src/ holds the product modules; tests/ holds the shared fixtures.
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src' / 'engine'))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import chapter_files
 import chapter_pictures as pictures

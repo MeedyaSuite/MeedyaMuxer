@@ -1,6 +1,6 @@
 # Moving into Applications/MeedyaSuite (D-140), run only on a made-up Applications folder.
 # Copyright © 2026 MWBM Partners. All rights reserved.
-"""tests/install_place_check.swift is built with src/InstallPlace.swift and run on folders inside this test's own scratch
+"""tests/install_place_check.swift is built with src/apple/InstallPlace.swift and run on folders inside this test's own scratch
 folder. This test refuses to run it anywhere else, and source checks hold that the check never names the app's real
 Applications folder or the live system (which would use the real Trash). The app is never launched. HOME and TMPDIR must
 be scratch folders when this runs. Skipped without swiftc."""
@@ -34,7 +34,7 @@ BUILD = (ROOT / 'BuildApp.command').read_text(encoding='utf-8')
 # The machine type (arm64 or x86_64), used to pick the compile target.
 ARCH = subprocess.run(['/usr/bin/uname', '-m'], capture_output=True, text=True).stdout.strip()
 # The text of the Swift file that moves the app into Applications/MeedyaSuite; the source tests search it.
-PLACE = (SRC / 'InstallPlace.swift').read_text(encoding='utf-8')
+PLACE = (SRC / 'apple' / 'InstallPlace.swift').read_text(encoding='utf-8')
 # The text of the Swift check program that is built and run against a fake Applications folder.
 CHECK = (ROOT / 'tests' / 'install_place_check.swift').read_text(encoding='utf-8')
 
@@ -151,7 +151,7 @@ class Source(unittest.TestCase):
     # Scenario: the app source offers the install at launch and from Settings, and never while work is unsaved or a job is busy. A failure means a move could happen at a bad moment or the offer is lost.
     def test_the_app_offers_at_launch_and_from_settings_and_never_while_busy(self):
         # The whole app source as text.
-        app = (SRC / 'MacRemuxHelperApp.swift').read_text(encoding='utf-8')
+        app = (SRC / 'apple' / 'MacRemuxHelperApp.swift').read_text(encoding='utf-8')
         # Everything from the launch handler onwards.
         launch = app[app.index('func applicationDidFinishLaunching'):]
         # The launch offer is made near the start of the launch handler.
@@ -177,7 +177,7 @@ class Source(unittest.TestCase):
         # Find the compile line that builds the app (it mentions the main file and -o).
         line = next(line for line in BUILD.splitlines() if 'MacRemuxHelperApp.swift' in line and '-o' in line)
         # InstallPlace.swift must be on that line.
-        self.assertIn('"$sources/InstallPlace.swift"', line)
+        self.assertIn('"$apple_src/InstallPlace.swift"', line)
 
 
 # Tests that build and run the real Swift check on a fake Applications folder. Skipped without swiftc.
@@ -196,7 +196,7 @@ class Moves(unittest.TestCase):
             built = subprocess.run(
                 ['/usr/bin/xcrun', 'swiftc', '-parse-as-library', '-swift-version', '5', '-suppress-warnings',
                  '-target', f'{ARCH}-apple-macos13.0', '-module-cache-path', str(scratch / 'cache'),
-                 str(SRC / 'AppIdentity.swift'), str(SRC / 'SettingsStore.swift'), str(SRC / 'InstallPlace.swift'),
+                 str(SRC / 'apple' / 'AppIdentity.swift'), str(SRC / 'apple' / 'SettingsStore.swift'), str(SRC / 'apple' / 'InstallPlace.swift'),
                  str(ROOT / 'tests' / 'memory_settings.swift'), str(ROOT / 'tests' / 'install_place_check.swift'),
                  '-o', str(program)], capture_output=True, text=True, timeout=900)
             # Compilation must succeed; the last 3000 characters of the error are shown if not.
@@ -223,8 +223,8 @@ class Moves(unittest.TestCase):
             # Compile the same program (without an explicit target).
             built = subprocess.run(
                 ['/usr/bin/xcrun', 'swiftc', '-parse-as-library', '-swift-version', '5', '-suppress-warnings',
-                 '-module-cache-path', str(scratch / 'cache'), str(SRC / 'AppIdentity.swift'), str(SRC / 'SettingsStore.swift'),
-                 str(SRC / 'InstallPlace.swift'), str(ROOT / 'tests' / 'memory_settings.swift'),
+                 '-module-cache-path', str(scratch / 'cache'), str(SRC / 'apple' / 'AppIdentity.swift'), str(SRC / 'apple' / 'SettingsStore.swift'),
+                 str(SRC / 'apple' / 'InstallPlace.swift'), str(ROOT / 'tests' / 'memory_settings.swift'),
                  str(ROOT / 'tests' / 'install_place_check.swift'), '-o', str(program)],
                 capture_output=True, text=True, timeout=900)
             # Compilation must succeed.

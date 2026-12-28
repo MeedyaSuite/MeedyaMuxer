@@ -27,7 +27,7 @@ import shutil
 # The repository root, two levels above this file's folder.
 ROOT = Path(__file__).resolve().parents[1]
 # The source folder of the project sits next to the tests folder; the box helpers live there.
-sys.path.insert(0, str(ROOT / 'src'))
+sys.path.insert(0, str(ROOT / 'src' / 'engine'))
 import library_metadata as lib  # noqa: E402
 import picture_shapes  # noqa: E402
 

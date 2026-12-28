@@ -2,7 +2,7 @@
 // window, and checks that memory and update rates stay bounded and the numbers sensible (#310, D-146).
 // Copyright © 2026 MWBM Partners. All rights reserved.
 
-// Built with src/OutputPump.swift, src/ProgressEstimate.swift, src/SettingsStore.swift and tests/memory_settings.swift
+// Built with src/apple/OutputPump.swift, src/apple/ProgressEstimate.swift, src/apple/SettingsStore.swift and tests/memory_settings.swift
 // by test_job_progress.py. Prints "FAIL ..." for each wrong answer, the numbers it measured, and "DONE".
 
 // Why: a long join prints a very large amount of worker output. This check proves the app's batching, bounded log and
@@ -264,6 +264,24 @@ struct ProgressFloodCheck {
             expect((batch?.dropped ?? 0) > 9000, "dropped \(batch?.dropped ?? 0)")
             // A second drain 10 ms later must return nothing: the 0.12 s limit still applies.
             expect(batcher.drain(now: 1.01) == nil, "a second batch came too soon")
+        }
+        // Group 6 (b110, A3): the Run Log's own text steps keep up with a full log while the window is open. Every append goes through the
+        // header/"~" step and the folded bar reads the last line each time; 30 000 appends onto a log held at its 120 000 byte limit.
+        autoreleasepool {
+            var text = ""
+            let began = Date()
+            for number in 0..<30_000 {
+                let before = text
+                text.append("Checking packet \(number) in /Users/someone/Movies/film.mkv\n")
+                if let tidy = RunLogText.tidied(old: before, new: text, header: "MeedyaMuxer v1\n\n", home: "/Users/someone") { text = tidy }
+                if text.utf8.count > BoundedLog.limit { text = BoundedLog.shortened(text) }
+                if number % 10 == 0 { _ = RunLogDockRules.lastLine(of: text) }
+            }
+            let seconds = Date().timeIntervalSince(began)
+            expect(text.utf8.count <= BoundedLog.limit, "the log stayed within its limit")
+            expect(!text.contains("/Users/someone"), "the home folder is hidden in everything kept")
+            expect(seconds < 10, "30 000 appends took \(seconds) s")
+            print("run log text: 30000 appends in \(String(format: "%.2f", seconds)) s")
         }
         // Printed last so the Python test can tell the program ran to the end.
         print("DONE")

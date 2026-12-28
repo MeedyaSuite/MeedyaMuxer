@@ -1,0 +1,11 @@
+# D-475 · Disc titles that choose scenes with their own programs get a scene-picking screen in the first disc release; no player for disc programs is ever built
+
+**Date:** 2026-12-20
+**Status:** in force
+
+**Question:** Some DVDs and Blu-rays choose which scenes play while they play, using small programs built into the disc (DVD commands, Blu-ray movie objects or Java). A saved file can hold only one fixed path. How should MeedyaMuxer treat such titles? (owner, 20 December 2026, question card; [issue #635](https://github.com/MeedyaSuite/MeedyaMuxer/issues/635))
+**Answer:** The app saves the straight path through the title by default, and in the first disc release it also offers a scene-picking screen: the person ticks the scenes (DVD cells or Blu-ray play items) that go into their own path, in order, and that path is saved like any other version, joined exactly at each scene boundary. The Run Log says when a title chooses scenes with the disc's own programs, so the person knows other versions may exist. The owner chose this over the recommendation to leave scene picking for later.
+**Rules out:** building a player or interpreter for the disc's programs (DVD commands, HDMV movie objects, BD-J Java), now or later under this decision; leaving scene picking out of the first disc release; saving a disc-chosen path silently without the Run Log line. Nothing in [D-469](469-optical-discs-are-read-only-when-unprotected-and-the-app-never-removes-copy-protection-audio-cd-ripping-and-sacd-images-are-out.md) is narrowed: no decryption and no protection bypass of any kind.
+**Where:** nothing built yet; [the plan](../plans/disc-angles-and-seamless-branching.md), stage 5 (scene-picking screen); [issue #635](https://github.com/MeedyaSuite/MeedyaMuxer/issues/635).
+**Supersedes:** none.
+**Related:** [D-469](469-optical-discs-are-read-only-when-unprotected-and-the-app-never-removes-copy-protection-audio-cd-ripping-and-sacd-images-are-out.md), [D-470](470-the-discdb-lookup-is-optional-and-sends-only-a-fingerprint-an-odm-file-can-be-exported-and-meedyadb-stores-both-fingerprints.md) and [D-471](471-dsd-files-are-covered-by-d-226-once-it-is-built-until-then-sacd-users-are-told-the-format-is-not-yet-supported.md).

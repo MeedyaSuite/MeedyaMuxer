@@ -1,7 +1,7 @@
 # Exercise keeping a recording's device, place and date details.
 # Copyright © 2026 MWBM Partners. All rights reserved.
 #
-# Purpose: tests for src/recording_details.py, the module that finds the "recording details" in a QuickTime/MP4
+# Purpose: tests for src/engine/recording_details.py, the module that finds the "recording details" in a QuickTime/MP4
 # file (camera and lens model, creation date, a camera maker's own entries, channel names of a broadcast) and puts
 # back the ones a remux dropped. The files are built by hand, byte by byte, from tiny hand-made boxes, so no media
 # tools are needed and the results are exact.
@@ -21,7 +21,7 @@ import unittest
 from unittest.mock import patch
 
 # Put src/ first so the repository's modules import without installing them.
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src' / 'engine'))
 # library_metadata supplies box building and parsing helpers for MP4/MOV atoms.
 import library_metadata as library
 # The module under test.

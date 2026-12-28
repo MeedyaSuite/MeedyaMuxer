@@ -1,6 +1,6 @@
 # The rules for output file names, one table run against the app's Swift and the worker (#306, D-143).
 # Copyright © 2026 MWBM Partners. All rights reserved.
-"""tests/output_name_check.swift is built with src/OutputName.swift and run with no window; its settings are a
+"""tests/output_name_check.swift is built with src/apple/OutputName.swift and run with no window; its settings are a
 dictionary in memory. HOME and TMPDIR must be scratch folders when this runs."""
 # io.StringIO is used to swallow what the worker prints to stdout during the job tests.
 import io
@@ -22,7 +22,7 @@ import unittest
 from unittest.mock import patch
 
 # Put src/ on the import path so output_names and remux_helper load.
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src' / 'engine'))
 # Put tests/ on the import path so preference_guard loads.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 # output_names is the Python rule set for output file names (length, bad characters, taken names).
@@ -186,9 +186,9 @@ class Sources(unittest.TestCase):
     # Load the Swift texts once per test.
     def setUp(self):
         # The app's main Swift file.
-        self.app = (SRC / 'MacRemuxHelperApp.swift').read_text(encoding='utf-8')
+        self.app = (SRC / 'apple' / 'MacRemuxHelperApp.swift').read_text(encoding='utf-8')
         # The Swift file with the name field views.
-        self.views = (SRC / 'OutputNameViews.swift').read_text(encoding='utf-8')
+        self.views = (SRC / 'apple' / 'OutputNameViews.swift').read_text(encoding='utf-8')
 
     # Helper: return the part of the app source from one marker up to the next marker.
     def block(self, start, end):
@@ -229,12 +229,20 @@ class Sources(unittest.TestCase):
     # Scenario: the free-space check runs before the join process starts. A failure means the app could start a join that
     # then runs out of disk.
     def test_space_is_said_before_the_join_starts(self):
-        # The text of joinClips.
-        join = self.block('func joinClips()', 'private func stopJoin(')
-        # The space check must occur earlier in the text than the line that starts the worker with --join.
-        self.assertLess(join.index('check.space'), join.index('arguments: ["--join", json]'))
-        # The stop-for-space path must exist.
-        self.assertIn('stopJoinForSpace', join)
+        # The check is in JoinChecking.swift; the shared check in the app calls it, and a join is queued only from what it found.
+        checking = (SRC / 'apple' / 'JoinChecking.swift').read_text(encoding='utf-8')
+        run = checking[checking.index('func runJoinCheck('):]
+        # The space is read from the worker's result on the first comparison, before any question, and again on the last.
+        self.assertLess(run.index('check.space'), run.index('check.pairing'))
+        self.assertIn('kind: .space', run)
+        # In the app the check comes before the job is made, and a refused check ends in stopJoin, never in the join.
+        join = self.block('private func checkJoin(', 'private func joinRequest(')
+        self.assertLess(join.index('runJoinCheck('), join.index('queuedJoin(ready)'))
+        self.assertIn('return stopJoin(refusal, clips: request.clips)', join)
+        # The join's own arguments are made only from a finished check.
+        self.assertIn('arguments: ["--join", ready.json]', self.app)
+        # The space refusal still says the same sentence and shows the worker's message.
+        self.assertIn('Not enough free space to join. Nothing was written.', checking)
 
     # Scenario: the name field is labelled for VoiceOver, shows a warning symbol and a Back to Default button, and all the
     # new files are in the build. A failure means an accessibility label or a source file was dropped.
@@ -266,7 +274,7 @@ class App(unittest.TestCase):
             built = subprocess.run(
                 ['/usr/bin/xcrun', 'swiftc', '-parse-as-library', '-swift-version', '5', '-suppress-warnings',
                  '-target', f'{ARCH}-apple-macos13.0', '-module-cache-path', str(Path(folder, 'cache')),
-                 str(SRC / 'OutputName.swift'), str(SRC / 'SettingsStore.swift'),
+                 str(SRC / 'apple' / 'OutputName.swift'), str(SRC / 'apple' / 'SettingsStore.swift'),
                  str(ROOT / 'tests' / 'memory_settings.swift'), str(ROOT / 'tests' / 'output_name_check.swift'),
                  '-o', str(program)], capture_output=True, text=True, timeout=900)
             # A non-zero exit means swiftc failed; the end of its error is shown.

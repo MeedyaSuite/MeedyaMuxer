@@ -294,7 +294,7 @@ class BuildScriptTests(unittest.TestCase):
             # Then the helper programs.
             ('helpers', '"${sign[@]}" --force "$bundle/Contents/MacOS/AppleDecodeCheck"'),
             # Then the bundle itself, with its entitlements.
-            ('bundle', '"${sign[@]}" --entitlements "$sources/MeedyaMuxer.entitlements" "$bundle"\n'),
+            ('bundle', '"${sign[@]}" --entitlements "$apple_src/MeedyaMuxer.entitlements" "$bundle"\n'),
             # Then the signature verification.
             ('verify', '/usr/bin/codesign --verify --deep --strict "$bundle"\nif'),
             # Then the hardened-runtime confirmation message.
@@ -343,10 +343,12 @@ class BuildScriptTests(unittest.TestCase):
     # Scenario: the only entitlement is the Apple-events one used by the finish action (D-149). A failure means a broader permission was added.
     def test_the_only_entitlement_is_the_one_the_finish_action_needs(self):
         # Changed by D-149: the hardened app sends one Apple event, to System Events, and needs this to be allowed to ask.
-        # The word --entitlements appears exactly once in the build script.
-        self.assertEqual(BUILD.count('--entitlements'), 1)
+        # The word --entitlements appears twice in the build script: once for the app and once for the sandboxed Live Activity add-on (D-441).
+        self.assertEqual(BUILD.count('--entitlements'), 2)
+        # The app itself is signed with the one file named below.
+        self.assertIn('--entitlements "$apple_src/MeedyaMuxer.entitlements" "$bundle"', BUILD)
         # List every key in the entitlements file.
-        keys = re.findall(r'<key>([^<]+)</key>', (ROOT / 'src' / 'MeedyaMuxer.entitlements').read_text())
+        keys = re.findall(r'<key>([^<]+)</key>', (ROOT / 'src' / 'apple' / 'MeedyaMuxer.entitlements').read_text())
         # The only key is permission to send Apple events.
         self.assertEqual(keys, ['com.apple.security.automation.apple-events'])
 
@@ -401,11 +403,11 @@ class BuildScriptTests(unittest.TestCase):
     # Scenario: every module the worker imports is copied by the build. A failure means the packaged app would crash on a missing import.
     def test_the_build_copies_every_worker_module(self):
         # Names imported at top level by remux_helper.py.
-        modules = set(re.findall(r'^import (\w+)$', (ROOT / 'src' / 'remux_helper.py').read_text(), re.M))
+        modules = set(re.findall(r'^import (\w+)$', (ROOT / 'src' / 'engine' / 'remux_helper.py').read_text(), re.M))
         # The same for library_metadata.py (set union update).
-        modules |= set(re.findall(r'^import (\w+)$', (ROOT / 'src' / 'library_metadata.py').read_text(), re.M))
+        modules |= set(re.findall(r'^import (\w+)$', (ROOT / 'src' / 'engine' / 'library_metadata.py').read_text(), re.M))
         # Names of all Python files in src, the ones that are shipped.
-        shipped = {path.stem for path in (ROOT / 'src').glob('*.py')}
+        shipped = {path.stem for path in (ROOT / 'src' / 'engine').glob('*.py')}
         # Names of Python files mentioned in the build script, meaning those it copies.
         copied = set(re.findall(r'(\w+)\.py', BUILD))
         # Only modules that are both imported and shipped need to be copied.

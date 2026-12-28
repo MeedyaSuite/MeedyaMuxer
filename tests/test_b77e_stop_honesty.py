@@ -11,7 +11,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 # Put src/ and tests/ on the import path.
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'src'))
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'src' / 'engine'))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import job_control  # noqa: E402
 import remux_helper as worker  # noqa: E402

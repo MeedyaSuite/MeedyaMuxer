@@ -1,7 +1,7 @@
 # Check FFmpeg event parsing for the queue’s progress and live transcoding statistics.
 # Copyright © 2026 MWBM Partners. All rights reserved.
 #
-# This file tests read_mux_progress in src/remux_helper.py, which turns the key=value lines FFmpeg prints with
+# This file tests read_mux_progress in src/engine/remux_helper.py, which turns the key=value lines FFmpeg prints with
 # -progress into a progress fraction for the bar and a report of live figures (speed, size, time) for the Queue tab.
 
 """Tests for FFmpeg progress reports shown in the Queue tab."""
@@ -14,7 +14,7 @@ import unittest
 from pathlib import Path
 
 # Put src/ first on the import path so the worker module can be imported without installing it.
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'src'))
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'src' / 'engine'))
 
 # The function under test: parses FFmpeg progress lines.
 from remux_helper import read_mux_progress

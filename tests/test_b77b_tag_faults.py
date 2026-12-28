@@ -16,7 +16,7 @@ from pathlib import Path
 # Repository root (this file is in tests/).
 ROOT = Path(__file__).resolve().parents[1]
 # Worker modules live in src/.
-sys.path.insert(0, str(ROOT / 'src'))
+sys.path.insert(0, str(ROOT / 'src' / 'engine'))
 # Shared test helpers live in tests/.
 sys.path.insert(0, str(ROOT / 'tests'))
 # The MP3 writers under test.

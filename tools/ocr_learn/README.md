@@ -43,9 +43,9 @@ used. It **proposes** a rule only when all of these hold: seen at least 20 times
 unchanged at most 2% of its occurrences in that situation; no other replacement for it takes more than 10%. A rival above 10% makes
 a **conflict** (for the step 4 symbol-matcher list). A token left unchanged more than 2% of the time is listed as blocked.
 Curly versus straight quotes and the ellipsis go in a separate **style** list. A pair the shipped table already fixes is reported as
-"already covered by q-00X" (tested by running `src/ocr_corrections.py` on a made-up line). The report ends every time with: a
+"already covered by q-00X" (tested by running `src/engine/ocr_corrections.py` on a made-up line). The report ends every time with: a
 proposal is NOT a rule; it needs test pictures, `tools/ocr_eval/score.py --cleanup` with no category's CER rising and false notes
-at or below 0.5%, and an Opus review. The importer never edits `src/ocr_corrections.json`.
+at or below 0.5%, and an Opus review. The importer never edits `src/engine/ocr_corrections.json`.
 
 ### Optional gate
 

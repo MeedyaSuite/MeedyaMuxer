@@ -4,7 +4,7 @@
 
 # How it fits: the app's queue shows, before a job runs, whether an AAC copy of each audio track will
 # be made (the "AAC plan": which tracks get a copy without changes, which only if rate, precision or speakers change,
-# and notes). The worker builds that plan in src/remux_helper.py (queue_inspection and queue_aac_plan). These tests run it
+# and notes). The worker builds that plan in src/engine/remux_helper.py (queue_inspection and queue_aac_plan). These tests run it
 # on real generated files, because the plan depends on what ffprobe reports, and a failure means the queue would
 # promise the wrong AAC copy or hide a moving-video capability.
 """Generated clips with ffmpeg: AAC already present, a track that needs no change, a track that needs a change of rate,
@@ -18,7 +18,7 @@ import unittest  # The test framework.
 from unittest.mock import patch  # Replaces the encoder lookup in one test.
 
 # The worker's source folder is not a package, so put it on the import path first.
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src' / 'engine'))
 import remux_helper as worker  # The worker, for the inspection.
 
 # The program that makes the test clips; None when missing, which skips every test here.
