@@ -9,7 +9,9 @@ Note: this page is the b110 state. The older build-87 handoff text that `wip` (7
 - Heads merged: `origin/b113-fix-layout` (003c9266, repair action and network drives D-606), then `origin/b113-mp4-layout` (13ac9743, layout rewrite D-594/597/601/602/604/605), then `origin/b112-aac-fallback` (c9d07646, AAC last resort D-593/595/599). All conflicts were additive (decision index rows, this page).
 - Added here (D-607, not reviewed): `layout_state` now says "left in its old order: <reason>" (state `not supported`) for an index-first file whose data cannot be re-ordered (trimmed PCM D-605, unit limit D-602/D-604); `layout_repair.repair` skips it with code `old order`; a trimmed file with the index at the end still gets the index move. Tests: `tests/test_layout_state_old_order.py`.
 - NOT reviewed: the repair action after the fixes, the `layout_state` wiring. NOT RUN: full suite, a build, players/Plex, Codex review.
-- Next: the PCM to ALAC/FLAC rule (D-603, plan `/private/tmp/claude-501/s/905453578315/scratchpad/plan-pcm/PLAN.md`), help and guide text for it, then build 112 with `app_build=112`.
+- **D-603 built (28 Dec 2026, not reviewed):** 24-bit, 32-bit and float PCM is stored as ALAC (MP4/M4V/MOV; FLAC where ALAC has no such layout) or FLAC (MKV); 16-bit unchanged. Setting `deepPCMStorage` (app-wide) and per-file "Large uncompressed sound", job keys `deep_pcm` / `deepPCM` (`compress` default, `keep`). Joins stay PCM and convert in a last step (`store_joined_deep_pcm`). Eclipsa/IAMF copy stays 24-bit PCM. Code: `plain_copy.deep_pcm_form`, `remux_helper.plan_deep_pcm`. Tests: `tests/test_deep_pcm_storage.py`. Guide wording is in the D-603 file (USER_GUIDE.md/README not edited here: another branch).
+- **Step 6 NOT built (issue #753):** MP4/MOV with edit lists (hidden pictures, uneven sound edits) keep PCM with a Run Log reason. NOT RUN: build, players/Plex, Codex review, full suite.
+- Next: review D-603, then build 112 with `app_build=112`.
 
 ## Branch b113-mp4-layout (28 December 2026, not yet reviewed)
 
