@@ -32,6 +32,7 @@ import layout_repair  # noqa: E402
 import layout_repair_fixtures as fixtures  # noqa: E402
 import mp4_edits  # noqa: E402
 import mp4_layout_probe as probe  # noqa: E402
+import output_names  # noqa: E402
 import video_preservation  # noqa: E402
 from test_mp4_layout_interleave import picture_and_sound  # noqa: E402
 
@@ -292,6 +293,145 @@ class RepairTests(unittest.TestCase):
     # The working folder kind is listed, so a leftover is found by clean-up (D-147).
     def test_the_working_folder_is_a_listed_kind(self):
         self.assertIn('.meedya-layout-', job_control.KINDS)
+
+    # ---- D-606: network drives, change time, creation date, plain words ----
+
+    # A network drive is no longer skipped: the repair runs and the file is fixed (the file system name is patched; a real NAS was NOT tried).
+    def test_a_network_drive_is_repaired(self):
+        for kind in ('smbfs', 'nfs', 'afpfs', 'webdav'):
+            path = self.files.copy(self.files.tail)
+            samples = probe.sample_hashes(path)
+            with patch.object(output_names, 'filesystem_type', return_value=kind):
+                self.assertIsNone(layout_repair.refusal(path), kind)
+                result = layout_repair.repair(path, self.said.append)
+            self.assertEqual(result.state, 'fixed', (kind, result))
+            self.assertEqual(mp4_edits.layout_state(path)[0], 'fine')
+            self.assertEqual(probe.sample_hashes(path), samples)
+            # The set-aside original and the working folder are both gone.
+            self.assertEqual(self.names(path), [path.name], kind)
+
+    # On a network drive the final file is checked again after the swap; if it does not match, the original comes back.
+    def test_a_network_swap_that_does_not_check_out_puts_the_original_back(self):
+        path = self.files.copy(self.files.tail)
+        data = path.read_bytes()
+        real = layout_repair._edges
+        calls = []
+
+        # The first call (the checked copy) is true; the second (the final file) pretends the drive returned other bytes.
+        def edges(name):
+            calls.append(name)
+            found = real(name)
+            return found if len(calls) == 1 else (found[0], found[1], 'x', found[3])
+        with patch.object(output_names, 'filesystem_type', return_value='smbfs'), patch.object(layout_repair, '_edges', edges):
+            result = layout_repair.repair(path, self.said.append)
+        self.assertEqual((result.state, result.code), ('failed', 'not repaired'))
+        self.assertIn('original was put back', result.reason)
+        self.assertEqual(path.read_bytes(), data)
+        self.assertEqual(self.names(path), [path.name])
+
+    # A drive that refuses the swap leaves the original where it was.
+    def test_a_network_drive_that_refuses_the_rename_keeps_the_original(self):
+        path = self.files.copy(self.files.tail)
+        data = path.read_bytes()
+        with patch.object(output_names, 'filesystem_type', return_value='nfs'), \
+                patch.object(os, 'rename', side_effect=OSError(5, 'Input/output error', str(path))):
+            result = layout_repair.repair(path, self.said.append)
+        self.assertEqual(result.state, 'failed')
+        self.assertNotIn('Errno', result.reason)
+        self.assertNotIn(str(path), result.reason)
+        self.assertEqual(path.read_bytes(), data)
+        self.assertEqual(self.names(path), [path.name])
+
+    # A disk of a kind the action does not know is skipped with its own true reason; a cloud folder keeps its own.
+    def test_an_unknown_kind_of_disk_is_skipped_with_a_true_reason(self):
+        path = self.files.copy(self.files.tail)
+        data = path.read_bytes()
+        with patch.object(output_names, 'filesystem_type', return_value='fusefs'):
+            result = layout_repair.repair(path, self.said.append)
+        self.assertEqual((result.state, result.code), ('skipped', 'other disk'))
+        self.assertEqual(result.reason, "on a disk of a kind this action doesn't know (fusefs); skipped")
+        with patch.object(output_names, 'filesystem_type', return_value=''):
+            self.assertIn('(unknown)', layout_repair.refusal(path)[1])
+        self.assertEqual(path.read_bytes(), data)
+
+    # An edit that puts the modified time back is still noticed, through the change time.
+    def test_an_edit_that_restores_the_modified_time_is_noticed(self):
+        path = self.files.copy(self.files.tail)
+        real = mp4_edits.make_fast_start
+
+        # After the rewrite, change one byte (same size) and set the modified time back.
+        def sneaky(source, target, *arguments, **keywords):
+            written = real(source, target, *arguments, **keywords)
+            before = os.stat(source)
+            with open(source, 'r+b') as file:
+                file.seek(40)
+                old = file.read(1)
+                file.seek(40)
+                file.write(bytes([old[0] ^ 0xFF]))
+            os.utime(source, ns=(before.st_atime_ns, before.st_mtime_ns))
+            return written
+        with patch.object(mp4_edits, 'make_fast_start', sneaky):
+            data_before = path.read_bytes()
+            result = layout_repair.repair(path, self.said.append)
+        self.assertEqual((result.state, result.code), ('failed', 'changed'))
+        # The original is intact apart from the edit that was made behind the repair's back.
+        self.assertEqual(len(path.read_bytes()), len(data_before))
+        self.assertEqual(self.names(path), [path.name])
+
+    # The creation date is kept (macOS).
+    @unittest.skipUnless(sys.platform == 'darwin', 'creation dates are read through macOS')
+    def test_the_creation_date_is_kept(self):
+        path = self.files.copy(self.files.tail)
+        # Setting an old modified time pulls the creation date back to it on macOS.
+        os.utime(path, ns=(1_500_000_000_000_000_000, 1_500_000_000_000_000_000))
+        born = layout_repair._creation_date(path)
+        self.assertEqual(born[0], 1_500_000_000)
+        result = layout_repair.repair(path, self.said.append)
+        self.assertEqual(result.state, 'fixed', result)
+        self.assertEqual(layout_repair._creation_date(path), born)
+        self.assertNotIn('creation date', result.reason)
+
+    # A file with no read permission is skipped with the true reason, not "folder is not writable".
+    def test_an_unreadable_file_is_skipped_as_unreadable(self):
+        path = self.files.copy(self.files.tail)
+        os.chmod(path, 0)
+        self.addCleanup(lambda: os.chmod(path, 0o644))
+        result = layout_repair.repair(path, self.said.append)
+        self.assertEqual((result.state, result.code), ('skipped', 'unreadable'))
+        self.assertIn('cannot be read', result.reason)
+
+    # A system error never reaches the person as raw text with a file name.
+    def test_system_errors_are_put_in_plain_words(self):
+        path = self.files.copy(self.files.tail)
+        error = PermissionError(13, 'Permission denied', str(path.parent / '.meedya-layout-abc' / 'x.mp4'))
+        with patch.object(mp4_edits, 'make_fast_start', side_effect=error):
+            result = layout_repair.repair(path, self.said.append)
+        self.assertEqual(result.state, 'failed')
+        self.assertNotIn('Errno', result.reason)
+        self.assertNotIn('.meedya-layout', result.reason)
+        self.assertIn('does not allow', result.reason)
+
+    # When the rewrite could not put the tracks in playing order, the result says the order was not checked.
+    def test_a_note_about_the_track_order_reaches_the_result(self):
+        path = self.files.copy(self.files.tail)
+        real = mp4_edits.make_fast_start
+
+        # Say what the real rewrite says when it cannot re-order the tracks.
+        def noting(source, target, reserve=0, update_progress=None, about_to_write=None, note=None):
+            note('The tracks could not be put in playing order (unusual tables), so they stay in their old order.')
+            return real(source, target, reserve, update_progress, about_to_write, None)
+        with patch.object(mp4_edits, 'make_fast_start', noting):
+            result = layout_repair.repair(path, self.said.append)
+        self.assertEqual(result.state, 'fixed', result)
+        self.assertIn('note: The tracks could not be put in playing order', result.reason)
+
+    # Words for system errors.
+    def test_the_error_words(self):
+        import errno
+        for number, text in ((errno.EACCES, 'does not allow'), (errno.ENOSPC, 'disk is full'), (errno.EROFS, 'read-only'),
+                             (errno.EIO, 'read or write error'), (errno.ETIMEDOUT, 'connection')):
+            self.assertIn(text, layout_repair._words(OSError(number, 'x', '/secret/name.mp4')))
+        self.assertNotIn('/secret', layout_repair._words(OSError(errno.EXDEV, 'x', '/secret/name.mp4')))
 
 
 if __name__ == '__main__':

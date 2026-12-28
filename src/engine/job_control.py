@@ -70,6 +70,8 @@ MARKER = '.meedya-working.json'
 LOCK = '.meedya-working.lock'
 # What a folder holds. Only a folder that holds nothing but copies is ever cleared without asking.
 COPIES = 'only copies'
+# How many times remove_folder tries before it gives up (a paired ExFAT/FAT32 file can vanish under a delete, S1 D-606).
+REMOVE_ATTEMPTS = 5
 # A folder holding the original that is being replaced: the only good copy, so it is never cleared without asking.
 ORIGINAL = 'the only good copy while an original was being replaced'
 # A folder holding a finished, checked file that was not yet saved.
@@ -674,30 +676,37 @@ def _unlock(path, subprocess):
 
 # Delete a working folder and everything in it. Parameter path: the folder. Returns True when it is gone, False (after
 # saying so) when it still cannot be removed. Does not raise, so it never hides the error that ended the job.
+# On ExFAT and FAT32 macOS keeps a file's extended attributes in a paired "._name" file that is deleted together with its
+# partner, so shutil.rmtree can meet a missing file part-way and raise FileNotFoundError while the folder is still there.
+# That is therefore "gone" only when the folder itself no longer exists; otherwise it is tried again (S1, D-606).
 def remove_folder(path):
     # Imported here, only when needed.
     import shutil
     # The module is imported again here so it is passed to _unlock.
     import subprocess
-    # Two attempts: the second after clearing flags and rules.
-    for attempt in range(2):
+    # Up to five attempts: the first failure also clears flags and rules.
+    for attempt in range(REMOVE_ATTEMPTS):
         # Try to delete the folder and everything in it.
         try:
             # shutil.rmtree deletes recursively (https://docs.python.org/3/library/shutil.html).
             shutil.rmtree(path)
             # Done.
             return True
-        # Already gone counts as removed.
+        # A missing file part-way is "removed" only when the folder itself is gone.
         except FileNotFoundError:
-            # Done.
-            return True
+            # lexists does not follow a link, so a dangling name still counts as present.
+            if not os.path.lexists(path):
+                # Really gone.
+                return True
+            # Still there: a paired file vanished under rmtree. Try again after a short pause.
+            time.sleep(0.05)
         # Something could not be deleted.
         except OSError:
             # Only after the first failure.
             if attempt == 0:
                 # Clear access rules and flags, then the loop tries again.
                 _unlock(path, subprocess)
-    # Still failing after both attempts: say so plainly.
+    # Still failing after every attempt: say so plainly.
     _say(f'The temporary folder {path} could not be removed. It holds only copies; you can move it to the Trash.')
     # Report failure.
     return False

@@ -14,5 +14,6 @@
 **Where:** `src/apple/LayoutFix.swift`, `src/apple/LayoutFixSheet.swift`, `src/apple/DroppedFiles.swift` (`LayoutWalk`), `src/apple/QueueJobs.swift`, `src/apple/QueueStore.swift`, `src/apple/MacRemuxHelperApp.swift` (`fixLayout(of:)`, `addLayoutJob`, `finishLayout`); tests `tests/test_layout_fix_app.py`, `tests/layout_fix_check.swift`.
 **Refines:** D-596 (the app half of Fix streaming layout), D-531 (the folder walk) by back-pointer only.
 **Supersedes:** none.
+**Refined by D-606** (network drives are now repaired; see D-606).
 
 **Issue:** [#749](https://github.com/MeedyaSuite/MeedyaMuxer/issues/749)

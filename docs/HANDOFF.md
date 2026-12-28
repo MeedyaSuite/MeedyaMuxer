@@ -215,3 +215,5 @@ Pull request #573 (security automation for `alpha`) is open. 450 issues are open
 - The repository has no `.llm-rules/` copy of the shared rules yet (rule A13.6).
 - **Standards that apply:** B1 comments, B2 testing, B4 security, B5 privacy, B6 accessibility, B9 Swift and Apple, B11 automated checks, B12 releases, B14 licences. The worker is Python, which has no standard of its own.
 - **Not applicable:** B3 web, B7 PHP, B8 databases, B10 Rust, B13 live services.
+
+- Branch b113-fix-layout, review fixes (D-606, issues #749 and #747): network drives are now repaired (original set aside until the final file is re-checked), the working folder is removed even when an ExFAT paired file vanishes, change time and creation date handled, sheet free-space rule matches the worker, plain wording. Not done: iCloud Desktop/Documents detection (M3), hostile time table memory, `source_problem` nit. NOT RUN: a real NAS, a real ExFAT image, Codex review of this commit, the full suite.

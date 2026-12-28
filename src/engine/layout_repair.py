@@ -10,9 +10,17 @@
 """Repair one file's streaming layout. The original is replaced only by a copy that passed every check; any doubt leaves it as it is.
 
 Files that are refused (a link, a hidden name, a file with two names, a locked file, a cloud placeholder or a file in a synced
-cloud folder, a folder that cannot be written to, a file another MeedyaMuxer job holds) are never opened for writing; a cloud
-placeholder is never opened at all, because opening it can start a download (cloud support is a later release).
+cloud folder, a file on a disk of a kind this action does not know, a folder that cannot be written to, a file that cannot be
+read, a file another MeedyaMuxer job holds) are never opened for writing; a cloud placeholder is never opened at all, because
+opening it can start a download (cloud support is a later release). A file on a network drive (SMB, NFS, AFP, WebDAV) is repaired
+with extra care (D-606): the original is set aside until the new file has been checked again in its final place.
 """
+# ctypes: the one macOS call that sets a file's creation date.
+import ctypes
+# errno: names for the system's error numbers, to word them plainly.
+import errno
+# hashlib: SHA-256 of the first and last stretch of a file, to check it again after the swap on a network drive.
+import hashlib
 # collections: the Result record.
 import collections
 # os: file facts, rename (https://docs.python.org/3/library/os.html).
@@ -23,6 +31,8 @@ import secrets
 import shutil
 # stat: file type and flag constants.
 import stat
+# sys: tells macOS from other systems.
+import sys
 # pathlib: file paths as objects.
 from pathlib import Path
 
@@ -36,6 +46,8 @@ import job_control
 import library_metadata as library
 # mp4_edits: the judging and the rewrite.
 import mp4_edits
+# output_names: the name of the file system holding a folder.
+import output_names
 # video_preservation: the cloud checks of D-298.
 import video_preservation
 # web_optimised: free-space maths, flush and messages shared with the web-optimised step.
@@ -49,6 +61,14 @@ PACKAGES = {'.app', '.photoslibrary', '.fcpbundle', '.imovielibrary', '.tvlibrar
 # Working-file name starts the app uses: never repaired, they belong to a running or interrupted job.
 WORKING_NAMES = ('.meedya-', '.mm-')
 
+
+# File systems that are network drives (as macOS names them in statfs). A file there is repaired, with extra care (D-606).
+NETWORK_FILE_SYSTEMS = {'smbfs', 'nfs', 'afpfs', 'webdav', 'webdavfs'}
+# How much of the start and of the end of a file is read to compare the final file with the checked copy on a network drive.
+EDGE_BYTES = 1024 * 1024
+# How far apart (nanoseconds) the modified times of the checked copy and the final file may be on a network drive: some
+# servers keep times to the second or two.
+TIME_SLACK_NS = 2_000_000_000
 
 # The file the last repair() swapped in (a Stop waits for the swap, so the caller can tell a file was fixed just before it stopped).
 SWAPPED = {'path': None}
@@ -138,14 +158,162 @@ def refusal(path):
         if 'stored in the cloud' in reason:
             # Say so.
             return 'cloud only', 'only in the cloud, not on this Mac; skipped'
-        # Another kind of disk.
-        return 'cloud folder', f'{reason}; skipped for now'
-    # The file and its folder must allow what the swap needs.
-    if not os.access(path, os.R_OK) or not os.access(path.parent, os.W_OK | os.X_OK):
+        # The kind of disk (D-606): a network drive is repaired, with extra care; any other kind is not known to be safe.
+        kind = filesystem_kind(path)
+        # Not a network drive either.
+        if kind not in NETWORK_FILE_SYSTEMS:
+            # Say so, with the true reason.
+            return 'other disk', f"on a disk of a kind this action doesn't know ({kind or 'unknown'}); skipped"
+    # The file itself must be readable (a file with no permissions cannot be copied).
+    if not os.access(path, os.R_OK):
+        # Say so.
+        return 'unreadable', 'cannot be read, not changed'
+    # Its folder must allow what the swap needs.
+    if not os.access(path.parent, os.W_OK | os.X_OK):
         # Say so.
         return 'not writable', 'its folder is not writable, not changed'
     # May be repaired.
     return None
+
+
+# The macOS name of the file system holding a file ('apfs', 'smbfs'), '' when it cannot be read. Input: the path.
+def filesystem_kind(path):
+    """The file system name for the folder holding path (looked up on the resolved folder, as video_preservation does)."""
+    # The folder, with links resolved, as the cloud check does.
+    return output_names.filesystem_type(Path(path).expanduser().resolve().parent)
+
+
+# True when the file is on a network drive (SMB, NFS, AFP, WebDAV). Input: the path.
+def is_network(path):
+    """Whether the file is on a network drive, where the repair takes extra care (D-606)."""
+    # The name of the file system.
+    return filesystem_kind(path) in NETWORK_FILE_SYSTEMS
+
+
+# Turn a fault into plain words for the Run Log and the result; a system error never shows its raw text or a path (D-606).
+# Input: the exception. Output: a short sentence without a final full stop.
+def _words(error):
+    """Plain English for an exception: the system's own text and file names are never passed on."""
+    # Only system errors need rewording; the others carry readable text already.
+    if not isinstance(error, OSError):
+        # The shared wording.
+        return web_optimised.plain(error)
+    # The system's error number.
+    number = getattr(error, 'errno', None)
+    # No permission.
+    if number in (errno.EACCES, errno.EPERM):
+        # Say so.
+        return 'the file or its folder does not allow this change'
+    # The disk is full.
+    if number in (errno.ENOSPC, getattr(errno, 'EDQUOT', -1)):
+        # Say so.
+        return 'the disk is full or over its allowance'
+    # A read-only disk.
+    if number == errno.EROFS:
+        # Say so.
+        return 'the disk is read-only'
+    # Something went missing.
+    if number == errno.ENOENT:
+        # Say so.
+        return 'the file or its folder could not be found'
+    # Used by another program.
+    if number in (errno.EBUSY, errno.ETXTBSY):
+        # Say so.
+        return 'the file is in use by another program'
+    # A lost network connection.
+    if number in tuple(getattr(errno, name) for name in ('ETIMEDOUT', 'ECONNRESET', 'ENOTCONN', 'EHOSTDOWN', 'ENETDOWN',
+                                                          'ENETUNREACH', 'ESTALE', 'EHOSTUNREACH') if hasattr(errno, name)):
+        # Say so.
+        return 'the connection to the drive was lost'
+    # A read or write fault.
+    if number == errno.EIO:
+        # Say so.
+        return 'the drive reported a read or write error'
+    # Anything else: only the system's short description, never a file name.
+    return f'the drive reported an error ({os.strerror(number)})' if number else 'the drive reported an error'
+
+
+# The creation (birth) date of a file, to the nanosecond. Input: path. Output: (seconds, nanoseconds) or None. macOS only.
+def _creation_date(path):
+    """The file's creation date via getattrlist (ATTR_CMN_CRTIME), or None where it cannot be read."""
+    # Only macOS has the call.
+    if sys.platform != 'darwin':
+        # Unknown.
+        return None
+    # Any failure of the call gives None.
+    try:
+        # The C library already loaded in this process.
+        library = ctypes.CDLL(None, use_errno=True)
+
+        # The request: five attribute groups, the common group asking for the creation time.
+        class AttrList(ctypes.Structure):
+            _fields_ = [('bitmapcount', ctypes.c_ushort), ('reserved', ctypes.c_ushort), ('commonattr', ctypes.c_uint32),
+                        ('volattr', ctypes.c_uint32), ('dirattr', ctypes.c_uint32), ('fileattr', ctypes.c_uint32),
+                        ('forkattr', ctypes.c_uint32)]
+
+        # A time as the 64-bit system states it.
+        class Timespec(ctypes.Structure):
+            _fields_ = [('seconds', ctypes.c_int64), ('nanoseconds', ctypes.c_int64)]
+
+        # The answer: a length, then the time, packed to 4 bytes as the system returns it.
+        class Answer(ctypes.Structure):
+            _pack_ = 4
+            _fields_ = [('length', ctypes.c_uint32), ('time', Timespec)]
+        # Ask for the creation time (ATTR_BIT_MAP_COUNT is 5, ATTR_CMN_CRTIME is 0x200).
+        request = AttrList(5, 0, 0x200, 0, 0, 0, 0)
+        # Room for the answer.
+        answer = Answer()
+        # getattrlist(path, &request, &answer, size, FSOPT_NOFOLLOW): 0 means success.
+        if library.getattrlist(os.fsencode(str(path)), ctypes.byref(request), ctypes.byref(answer), ctypes.sizeof(answer), 1):
+            # Not available on this file system.
+            return None
+        # The time.
+        return answer.time.seconds, answer.time.nanoseconds
+    # No such function, or a bad name.
+    except (OSError, AttributeError, ValueError):
+        # Unknown.
+        return None
+
+
+# Give target the creation date of source (macOS setattrlist, ATTR_CMN_CRTIME). Used only by this repair, because
+# library_metadata.copy_file_attributes (shared with other features) does not carry the creation date across. Input: source, target.
+# Output: True when the date was set and reads back the same, False when it could not be done (nothing else is affected).
+def copy_creation_date(source, target):
+    """Set target's creation date to source's. Must run after the modified time is set: a modified time earlier than the
+    creation date would pull the creation date back."""
+    # The date to give.
+    wanted = _creation_date(source)
+    # Unknown: nothing to do.
+    if wanted is None:
+        # Not done.
+        return False
+    # Any failure of the call means not done.
+    try:
+        # The C library already loaded in this process.
+        library = ctypes.CDLL(None, use_errno=True)
+
+        # The request: the common group asking for the creation time.
+        class AttrList(ctypes.Structure):
+            _fields_ = [('bitmapcount', ctypes.c_ushort), ('reserved', ctypes.c_ushort), ('commonattr', ctypes.c_uint32),
+                        ('volattr', ctypes.c_uint32), ('dirattr', ctypes.c_uint32), ('fileattr', ctypes.c_uint32),
+                        ('forkattr', ctypes.c_uint32)]
+
+        # A time as the 64-bit system states it.
+        class Timespec(ctypes.Structure):
+            _fields_ = [('seconds', ctypes.c_int64), ('nanoseconds', ctypes.c_int64)]
+        # The request and the value.
+        request = AttrList(5, 0, 0x200, 0, 0, 0, 0)
+        value = Timespec(*wanted)
+        # setattrlist(path, &request, &value, size, FSOPT_NOFOLLOW): 0 means success.
+        if library.setattrlist(os.fsencode(str(target)), ctypes.byref(request), ctypes.byref(value), ctypes.sizeof(value), 1):
+            # Refused.
+            return False
+    # No such function, or a bad name.
+    except (OSError, AttributeError, ValueError):
+        # Not done.
+        return False
+    # Read it back: it must be the date that was asked for.
+    return _creation_date(target) == wanted
 
 
 # What a person is told was wrong, from the judged words. Input: the state and the words of mp4_edits.layout_state. Output: a
@@ -203,7 +371,7 @@ def _repair_claimed(path, say, update_progress, free_bytes):
     # A file that cannot be read.
     except (ValueError, OSError, *DAMAGE) as error:
         # Failed, nothing changed.
-        return Result('failed', web_optimised.plain(error), 'unreadable')
+        return Result('failed', _words(error), 'unreadable')
     # Nothing to fix.
     if state == 'fine':
         # Left as it is.
@@ -218,18 +386,25 @@ def _repair_claimed(path, say, update_progress, free_bytes):
         return Result('skipped', f'{words}; left alone', 'not supported')
     # Free space for a second copy.
     try:
-        # What the copy needs.
+        # What the copy needs: the file's size, 2 percent and 256 MB (web_optimised.EXTRA_FRACTION, EXTRA_BYTES). The Swift sheet
+        # (LayoutFix.room) uses the same rule.
         needed = web_optimised.needed_space(path)
-        # What is free (or the test figure).
+        # What is free in the folder the copy goes to (on a network drive that is the share's own figure), or the test figure.
         free = free_bytes if free_bytes is not None else shutil.disk_usage(path.parent).free
+        # A network drive gets extra care after the swap (D-606).
+        network = is_network(path)
     # Cannot look.
     except OSError as error:
         # Failed, nothing changed.
-        return Result('failed', web_optimised.plain(error), 'unreadable')
+        return Result('failed', _words(error), 'unreadable')
     # Not enough room.
     if free < needed:
         # Say how much.
         return Result('failed', f'needs {web_optimised.gigabytes(needed)} free, {web_optimised.gigabytes(free)} free', 'no room')
+    # Plain sentences about things that were not done, for the result.
+    notes = []
+    # What the final file is, for the result words (None when it could not be looked at).
+    final_size = None
     # Build the copy in a working folder the clean-up can find (D-147).
     try:
         # The folder is removed again whatever happens, including a Stop.
@@ -237,7 +412,7 @@ def _repair_claimed(path, say, update_progress, free_bytes):
             # Where the copy goes.
             staged = Path(folder) / f'{secrets.token_hex(6)}{path.suffix.lower()}'
             # The rewrite with its own checks: every sample size and SHA-256 and the rest of the index compared.
-            written = mp4_edits.make_fast_start(path, staged, mp4_edits.reserve_for(path), update_progress)
+            written = mp4_edits.make_fast_start(path, staged, mp4_edits.reserve_for(path), update_progress, note=notes.append)
             # Nothing needed writing after all.
             if not written:
                 # The rewrite writes nothing when the index is in front and the time-ordered writer refused the file: that is not
@@ -259,40 +434,184 @@ def _repair_claimed(path, say, update_progress, free_bytes):
                 return Result('failed', f'the repaired copy was not good enough ({after_words})', 'not repaired')
             # Dates, permissions and tags.
             library.copy_file_attributes(path, staged)
+            # The creation date, which the shared routine does not carry across (M2, D-606). It is set last, because a later
+            # change of the modified time could pull it back.
+            if not copy_creation_date(path, staged):
+                # Said in the result, not hidden.
+                notes.append('The creation date could not be kept.')
             # The new bytes reach the disk before the rename.
             web_optimised.flush_to_disk(staged)
-            # The original must be exactly as it was when the copy was started.
+            # The original must be exactly as it was when the copy was started (size, times including the change time, inode).
             if _marks(path) != before:
                 # Discard the copy.
                 return Result('failed', 'the file changed while it was being fixed', 'changed')
+            # What the checked copy looks like, to compare the final file with it on a network drive.
+            expected = _edges(staged) if network else None
             # The swap: nothing may stop it half way (a Stop waits until the block ends).
             with job_control.unstoppable():
-                # One atomic rename over the original.
-                os.replace(staged, path)
+                # A network drive: the original is set aside until the new file has been checked in its final place.
+                if network:
+                    # None when it worked, else the plain sentence for the failure (the original is back or its place is named).
+                    problem = _swap_on_network(path, staged, expected, say)
+                    # Not swapped.
+                    if problem:
+                        # Failed; the original is as it was.
+                        return Result('failed', problem, 'not repaired')
+                # A local disk: one atomic rename over the original.
+                else:
+                    # The swap itself.
+                    os.replace(staged, path)
                 # Note it for a caller that is stopped right after.
                 SWAPPED['path'] = str(path)
-                # Make the rename durable.
+                # Make the rename durable (a network drive did this already).
+                if not network:
+                    # A failure of the flush does not undo the swap.
+                    try:
+                        # Flush the folder entry.
+                        web_optimised.flush_to_disk(path.parent)
+                    # The swap happened; only the flush failed.
+                    except OSError as error:
+                        # Say so rather than claiming the old file is there.
+                        say(f'{path.name}: the repaired file is in place; only the final flush of the folder failed: '
+                            f'{_words(error)}.')
+                # The final file's size for the result; a failure here must not turn a finished swap into a failure.
                 try:
-                    # Flush the folder entry.
-                    web_optimised.flush_to_disk(path.parent)
-                # The swap happened; only the flush failed.
-                except OSError as error:
-                    # Say so rather than claiming the old file is there.
-                    say(f'{path.name}: the repaired file is in place; only the final flush of the folder failed: '
-                        f'{web_optimised.plain(error)}.')
+                    # The size.
+                    final_size = os.stat(path).st_size
+                # Not readable just now: the result simply gives no size.
+                except OSError:
+                    # Leave it unknown.
+                    final_size = None
     # Anything that went wrong before the swap leaves the original in place.
     except (ValueError, OSError, *DAMAGE) as error:
         # Failed, nothing changed.
-        return Result('failed', web_optimised.plain(error), 'not repaired')
-    # Fixed: name the fault and the size compared.
-    return Result('fixed', f'{_problem_phrase(state, words)}; every sample compared, '
-                  f'{web_optimised.gigabytes(os.stat(path).st_size)}', 'fixed')
+        return Result('failed', _words(error), 'not repaired')
+    # Fixed: name the fault and the size compared, then anything that was not done (such as the track order not being checked).
+    sentence = f'{_problem_phrase(state, words)}; every sample compared' + (
+        f', {web_optimised.gigabytes(final_size)}' if final_size is not None else '')
+    # Notes from the rewrite and the attributes, each without its final full stop.
+    for note in notes:
+        # Appended in plain words.
+        sentence += f'; note: {note.rstrip(". ")}'
+    # Done.
+    return Result('fixed', sentence, 'fixed')
 
 
-# Facts that change whenever the file does: size, modified time, inode, device and the number of names. Input: path.
+# The first and last stretch of a file, hashed, with its size and modified time. Input: path. Output: (size, mtime_ns, head hash,
+# tail hash). Cheap enough to repeat on a network drive; raises OSError if the file cannot be read.
+def _edges(path):
+    """Facts to compare a file with itself after a swap on a network drive."""
+    # The size and time.
+    info = os.stat(path)
+    # Read both ends.
+    with open(path, 'rb') as file:
+        # The start.
+        head = hashlib.sha256(file.read(EDGE_BYTES)).hexdigest()
+        # The end.
+        file.seek(max(0, info.st_size - EDGE_BYTES))
+        # Hash it.
+        tail = hashlib.sha256(file.read(EDGE_BYTES)).hexdigest()
+    # The four facts.
+    return info.st_size, info.st_mtime_ns, head, tail
+
+
+# Swap the checked copy in on a network drive, keeping the original until the new file is checked in its final place (D-606).
+# Inputs: path (the original), staged (the checked copy), expected (_edges of the copy), say. Output: None when it worked,
+# otherwise one plain sentence saying why not and where the original is. Must run inside job_control.unstoppable().
+# The original is renamed to a hidden name beside it, never deleted before the check; if the swap or the check fails it is put back.
+def _swap_on_network(path, staged, expected, say):
+    """Replace path by staged on a network drive, verify, and undo if the final file does not check out."""
+    # A hidden name beside the file, in the app's working-name family.
+    aside = path.with_name(f'.meedya-layout-original-{secrets.token_hex(6)}{path.suffix.lower()}')
+    # Set the original aside.
+    try:
+        # Rename, not copy: nothing is read or written.
+        os.rename(path, aside)
+    # The drive would not do it: nothing has changed.
+    except OSError as error:
+        # Say so.
+        return f'the drive would not let the file be replaced ({_words(error)}); the file was not changed'
+    # Put the checked copy under the real name.
+    try:
+        # Rename inside the same drive.
+        os.rename(staged, path)
+    # It failed: put the original back.
+    except OSError as error:
+        # Undo.
+        try:
+            # Back to the real name.
+            os.rename(aside, path)
+        # Even that failed: say exactly where the original is.
+        except OSError:
+            # The original is safe under its hidden name.
+            return (f'the repaired file could not be put in place ({_words(error)}); the original is still in the same folder, '
+                    f'hidden, as {aside.name}; rename it back')
+        # The original is back.
+        return f'the repaired file could not be put in place ({_words(error)}); the original was put back'
+    # What is wrong with the file in its final place, or None.
+    problem = None
+    # Flush and re-read it.
+    try:
+        # Make the rename durable; a drive that cannot is only noted.
+        try:
+            # Flush the folder entry.
+            web_optimised.flush_to_disk(path.parent)
+        # Only the flush failed.
+        except OSError as error:
+            # Say so.
+            say(f'{path.name}: the final flush of the folder failed: {_words(error)}.')
+        # The facts of the final file.
+        final = _edges(path)
+        # Size and both ends must match the checked copy; the time may differ by what the server keeps.
+        if final[0] != expected[0] or final[2:] != expected[2:]:
+            # Different bytes.
+            problem = 'its size or contents differ from the checked copy'
+        # The modified time must be about what it was.
+        elif abs(final[1] - expected[1]) > TIME_SLACK_NS:
+            # Different time.
+            problem = 'its modified time differs from the checked copy'
+        # The layout must read as fine again from the drive.
+        else:
+            # Judge it again.
+            again, again_words = mp4_edits.layout_state(path)
+            # Fine, or not judgeable but with the index in front (the same test as before the swap).
+            if not (again == 'fine' or (again == 'cannot tell' and mp4_edits.index_place(path) == 'front')):
+                # Not what was checked.
+                problem = f'it does not read as fixed ({again_words})'
+    # Any fault reading it back counts as a failed check.
+    except (ValueError, OSError, *DAMAGE) as error:
+        # Say so.
+        problem = f'it could not be read back ({_words(error)})'
+    # Checked: the original is no longer needed.
+    if problem is None:
+        # Remove it; a failure leaves only a hidden spare copy, which is said.
+        try:
+            # Delete the set-aside original.
+            os.unlink(aside)
+        # Could not delete.
+        except OSError:
+            # Tell the person where it is.
+            say(f'{path.name}: fixed; the old copy could not be removed. It is hidden in the same folder as {aside.name}; you can delete it.')
+        # Success.
+        return None
+    # Failed: put the original back over the new file.
+    try:
+        # replace swaps the names in one step.
+        os.replace(aside, path)
+    # Could not undo: the original is still there under its hidden name.
+    except OSError:
+        # Say where everything is.
+        return (f'the repaired file did not check out ({problem}) and the original could not be put back; the original is hidden '
+                f'in the same folder as {aside.name}; rename it back')
+    # The original is back.
+    return f'the repaired file did not check out on the network drive ({problem}); the original was put back'
+
+
+# Facts that change whenever the file does: size, modified time, inode, device, the number of names and the change time (which
+# an edit that puts the modified time back still moves). Input: path.
 def _marks(path):
-    """(size, mtime_ns, inode, device, link count) of the file, without following a link."""
+    """(size, mtime_ns, inode, device, link count, ctime_ns) of the file, without following a link."""
     # The file's own status.
     info = os.lstat(path)
-    # The five numbers.
-    return info.st_size, info.st_mtime_ns, info.st_ino, info.st_dev, info.st_nlink
+    # The six numbers.
+    return info.st_size, info.st_mtime_ns, info.st_ino, info.st_dev, info.st_nlink, info.st_ctime_ns

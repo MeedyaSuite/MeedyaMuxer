@@ -42557,7 +42557,8 @@ def run_layout_job(files):
     try:
         progress(f'Run log: {log_path}')
         progress(f'Fix streaming layout: {len(files)} file{"" if len(files) == 1 else "s"}. Files that are only in the cloud, '
-                 'and files in a synced cloud folder, are skipped in this version.')
+                 'and files in a synced cloud folder, are skipped in this version. A file on a network drive is repaired more slowly, '
+                 'and the connection must stay up.')
         done = 0
         for number, name in enumerate(files):
             path = Path(name)
@@ -42566,6 +42567,8 @@ def run_layout_job(files):
                 counts['fixed'] += 1
                 LAYOUT_RUN['fixed'] += 1
                 fixed_paths.append(path)
+                # Counted now: a Stop that lands before the next file starts must not count this file a second time.
+                layout_repair.SWAPPED['path'] = None
                 progress(f'{path.name}: fixed ({result.reason}).')
             elif result.state == 'fine':
                 counts['fine'] += 1
@@ -42593,6 +42596,7 @@ def run_layout_job(files):
     except job_control.Cancelled:
         # The Stop may have arrived just after the swap, which a Stop never interrupts: that file is fixed.
         if number < len(files) and layout_repair.SWAPPED['path'] == str(files[number]):
+            layout_repair.SWAPPED['path'] = None
             counts['fixed'] += 1
             LAYOUT_RUN['fixed'] += 1
             LAYOUT_RUN['swapped'] = True

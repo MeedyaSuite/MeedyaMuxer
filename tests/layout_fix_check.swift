@@ -31,8 +31,8 @@ struct LayoutFixCheck {
         let plain = LayoutFix.sheet(scan)
         check(plain.headline == "12 of 52 files need fixing.", "the headline: \(plain.headline)")
         check(plain.promise == "Their pictures, sound and subtitles stay exactly the same; only the order they are stored in changes, so players do not have to jump around the file.", "the promise")
-        check(plain.safety == "Each file is written as a new copy, compared with the original, and only then replaces it. If anything does not match, the original stays.", "the safety line")
-        check(plain.space == "Space needed: 41.2 GB for the largest file. Free: 210.0 GB.", "the space line: \(plain.space ?? "nil")")
+        check(plain.safety == "Each file is written as a new copy, compared with the original, and only then replaces it. If anything does not match, the original stays. Files on a network drive take longer, and the connection must stay up while they are fixed.", "the safety line")
+        check(plain.space == "Space needed: 42.3 GB for the largest file. Free: 210.0 GB.", "the space line: \(plain.space ?? "nil")")
         check(plain.spaceWarning == nil && plain.skips.isEmpty && plain.canFix, "no warning and no skip lines when none apply")
         check(plain.spoken.contains("12 of 52 files need fixing.") && plain.spoken.contains("Space needed") && plain.spoken.contains("Free:"), "the spoken sentence carries both figures")
 
@@ -45,6 +45,13 @@ struct LayoutFixCheck {
         check(skippy.skips.contains("2 files have two names (hard links) and will be skipped."), "the two-names line")
         check(skippy.headline == "12 of 58 files need fixing.", "skipped files count in the total: \(skippy.headline)")
 
+        // The room rule is the worker's: size + 2 percent + 256 MB (web_optimised.needed_space).
+        check(LayoutFix.room(for: 41_200_000_000) == 42_292_435_456 && LayoutFix.room(for: 0) == 268_435_456, "the room rule matches the worker")
+        // A disk with exactly the bare file size free is still too small, because the worker needs the extra.
+        var barelyTight = scan
+        barelyTight.free = [LayoutFix.Space(path: "/Volumes/Films", needed: 5, largest: 1_000_000_000, free: 1_000_000_000)]
+        check(LayoutFix.sheet(barelyTight).spaceWarning?.contains("needs 1.3 GB and 1.0 GB is free") == true, "the bare size is not enough room: \(LayoutFix.sheet(barelyTight).spaceWarning ?? "nil")")
+
         var tight = scan
         tight.free = [LayoutFix.Space(path: "/Volumes/Films", needed: 90_000_000_000, largest: 41_200_000_000, free: 10_000_000_000)]
         check(LayoutFix.sheet(tight).spaceWarning?.contains("may not be enough free space") == true, "too little room is warned about before starting")
@@ -54,6 +61,21 @@ struct LayoutFixCheck {
         let fine = LayoutFix.sheet(allFine)
         check(fine.headline == "All 52 files are already fine." && !fine.canFix && fine.space == nil, "nothing to fix: \(fine.headline)")
 
+        // One file reads naturally.
+        var one = LayoutFix.Scan(); one.fine = 1
+        check(LayoutFix.sheet(one).headline == "The file is already fine.", "one fine file: \(LayoutFix.sheet(one).headline)")
+        var oneBad = LayoutFix.Scan(); oneBad.needsFix = 1
+        check(LayoutFix.sheet(oneBad).headline == "The file needs fixing.", "one file to fix: \(LayoutFix.sheet(oneBad).headline)")
+        var oneStuck = LayoutFix.Scan(); oneStuck.skipped = 1
+        check(LayoutFix.sheet(oneStuck).headline == "The file cannot be fixed.", "one file that cannot be fixed: \(LayoutFix.sheet(oneStuck).headline)")
+        var oneOfMany = LayoutFix.Scan(); oneOfMany.fine = 4; oneOfMany.needsFix = 1
+        check(LayoutFix.sheet(oneOfMany).headline == "1 of 5 files needs fixing.", "one of many: \(LayoutFix.sheet(oneOfMany).headline)")
+        var noneFixable = LayoutFix.Scan(); noneFixable.skipped = 3
+        check(LayoutFix.sheet(noneFixable).headline == "None of the 3 files can be fixed.", "none can be fixed")
+        var oneLink = LayoutFix.Result(); oneLink.skipped = 3
+        oneLink.reasons = [LayoutFix.Reason(path: "/a", state: "skipped", reason: "r", code: "link"), LayoutFix.Reason(path: "/b", state: "skipped", reason: "r", code: "link"),
+                           LayoutFix.Reason(path: "/c", state: "skipped", reason: "r", code: "other disk")]
+        check(LayoutFix.skipWords(oneLink) == "2 links, 1 on a disk of a kind this action does not know", "skip words: \(LayoutFix.skipWords(oneLink))")
         // The checks of several batches are one answer.
         var second = LayoutFix.Scan()
         second.fine = 1; second.needsFix = 2; second.largestNeeded = 5
@@ -72,7 +94,7 @@ struct LayoutFixCheck {
         result.reasons = (0..<3).map { _ in LayoutFix.Reason(path: "/a", state: "skipped", reason: "r", code: "cloud only") }
             + (0..<2).map { _ in LayoutFix.Reason(path: "/b", state: "skipped", reason: "r", code: "hard link") }
             + [LayoutFix.Reason(path: "/c", state: "skipped", reason: "r", code: "locked"), LayoutFix.Reason(path: "/d", state: "failed", reason: "r", code: "no room")]
-        check(LayoutFix.note(result) == "12 fixed, 40 already fine, 6 skipped (3 only in the cloud, 2 two names, 1 locked), 1 could not be fixed. See the Run Log.",
+        check(LayoutFix.note(result) == "12 fixed, 40 already fine, 6 skipped (3 only in the cloud, 2 with two names, 1 locked), 1 could not be fixed. See the Run Log.",
               "result with skips: \(LayoutFix.note(result))")
         var stopped = LayoutFix.Result()
         stopped.stopped = true; stopped.fixed = 5

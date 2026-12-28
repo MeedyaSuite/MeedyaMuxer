@@ -174,7 +174,7 @@ enum DroppedFiles {
             case .shortcut: sentences.append("Skipped \(many("link", "links")) (links are not followed): \(names(items)).")
             case .disc: sentences.append("Did not open \(many("disc", "discs")) found with other items: \(names(items)). Drop a disc on its own to save from it.")
             case .unreadable: sentences.append("Could not read \(many("folder", "folders")): \(names(items)).")
-            case .otherVolume: sentences.append("Did not open \(many("folder", "folders")) on another disk: \(names(items)). Choose \(count == 1 ? "it" : "them") on their own to include \(count == 1 ? "it" : "them").")
+            case .otherVolume: sentences.append("Did not open \(many("folder", "folders")) on another disk: \(names(items)). Choose \(count == 1 ? "it on its" : "them on their") own to include \(count == 1 ? "it" : "them").")
             }
         }
         return sentences.joined(separator: " ")

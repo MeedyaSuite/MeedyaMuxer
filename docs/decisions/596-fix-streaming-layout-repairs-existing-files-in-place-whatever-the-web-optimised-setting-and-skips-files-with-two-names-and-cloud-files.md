@@ -18,5 +18,6 @@
 **Where:** `layout_state` in `src/engine/mp4_edits.py`; `src/engine/layout_repair.py`; `--layout-scan` and `--fix-layout` (`run_layout_scan`, `run_layout_job`) in `src/engine/remux_helper.py`; the `.meedya-layout-` kind in `src/engine/job_control.py`; tests in `tests/test_layout_repair.py`, `tests/test_layout_worker.py` and `tests/test_worker_app_contract.py`. The app side (folder walk, screen, reading the two result lines) is not built yet.
 **Refines:** D-116 (what is done to existing files), D-122 (the setting does not decide an explicit action), D-594 (the same layout, applied to existing files), D-298 (the cloud check is reused to skip, not to read), by back-pointer only.
 **Supersedes:** none.
+**Refined by D-606** (network drives are now repaired; see D-606).
 
 **Issue:** [#749](https://github.com/MeedyaSuite/MeedyaMuxer/issues/749) (cause: [#747](https://github.com/MeedyaSuite/MeedyaMuxer/issues/747); cloud work: [#750](https://github.com/MeedyaSuite/MeedyaMuxer/issues/750))

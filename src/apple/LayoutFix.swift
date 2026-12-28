@@ -15,6 +15,15 @@ enum LayoutFix {
     static let typeList = ["mp4", "m4v", "m4a", "mov"]
     /// How many files one check call sends the worker, so "Checking 30 of 52…" can move and Stop can act between calls.
     static let batch = 25
+    // The room a repair needs beyond the file's own size: 2 percent of it and 256 MB. These are the worker's own numbers
+    // (web_optimised.EXTRA_FRACTION and EXTRA_BYTES in src/engine/web_optimised.py, used by layout_repair.repair); change them together.
+    static let extraFraction = 0.02
+    static let extraBytes: Int64 = 256 * 1024 * 1024
+
+    /// The free space the worker needs to repair a file of this size: its size, plus 2 percent, plus 256 MB (web_optimised.needed_space).
+    static func room(for size: Int64) -> Int64 {
+        Int64(Double(max(0, size)) * (1 + extraFraction)) + extraBytes
+    }
 
     /// True for a file the action may repair, judged by its name (a cloud stub is judged by the name inside it).
     static func accepts(_ url: URL) -> Bool {
@@ -203,40 +212,53 @@ enum LayoutFix {
         }
         let other = scan.skipped + scan.cannotTell + scan.notSupported
         if other > 0 {
-            skips.append("\(files(other)) cannot be fixed (a link, a locked file, a folder that cannot be written to, or a file that cannot be read) and will be left alone.")
+            skips.append("\(files(other)) cannot be fixed (a link, a locked file, a folder that cannot be written to, a file that cannot be read, or a disk of a kind this action does not know) and will be left alone.")
         }
         guard scan.needsFix > 0 else {
-            let head = scan.total > 0 && scan.fine == scan.total ? "All \(scan.total) files are already fine."
-                : scan.fine > 0 ? "None of the \(scan.total) files need fixing. \(scan.fine == 1 ? "1 is" : "\(scan.fine) are") already fine."
-                : "None of the \(scan.total) files can be fixed."
+            // One file reads as a sentence about "the file", not "1 files".
+            let head: String
+            if scan.total == 1 {
+                head = scan.fine == 1 ? "The file is already fine." : "The file cannot be fixed."
+            } else if scan.total > 0 && scan.fine == scan.total {
+                head = "All \(scan.total) files are already fine."
+            } else if scan.fine > 0 {
+                head = "None of the \(scan.total) files need fixing. \(scan.fine == 1 ? "1 is" : "\(scan.fine) are") already fine."
+            } else {
+                head = "None of the \(scan.total) files can be fixed."
+            }
             return Sheet(headline: head, promise: nil, safety: nil, space: nil, spaceWarning: nil, skips: skips, canFix: false, spoken: head)
         }
-        let head = "\(scan.needsFix) of \(scan.total) files need fixing."
+        let head = scan.total == 1 ? "The file needs fixing."
+            : scan.needsFix == 1 ? "1 of \(scan.total) files needs fixing." : "\(scan.needsFix) of \(scan.total) files need fixing."
         let promise = "Their pictures, sound and subtitles stay exactly the same; only the order they are stored in changes, so players do not have to jump around the file."
-        let safety = "Each file is written as a new copy, compared with the original, and only then replaces it. If anything does not match, the original stays."
+        let safety = "Each file is written as a new copy, compared with the original, and only then replaces it. If anything does not match, the original stays. Files on a network drive take longer, and the connection must stay up while they are fixed."
         // The disk that holds the biggest file is the one whose room matters most.
         let disk = scan.free.max { $0.largest < $1.largest }
-        let needed = sizeWords(scan.largestNeeded)
+        // The figure is the room the worker needs (size plus 2 percent plus 256 MB), not the bare file size.
+        let needed = sizeWords(room(for: scan.largestNeeded))
         var space = "Space needed: \(needed) for the largest file."
         if let disk { space += " Free: \(sizeWords(disk.free))." }
         // Too little room on any disk for its own largest file.
-        let short = scan.free.first { $0.free < $0.largest }
-        let warning = short.map { "There may not be enough free space on the disk holding \(URL(fileURLWithPath: $0.path).lastPathComponent): the largest file there needs \(sizeWords($0.largest)) and \(sizeWords($0.free)) is free. Files that do not fit will be left unchanged." }
+        let short = scan.free.first { $0.free < room(for: $0.largest) }
+        let warning = short.map { "There may not be enough free space on the disk holding \(URL(fileURLWithPath: $0.path).lastPathComponent): the largest file there needs \(sizeWords(room(for: $0.largest))) and \(sizeWords($0.free)) is free. Files that do not fit will be left unchanged." }
         let spoken = "\(head) Space needed: \(needed) for the largest file." + (disk.map { " Free: \(sizeWords($0.free))." } ?? "")
         return Sheet(headline: head, promise: promise, safety: safety, space: space, spaceWarning: warning, skips: skips, canFix: true, spoken: spoken)
     }
 
-    /// The plain name of a skip code, for the result sentence ("two names", "only in the cloud").
-    static func codeWords(_ code: String) -> String {
+    /// The plain words of a skip code for a group of this many files, so the count and the words read as one phrase
+    /// ("1 link", "2 with two names", "3 only in the cloud").
+    static func codeWords(_ code: String, count: Int = 2) -> String {
         switch code {
-        case "link": return "a link"
+        case "link": return count == 1 ? "link" : "links"
         case "hidden": return "hidden"
-        case "type": return "not a supported type"
-        case "hard link": return "two names"
+        case "type": return "of a type that is not supported"
+        case "hard link": return "with two names"
         case "locked": return "locked"
         case "not writable": return "in a folder that cannot be written to"
+        case "unreadable": return "that cannot be read"
         case "cloud only": return "only in the cloud"
         case "cloud folder": return "in a synced cloud folder"
+        case "other disk": return "on a disk of a kind this action does not know"
         case "missing": return "not found"
         case "in use": return "in use"
         case "cannot tell": return "could not be read"
@@ -245,7 +267,7 @@ enum LayoutFix {
         }
     }
 
-    /// The skipped files grouped by the reason, in plain words: "3 only in the cloud, 2 two names".
+    /// The skipped files grouped by the reason, in plain words: "3 only in the cloud, 2 with two names".
     static func skipWords(_ result: Result) -> String {
         var order: [String] = []
         var counts: [String: Int] = [:]
@@ -253,7 +275,7 @@ enum LayoutFix {
             if counts[reason.code] == nil { order.append(reason.code) }
             counts[reason.code, default: 0] += 1
         }
-        return order.map { "\(counts[$0] ?? 0) \(codeWords($0))" }.joined(separator: ", ")
+        return order.map { "\(counts[$0] ?? 0) \(codeWords($0, count: counts[$0] ?? 0))" }.joined(separator: ", ")
     }
 
     /// The job's closing note, one readable sentence: "12 fixed, 40 already fine, 6 skipped (3 only in the cloud, 2 two names),

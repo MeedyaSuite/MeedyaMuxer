@@ -34,6 +34,7 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / 'src' / 'engine'))
 sys.path.insert(0, str(ROOT / 'tests'))
+import job_control  # noqa: E402
 import layout_repair  # noqa: E402
 import layout_repair_fixtures as fixtures  # noqa: E402
 import mp4_edits  # noqa: E402
@@ -239,6 +240,30 @@ class LayoutWorkerTests(unittest.TestCase):
         self.assertEqual(mp4_edits.layout_state(three[0])[0], 'fine')
         self.assertEqual([digest(path) for path in three[1:]], before[1:])
         self.assertEqual([item.name for item in self.folder.iterdir() if item.name.startswith('.meedya-')], [])
+
+    # A Stop that lands right after a file's "fixed" line must not count that file a second time.
+    def test_a_stop_on_the_fixed_line_counts_the_file_once(self):
+        one = self.put(self.files.tail, 'one.mp4')
+        two = self.put(self.files.tail, 'two.mp4')
+        real = worker.progress
+
+        # Behave as a Stop arriving while the "fixed" line is written.
+        def stopping(text, *arguments, **keywords):
+            if text.startswith('one.mp4: fixed ('):
+                raise job_control.Cancelled()
+            return real(text, *arguments, **keywords)
+        with patch.object(worker, 'progress', stopping):
+            text, code = run_in_process(lambda files: self.run_and_expect_stop(files), [str(one), str(two)])
+        result = marker(text, 'MEEDYA_LAYOUT_RESULT')
+        self.assertEqual((result['fixed'], result['stopped'], result['notReached']), (1, True, 2), text)
+        self.assertEqual(mp4_edits.layout_state(two)[0], 'index at end')
+
+    # Run the layout job and swallow the Stop that the test raised.
+    def run_and_expect_stop(self, files):
+        try:
+            worker.run_layout_job(files)
+        except job_control.Cancelled:
+            pass
 
     # A request that is not {"files": [...]} is refused with a plain line and status 1.
     def test_a_bad_request_is_refused(self):
