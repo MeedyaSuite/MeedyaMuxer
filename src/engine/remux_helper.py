@@ -6473,7 +6473,7 @@ def refuse_later_dvd_piece(source, number, copy):
 # Returns a message. Raises RuntimeError when disk space is short or the parts differ in a way a join cannot span, or
 # the join fails.
 # Side effects: writes parts and copies in a staging folder; the final join is made by run_join_job (nested).
-def copy_spliced(source, destination, report, found, picture_shape=None, data_sidecar=True):
+def copy_spliced(source, destination, report, found, picture_shape=None, data_sidecar=True, deep_pcm='keep', original_leaves=False):
     # Unpack what the detection found; cuts is a list of (position, reason).
     size, _, cuts, _ = found
     # The work needs about four times the source size (parts, copies, join).
@@ -6511,7 +6511,8 @@ def copy_spliced(source, destination, report, found, picture_shape=None, data_si
         # Differing shapes use the other route.
         if shapes_differ:
             # Hand over to the shape-aware copy.
-            return copy_spliced_shapes(source, destination, report, parts, folder, picture_shape, side)
+            return copy_spliced_shapes(source, destination, report, parts, folder, picture_shape, side,
+                                       deep_pcm=deep_pcm, original_leaves=original_leaves)
         # Temporary MKV copies, in order.
         copies = []
         # Number the parts from 1 so messages and file names match what the user sees, and copy each into a temporary
@@ -6549,7 +6550,8 @@ def copy_spliced(source, destination, report, found, picture_shape=None, data_si
 # keep_data_sidecar) and join_name (say 'clips' not 'recordings').
 # Returns a message. Raises RuntimeError if the joined stream does not hold every packet once. Side effects: staging
 # files; publishes the sidecar.
-def copy_spliced_shapes(source, destination, report, parts, folder, picture_shape, side=None, join_name=False):
+def copy_spliced_shapes(source, destination, report, parts, folder, picture_shape, side=None, join_name=False,
+                        deep_pcm='keep', original_leaves=False):
     # The parts are renamed first: their names hold the source's name, and a quote or backslash in it would break the
     # concat list's quoting for good (R9).
     # Rename each part to a plain name first (part01.ts, ...); a quote in a long name would break the concat list below.
@@ -6582,7 +6584,7 @@ def copy_spliced_shapes(source, destination, report, parts, folder, picture_shap
     # The channel names and the guide are the original recording's, not the placeholders of the temporary stream.
     # Run the ordinary copy of the joined stream into the destination, keeping each picture shape.
     copy_plain(staged, destination, report, splice=False, picture_shape=picture_shape, data_sidecar=None,
-               tags_from=source)
+               tags_from=source, deep_pcm=deep_pcm, original_leaves=original_leaves)
     # Place the sidecar.
     note = publish_data_sidecar(side)
     # Words for the result: clips or recordings.
@@ -6955,7 +6957,7 @@ def packet_counts(path):
 # Rule references: D-032 (ask before losing anything), D-113 (check after copy), #178 (programmes), #183 (damaged
 # streams and shapes), #195, #215.
 def copy_plain(source, destination, report, update_progress=None, splice=True, programmes=None, only=None,
-               picture_shape=None, data_sidecar=True, tags_from=None):
+               picture_shape=None, data_sidecar=True, tags_from=None, deep_pcm='keep', original_leaves=False):
     # Make the source an absolute path and the destination a Path object.
     source, destination = Path(source).resolve(), Path(destination)
     # The output kind, from the destination's extension.
@@ -6998,7 +7000,8 @@ def copy_plain(source, destination, report, update_progress=None, splice=True, p
                 raise RuntimeError('None of the chosen programmes is in this file.')
             # Save each chosen programme to its own file; this ends the function.
             return copy_programmes(source, destination, report, listing, chosen, update_progress=update_progress,
-                                   picture_shape=picture_shape, data_sidecar=data_sidecar)
+                                   picture_shape=picture_shape, data_sidecar=data_sidecar,
+                                   deep_pcm=deep_pcm, original_leaves=original_leaves)
         # Programmes listed with no tracks do not count: what is left is one programme, or none (#178 S1).
         # Update the working description with the real number of programmes.
         before['format'] = dict(before['format'], nb_programs=len(listing))
@@ -7015,10 +7018,25 @@ def copy_plain(source, destination, report, update_progress=None, splice=True, p
         # If there are cuts (found[2] lists them), copy each recording and join them.
         if found and found[2]:
             # Return that result.
-            return copy_spliced(source, destination, report, found, picture_shape, data_sidecar)
+            return copy_spliced(source, destination, report, found, picture_shape, data_sidecar,
+                                deep_pcm=deep_pcm, original_leaves=original_leaves)
+    # 24-bit, 32-bit and float PCM in the FINAL file is stored as ALAC or FLAC (D-603). Copies made for another step (clips of a join,
+    # recording parts) are called with deep_pcm='keep': the later step converts the finished track once.
+    forms = {}
+    if deep_pcm_choice(deep_pcm) == 'compress' and extension in {'.mkv', '.mp4', '.mov'}:
+        # The deep PCM sound tracks that will be copied.
+        deep_candidates = [t for t in plain_copy.media_tracks(before) if t['codec_type'] == 'audio' and plain_copy.is_deep_pcm(t)]
+        # Edit lists on a picture or on one of these sound tracks are written back only for sound that is left as it is.
+        if deep_candidates and (any(mp4_edits.hides(t) for t in picture_edits(source) or ())
+                                or any(t['kind'] == 'sound' and t['track'] in {c['index'] for c in deep_candidates}
+                                       for t in uneven_edits(source))):
+            for stream in deep_candidates:
+                report(deep_pcm_kept_line(stream, 'the file has edit lists (a trimmed or hidden part) that are only kept with the sound left as it is'))
+        elif deep_candidates:
+            forms = plan_deep_pcm(source, before, deep_candidates, extension, 'compress', original_leaves, report)
     # Decide what to copy: tracks (picture and sound), subtitles with how to treat them, and what the output cannot hold
     # (left_out).
-    tracks, subtitles, left_out = plain_copy.plan(before, extension)
+    tracks, subtitles, left_out = plain_copy.plan(before, extension, forms)
     # Transport streams may contain damaged packets, so the copy tolerates them.
     tolerant = plain_copy.is_transport_stream(before)
     # Predict corrections for sound frames that share a time.
@@ -7054,7 +7072,7 @@ def copy_plain(source, destination, report, update_progress=None, splice=True, p
     # Look at each copied track.
     for track in tracks:
         # MKV labels some sound layouts differently; tell the user when it does.
-        if extension == '.mkv' and plain_copy.layout_label_changes(track):
+        if extension == '.mkv' and plain_copy.layout_label_changes(track) and track['index'] not in forms:
             # Message template filled with the track number, its layout and the usual layout.
             report(plain_copy.LABEL_NOTE.format(number=track['index'] + 1, layout=track['channel_layout'],
                                          usual=plain_copy.USUAL_LAYOUTS[track['channel_layout']]))
@@ -7108,7 +7126,7 @@ def copy_plain(source, destination, report, update_progress=None, splice=True, p
         # Look at each track.
         for track in tracks:
             # Some sound (disc PCM) cannot be held as it is by the output.
-            if plain_copy.is_reformatted(track, extension):
+            if plain_copy.is_reformatted(track, extension) and track['index'] not in forms:
                 # Explain what is changed; the samples are checked to decode to the same values.
                 report(f'Track {track["index"] + 1} is disc PCM ({track["codec_name"]}), which {extension[1:].upper()} '
                        f'cannot hold as it is. Its samples are written as plain {plain_copy.disc_pcm_codec(track)} '
@@ -7132,7 +7150,7 @@ def copy_plain(source, destination, report, update_progress=None, splice=True, p
         # Build the FFmpeg command and add the programme and guide tags to it.
         command = recording_details.with_program_tags(
             # plain_copy.command makes a command that copies every wanted track without re-encoding.
-            plain_copy.command(tool('ffmpeg'), origin, partial, working, extension, tolerant, set(repairs)),
+            plain_copy.command(tool('ffmpeg'), origin, partial, working, extension, tolerant, set(repairs), forms),
             source, extension, {**programme_tags, **guide})
         # When edit lists are carried across the times must not be altered by FFmpeg.
         if carry:
@@ -7182,7 +7200,7 @@ def copy_plain(source, destination, report, update_progress=None, splice=True, p
             keep_matroska_details(source, partial, matroska_plan, before, stage, report)
         # Carry over recording details and report any role that is lost.
         keep_recording_details(source, partial, report,
-                               plain_copy.lost_roles(working, probe(partial), extension))
+                               plain_copy.lost_roles(working, probe(partial), extension, forms))
         tag_headphone_processed(before, [t for t in tracks if t.get('codec_type') == 'audio'], partial, report)
         # Rewrite the layout so playback can start before the whole file is read.
         optimise_layout(partial, report)
@@ -7200,9 +7218,9 @@ def copy_plain(source, destination, report, update_progress=None, splice=True, p
             # kept.
             report('The broadcast guide gave ' + ', '.join(missing) + ', which this format could not hold.')
         # The tracks that were copied, in the order of the written file.
-        kept = plain_copy.plan(working, extension)[0]
+        kept = plain_copy.plan(working, extension, forms)[0]
         # Indexes of tracks whose sound is reformatted rather than copied byte for byte.
-        reformatted = {track['index'] for track in tracks if plain_copy.is_reformatted(track, extension)}
+        reformatted = {track['index'] for track in tracks if plain_copy.is_reformatted(track, extension) and track['index'] not in forms}
         # Digests of the source tracks (decoded digests for the reformatted ones).
         original = track_digests(source, tracks, reformatted)
         # The digests of a raw source are compared with the output directly, so the timing step is checked too.
@@ -7210,10 +7228,27 @@ def copy_plain(source, destination, report, update_progress=None, splice=True, p
         digests = {new['index']: original[old['index']] for old, new in zip(tracks, kept)} if origin != source else original
         # Written tracks whose decoded sound is compared.
         decoded = {new['index'] for old, new in zip(kept, plain_copy.media_tracks(written)) if old['index'] in reformatted}
+        # Digests of what was written.
+        written_digests = track_digests(partial, plain_copy.media_tracks(written), decoded)
+        # Deep PCM stored as ALAC or FLAC is compared by its decoded 24-bit sound, the source through the same filter (D-603).
+        for old, new in zip(kept, plain_copy.media_tracks(written)):
+            if old['index'] in forms:
+                form = forms[old['index']]
+                # The same depth as _remux compares at: 24 bits when the copy was rounded, else 32.
+                pcm_codec = 'pcm_s24le' if form['depth_reduced'] else 'pcm_s32le'
+                digests[old['index']] = decoded_pcm_hash(source, old['index'], pcm_codec, form['filter'] or None)
+                written_digests[new['index']] = decoded_pcm_hash(partial, new['index'], pcm_codec,
+                                                                 ignore_editlist=extension in QUICKTIME_EXTENSIONS)
         # Compare every track's data and times between the source and the written file; raises if anything differs.
-        plain_copy.verify(working, written, extension, digests,
-                          track_digests(partial, plain_copy.media_tracks(written), decoded),
-                          track_times(origin, generate=True), track_times(partial))
+        plain_copy.verify(working, written, extension, digests, written_digests,
+                          track_times(origin, generate=True), track_times(partial), forms)
+        # Say what was stored and that the decoded samples were compared (D-603).
+        for old, new in zip(kept, plain_copy.media_tracks(written)):
+            if old['index'] in forms:
+                form = forms[old['index']]
+                report(f'Track {old["index"] + 1}: {old.get("codec_name", "PCM").upper()} sound stored as {form["codec"].upper()}, {form["layout"]}, '
+                       f'{form["rate"] / 1000:g} kHz, {form["depth"]}-bit{"" if form.get("exact", True) else ", rounded to 24 bits"}. '
+                       f'Decoded samples match the source{"" if form.get("exact", True) else " rounded the same way"}.')
         # Check any timing repairs were written as predicted.
         check_timing_repairs(partial, list(zip(kept, plain_copy.media_tracks(written))), repairs)
         # A raw source is read through the timed file made above, which is what the copy came from.
@@ -10367,10 +10402,12 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
                 # Stored (not added): say what was stored and whether it is exact (D-603).
                 if target.get('deep_pcm'):
                     # Name the source format in words and whether 24 bits hold it exactly.
+                    # Only a relabelling is worth naming; the 24-bit rounding is said by its own words.
+                    said = ' through the same relabelling' if target['layout'] != original.get('channel_layout') and original.get('channel_layout') else ''
                     report(f'Track {original["index"] + 1}: {original.get("codec_name", "PCM").upper()} sound stored as {codec.upper()}, '
                            f'{shown}, {target["rate"] / 1000:g} kHz, {target["depth"]}-bit'
                            f'{"" if target.get("exact", True) else ", rounded to 24 bits"}. Encoder: {companion_encoder(codec, target)}. '
-                           f'Decoded samples match the source{how}{"" if target.get("exact", True) else " rounded the same way"}.')
+                           f'Decoded samples match the source{said}{"" if target.get("exact", True) else " rounded the same way"}.')
                 else:
                     # Tell the user the result of the comparison.
                     report(f'Track {original["index"] + 1} → {codec.upper()} companion, {shown}, '
@@ -24868,7 +24905,9 @@ def run_native_job(job, batch=False, nested=False):
                 progress(copy_plain(source, destination, progress,
                                     job_progress.report,
                                     programmes=job.get('programmes'), picture_shape=job.get('pictureShape'),
-                                    data_sidecar=job.get('dataSidecar', True)))
+                                    data_sidecar=job.get('dataSidecar', True),
+                                    # 24-bit, 32-bit and float PCM becomes ALAC or FLAC unless the job says keep it (D-603).
+                                    deep_pcm=deep_pcm_choice(job.get('deep_pcm')), original_leaves=bool(trash_after_export)))
             # Progress 100 percent.
             print('MEEDYA_PROGRESS=1.000', flush=True)
             # Job complete.
@@ -25006,6 +25045,9 @@ def run_native_job(job, batch=False, nested=False):
         if speaker_fallback not in SPEAKER_FALLBACKS:
             # Message.
             raise ValueError('The setting for when ALAC cannot hold the speakers is not one this app knows.')
+        # What happens to 24-bit, 32-bit and float PCM sound (D-603): stored as ALAC or FLAC, or kept as it is. A job from an older
+        # app names none and gets the default; an unknown word is refused here, before any work.
+        deep_pcm = deep_pcm_choice(job.get('deep_pcm'))
         # Language per stream, only when needed.
         languages = source_title_languages(source, movie) if job['aac'] or 'alac' in lossless_codecs else {}
         # What may be copied from a track depends on whether it is protected as Auro-3D.
@@ -25303,6 +25345,8 @@ def run_native_job(job, batch=False, nested=False):
                                 None if batch else confirm_standard_subtitle_placement),
                             hdr_conversions=hdr_ops or None, report_statistics=statistics,
                             speaker_fallback=speaker_fallback, edited_chapters=edited_chapters,
+                            # Deep PCM is stored as ALAC or FLAC (D-603); a rounded copy is never made when the original goes away.
+                            deep_pcm=deep_pcm, original_leaves=bool(overwrite or trash_after_export),
                             replace_stereo_hints=job.get('replace_stereo_dolby') is True, stereoscopic=choice,
                             # With a package the working copy goes to the package and is never published itself (B81-b).
                             package_follows=bool(package and quicktime), audio_reencode=chosen_reencodes,

@@ -271,8 +271,11 @@ def media_tracks(movie):
             and not stream.get('disposition', {}).get('attached_pic')]
 
 
-def plan(movie, extension):
-    """Return kept tracks, converted or copied subtitles, and what is left out. Raise when unusable."""
+def plan(movie, extension, forms=None):
+    """Return kept tracks, converted or copied subtitles, and what is left out. Raise when unusable. `forms` maps a stream index
+    to the ALAC or FLAC form its deep PCM track is stored in (D-603): such a track is accepted whatever its PCM name or layout."""
+    # No forms means nothing is stored in a new format.
+    forms = forms or {}
     # Look up the allowed video and audio codec sets for this output container (the muxer name is not needed here).
     _, video, audio = CONTAINERS[extension]
     # Display name such as MKV, used in messages.
@@ -298,7 +301,8 @@ def plan(movie, extension):
         # Pick the right allowed set for this track's type.
         allowed = video if track['codec_type'] == 'video' else audio
         # A None set means anything is allowed. Otherwise the codec must be in the set, unless it is disc PCM that will be reformatted.
-        if allowed is not None and codec not in allowed and not is_reformatted(track, extension):
+        if (allowed is not None and codec not in allowed and not is_reformatted(track, extension)
+                and track['index'] not in forms):
             # Tell the user which codec cannot go in which container.
             raise RuntimeError(f'{name} cannot hold the {codec.upper()} {track["codec_type"]} track without '
                                're-encoding.')
@@ -307,7 +311,7 @@ def plan(movie, extension):
         # Check each track.
         for track in tracks:
             # A PCM layout that Matroska would flatten into a different one is refused.
-            if layout_would_be_lost(track):
+            if layout_would_be_lost(track) and track['index'] not in forms:
                 # Suggest MP4 or MOV, which store the layout.
                 raise RuntimeError(
                     f'Track {track["index"] + 1} is PCM sound laid out as {track["channel_layout"]}. {name} records '
@@ -398,23 +402,26 @@ def roles(stream):
     return held - DESCRIBED | ({'visual_impaired'} if held & DESCRIBED else set())
 
 
-def lost_roles(before, after, extension):
+def lost_roles(before, after, extension, forms=None):
     """Track flags of the source that the output does not carry, in words."""
     # Pair each planned source track with the same-position output track (zip stops at the shorter list).
-    pairs = zip(plan(before, extension)[0], media_tracks(after))
+    pairs = zip(plan(before, extension, forms)[0], media_tracks(after))
     # One sentence per lost flag, e.g. 'forced flag on track 2'; underscores become spaces.
     return [f'{role.replace("_", " ")} flag on track {number}'
             # enumerate(pairs, 1) numbers from 1; sorted() keeps the order stable; the set difference is the flags the output lost.
             for number, (old, new) in enumerate(pairs, 1) for role in sorted(roles(old) - roles(new))]
 
 
-def command(ffmpeg, source, partial, movie, extension, tolerant=False, repaired=()):
+def command(ffmpeg, source, partial, movie, extension, tolerant=False, repaired=(), forms=None):
     """The FFmpeg arguments. `tolerant` copies damaged transport streams as received (messages read afterwards);
-    `repaired` holds the source index of each sound track whose duplicate times are repaired."""
+    `repaired` holds the source index of each sound track whose duplicate times are repaired; `forms` maps a stream
+    index to the ALAC or FLAC form its deep PCM sound is stored in (D-603)."""
+    # No forms: every track is copied.
+    forms = forms or {}
     # The FFmpeg muxer name for this extension.
     muxer = CONTAINERS[extension][0]
     # The tracks and subtitle plan to write.
-    tracks, subtitles, _ = plan(movie, extension)
+    tracks, subtitles, _ = plan(movie, extension, forms)
     # Older containers may not time every picture, so let FFmpeg fill the gaps.
     # Base command: quiet banner, no progress or stdin, generate missing timestamps (+genpts), then the input.
     arguments = [ffmpeg, '-hide_banner', '-nostats', '-nostdin', '-fflags', '+genpts', '-i', str(source)]
@@ -428,8 +435,19 @@ def command(ffmpeg, source, partial, movie, extension, tolerant=False, repaired=
     arguments.extend(('-c', 'copy', '-map_metadata', '0', '-map_chapters', '0'))
     # Per-output-stream settings need the output position, so number the same track list again.
     for position, stream in enumerate(tracks + [stream for stream, _ in subtitles]):
+        # Deep PCM is encoded as ALAC or FLAC at 24 bits, through the filter that relabels or rounds it (D-603).
+        if stream['index'] in forms:
+            # The form says the codec, sample format and filter; FLAC states its depth.
+            form = forms[stream['index']]
+            arguments.extend((f'-c:{position}', form['codec'], f'-sample_fmt:{position}', form['sample_format']))
+            # FLAC states the 24-bit depth.
+            if form['codec'] == 'flac':
+                arguments.extend((f'-bits_per_raw_sample:{position}', str(form['depth'])))
+            # The relabelling or rounding filter, when there is one.
+            if form['filter']:
+                arguments.extend((f'-filter:{position}', form['filter']))
         # Disc PCM is converted to a plain PCM codec chosen from its sample format.
-        if is_reformatted(stream, extension):
+        elif is_reformatted(stream, extension):
             # -c:N overrides the codec of output stream N.
             arguments.extend((f'-c:{position}', disc_pcm_codec(stream)))
         # A sound track with repeated times gets the setts filter, which sets each time to the previous end.
@@ -468,10 +486,13 @@ def command(ffmpeg, source, partial, movie, extension, tolerant=False, repaired=
     return arguments + ['-f', muxer, '-n', str(partial)]
 
 
-def verify(before, after, extension, source_digests, output_digests, source_times, output_times):
-    """Every kept track must hold the same compressed data, in the same number of pieces and still in step."""
+def verify(before, after, extension, source_digests, output_digests, source_times, output_times, forms=None):
+    """Every kept track must hold the same compressed data, in the same number of pieces and still in step. A deep PCM track
+    stored as ALAC or FLAC (`forms`, D-603) is compared by its decoded sound, which also proves its length."""
+    # No forms: every track is compared as it was.
+    forms = forms or {}
     # The planned kept tracks of the source.
-    tracks, _, _ = plan(before, extension)
+    tracks, _, _ = plan(before, extension, forms)
     # What was written.
     written = media_tracks(after)
     # Same number and kinds of tracks, in order.
@@ -485,6 +506,9 @@ def verify(before, after, extension, source_digests, output_digests, source_time
         # Properties that must not change in a copy.
         for field in ('codec_name', 'width', 'height', 'sample_rate', 'channels'):
             # A disc PCM track legitimately changes codec name to its plain PCM equivalent.
+            if field == 'codec_name' and old['index'] in forms and new.get(field) == forms[old['index']]['codec']:
+                # Deep PCM is now ALAC or FLAC.
+                continue
             if field == 'codec_name' and is_reformatted(old, extension) and new.get(field) == disc_pcm_codec(old):
                 # Skip this field.
                 continue
@@ -495,7 +519,7 @@ def verify(before, after, extension, source_digests, output_digests, source_time
         # Digests of the compressed packets must exist and be equal (for reformatted PCM, of the decoded samples).
         if source_digests.get(old['index']) is None or source_digests[old['index']] != output_digests.get(new['index']):
             # The message says which kind of data differed.
-            raise RuntimeError(f'Track {number} does not hold the same ' + ('decoded samples.' if is_reformatted(old, extension) else 'compressed data.'))
+            raise RuntimeError(f'Track {number} does not hold the same ' + ('decoded samples.' if is_reformatted(old, extension) or old['index'] in forms else 'compressed data.'))
         # (first time, last time, count, count without times) for the source track.
         first, last, pieces, untimed = source_times.get(old['index'], (None, None, 0, 0))
         # The same for the output track.
@@ -513,7 +537,9 @@ def verify(before, after, extension, source_digests, output_digests, source_time
             # Record how far this track's start moved.
             starts.append((number, new_first - first))
             # Length may differ only by rounding (TOLERANCE), unless the source has untimed pieces.
-            if not untimed and abs((new_last - new_first) - (last - first)) > TOLERANCE:
+            # (Not for ALAC or FLAC: their pieces are longer than PCM's, so the last piece starts later; the decoded sound compared
+            # above already proves the length.)
+            if not untimed and old['index'] not in forms and abs((new_last - new_first) - (last - first)) > TOLERANCE:
                 # The track length changed.
                 raise RuntimeError(f'Track {number} changed length.')
     # A whole file may start at a new zero, but its tracks must stay in step with each other.
@@ -621,7 +647,7 @@ def deep_pcm_form(stream, extension, flac_mp4_layouts, protected=False):
         why = f'ALAC{"" if extension == ".mov" else " and FLAC"} in {name} cannot state the layout {layout} without naming the speakers wrongly'
         if layout in SIDE_RENAMES and protected:
             why = f'storing it as ALAC would rename its speakers ({layout}), which protected Auro-3D sound does not allow'
-        return None, why + (', so it stays uncompressed. MKV keeps every layout' if not protected else '')
+        return None, why + ('; MKV keeps every layout, so choose MKV to store it as FLAC' if not protected else '')
     # MKV: FLAC keeps every layout of up to eight channels.
     if extension == '.mkv':
         return build('flac', layout, '', ()), None
