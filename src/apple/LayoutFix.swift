@@ -276,6 +276,16 @@ enum LayoutFix {
         return parts.joined(separator: ", ") + "." + (result.failed > 0 || result.skipped > 0 ? " See the Run Log." : "")
     }
 
+    /// The note of a stopped run. Without the worker's result (it was ended before it could report) it promises only what Stop always keeps:
+    /// files already fixed stay fixed, and the file in progress is not changed.
+    static func stoppedNote(_ result: Result?) -> String {
+        guard var result else {
+            return "Stopped. Files already fixed stay fixed, and the file in progress was not changed. The job is waiting again; running it again carries on."
+        }
+        result.stopped = true
+        return note(result)
+    }
+
     /// The sentence for a run that fixed nothing and failed on at least one file (the worker's exit status 1).
     static func failureNote(_ result: Result?) -> String {
         guard let result else { return "Failed. No file could be fixed. See the Run Log." }
