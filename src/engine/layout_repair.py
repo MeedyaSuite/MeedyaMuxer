@@ -240,8 +240,16 @@ def _repair_claimed(path, say, update_progress, free_bytes):
             written = mp4_edits.make_fast_start(path, staged, mp4_edits.reserve_for(path), update_progress)
             # Nothing needed writing after all.
             if not written:
-                # Left as it is.
-                return Result('fine', words, 'fine')
+                # The rewrite writes nothing when the index is in front and the time-ordered writer refused the file: that is not
+                # "fine", so judge again and only call it fine when it is.
+                again, again_words = mp4_edits.layout_state(path)
+                # Really fine now.
+                if again == 'fine':
+                    # Left as it is.
+                    return Result('fine', again_words, 'fine')
+                # Still wrong and the file cannot be re-ordered: left as it was, and said so.
+                return Result('failed', f'the data could not be put in playing order for this file ({again_words}); left as it was',
+                              'not repaired')
             # The copy must now be judged fine; the old box-by-box move is used when the time-ordered writer refuses a file, and
             # it can leave the problem where it was.
             after, after_words = mp4_edits.layout_state(staged)
