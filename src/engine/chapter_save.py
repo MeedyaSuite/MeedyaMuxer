@@ -183,6 +183,10 @@ def packet_digest(path, tools, keep_times=False):
     streams = None
     # The JSON may be malformed.
     try:
+        # D-610: a failed ffprobe is not an answer, whatever it printed: the list is then treated as unreadable.
+        if probe.returncode != 0:
+            # Handled as unreadable below.
+            raise ValueError('ffprobe failed')
         # The streams as listed.
         streams = json.loads(probe.stdout or b'{}').get('streams', [])
         # Collect streams flagged as timed thumbnails (the hidden chapter picture track).
@@ -201,8 +205,9 @@ def packet_digest(path, tools, keep_times=False):
     skip = skip + whole
     # Whether anything is left to list packets for (D-608): a picture, non-PCM sound or subtitle stream. With none left FFmpeg has
     # nothing to write and fails ("Output file does not contain any stream"), as it did for a file whose only stream is PCM sound.
-    # When the stream list could not be read, FFmpeg is tried as before.
-    run = streams is None or any(item.get('codec_type') in ('video', 'audio', 'subtitle') and item['index'] not in skip
+    # D-610: when the stream list could not be read, or ffprobe failed, or it listed nothing for a real file, FFmpeg is run (it then
+    # refuses honestly if it cannot read the file either): an empty list must never mean "nothing to check".
+    run = not streams or any(item.get('codec_type') in ('video', 'audio', 'subtitle') and item['index'] not in skip
                                  for item in streams)
     # The running hash.
     digest = hashlib.sha256()

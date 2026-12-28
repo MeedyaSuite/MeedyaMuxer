@@ -13,6 +13,7 @@ Note: this page is the b110 state. The older build-87 handoff text that `wip` (7
 - **Step 6 NOT built (issue #753):** MP4/MOV with edit lists (hidden pictures, uneven sound edits) keep PCM with a Run Log reason. NOT RUN: build, players/Plex, Codex review, full suite.
 - Heads merged on top (28 Dec 2026): `origin/b113-mp4-layout` c6a4c04d (D-608 sound-only PCM, trimmed mu-law/A-law/NONE) and `origin/b114-docs` b8380710 (guide and README text). Conflicts additive only (decision index, this page).
 - Docs: User Guide and README now checked against the D-603 code (setting name and place, cases that stay PCM, FLAC-in-MP4 layouts, edit-list case); markers removed. NOT reviewed. Found: the plain-copy path (`_remux`) only plans deep PCM for .mkv/.mp4/.mov, while `plan_deep_pcm`, the join step and the app say M4V too; the guide says MP4 and MOV.
+- **D-610 (28 Dec 2026, not reviewed):** `packet_digest` no longer passes by checking nothing when ffprobe fails or lists no streams (it runs FFmpeg, which then refuses honestly); new `tests/test_packet_digest_probe_failure.py` (MKV, MOV AAC, MOV PCM). NOT RUN: full suite, a build.
 - Next: Opus reviews (code and docs), then build 112 with `app_build=112`.
 - No CHANGELOG file exists, so the user-visible changes are in the guide's "New since build 111" line.
 

@@ -9,5 +9,6 @@
 **Where:** `packet_digest` in `src/engine/chapter_save.py`; `_plays_whole_sound` and `_layout_tracks` in `src/engine/mp4_edits.py`; tests in `tests/test_mp4_layout_sound_only_and_law.py`.
 **Refines:** D-601, D-605.
 **Supersedes:** none.
+**Refined by:** D-610.
 
 **Issue:** [#747](https://github.com/MeedyaSuite/MeedyaMuxer/issues/747)
