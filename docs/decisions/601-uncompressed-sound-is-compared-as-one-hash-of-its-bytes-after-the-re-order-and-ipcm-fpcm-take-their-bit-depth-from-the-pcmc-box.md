@@ -8,6 +8,7 @@
 **Rules out:** comparing PCM sound packet by packet after the samples were regrouped; two sets sharing one name; assuming 16 bits for `ipcm` and `fpcm`.
 **Where:** `packet_digest` in `src/engine/chapter_save.py`; `PCM_COMPARE_FORMATS`, `_pcm_box_bits` and `_pcm_frame_size` in `src/engine/mp4_edits.py`; tests in `tests/test_mp4_layout_pcm_compare.py`.
 **Refines:** D-597.
+**Refined by:** D-602 (the two items not done here), D-605 (a trimmed PCM track is not re-ordered).
 **Supersedes:** none.
 
 **Issue:** [#747](https://github.com/MeedyaSuite/MeedyaMuxer/issues/747)

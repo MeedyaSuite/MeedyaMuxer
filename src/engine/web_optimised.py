@@ -147,6 +147,25 @@ def temporary_name(path):
     return path.with_name(f'.mm-{secrets.token_hex(6)}.tmp')
 
 
+# Say in the Run Log why the data of the tracks of an already web-optimised file was not put in playing order, when the
+# time-ordered layout could not judge or re-order it (more than 12 million samples, tables it cannot read, and so on). Says
+# nothing when there is no such reason (D-602). Never raises. Inputs: path, say (the logger).
+def say_old_order(path, say):
+    """One plain sentence for the Run Log naming why the tracks stay in their old order, or nothing."""
+    # A problem reading must not stop the job.
+    try:
+        # The plain reason, or None.
+        reason = mp4_edits.layout_refusal(path)
+    # Only reading problems are caught.
+    except (ValueError, OSError, *DAMAGE):
+        # Nothing to say.
+        return
+    # A reason: the same sentence the rewrite path uses.
+    if reason:
+        # Say it.
+        say(f'The data of the tracks was left in its old order: {reason}.')
+
+
 # The Run Log sentence saying how the file was left when it could not be web-optimised: its index at the end, its tracks not
 # stored in the order they play, or both (D-597). Never raises: an unreadable file gives the index sentence. Input: path.
 def left_as_is(path):
@@ -241,6 +260,9 @@ def optimise(path, say=None, update_progress=None, free_bytes=None, setting=None
         reserve = mp4_edits.reserve_for(path)
         # Index already in front with enough reserve: nothing to do.
         if mp4_edits.already_web_optimised(path, reserve):
+            # The index is in front, but the tracks may not have been judged or re-ordered (for example more than 12 million
+            # samples): say so in the Run Log, so 'already' never reads as "fully in playing order" (D-602).
+            say_old_order(path, say)
             # Report that nothing needed changing.
             return 'already'
     # The star unpacks the DAMAGE tuple into the exception list. These are all "could not read the file" problems.
