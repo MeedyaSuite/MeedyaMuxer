@@ -4,6 +4,8 @@ Written 27 December 2026, evening. "Reported" means an earlier session said so a
 
 Note: this page is the b110 state. The older build-87 handoff text that `wip` (7adea2b1) carried was superseded and dropped in the consolidation merge (branch `consolidate-b110`).
 
+- **29 Dec 2026, branch `b112-aac-fallback` (not yet reviewed, not built):** D-593 FFmpeg's built-in AAC encoder is the last resort after FDK and Apple's (fallback when `aac_at` is missing, and a one-time retry with a Run Log line when it fails); tests in `tests/test_aac_last_resort.py`.
+
 ## Build 111 (28 December 2026) - read this first; older sections below are the b110 state
 
 - **Made, notarised and stapled, NOT YET VERIFIED:** version 0.38.0 build 111, from branch `b111-build-final` (`b111-fixes` `1317373c` plus the one-line `app_build=111`). Normal app `build/test/MeedyaMuxer.app` and private Plus `build/test/MeedyaMuxerPlus.app` in the main checkout (build 110 is in `build/test/build110/`). The Plus copy is never published (D-333).

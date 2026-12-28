@@ -168,7 +168,7 @@ private struct AudioSettings: View {
                 Text("Apple AudioToolbox AAC").tag("aac_at")
             }
             // Tells the user the app falls back to the other encoder when the preferred one is missing.
-            SettingNote(summary: "The app uses the other encoder if your preferred encoder is unavailable.")
+            SettingNote(summary: "The app uses the other encoder if your preferred encoder is unavailable. FFmpeg's own built-in AAC encoder is the last resort, used only when neither is available or Apple's fails while encoding.")
             // One AAC quality for both encoders (D-384).
             Picker("AAC quality", selection: $vbrMode) {
                 // One entry per VBR mode 1 to 5; id: \.self uses the number itself as the identity.

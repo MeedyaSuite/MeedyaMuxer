@@ -9,5 +9,6 @@
 **Where:** nothing to build; `docs/plans/chapter-editor-and-release-items.md` section 4 and packages K1 and K2 are declined.
 **Supersedes:** nothing.
 **Refined by:** [D-384](384-aac-copies-use-fdk-true-vbr-at-the-setting-level-when-fdk-is-on-the-mac-and-apples-encoder-at-the-matching-level-when-not.md) (the AAC copy encoder and level).
+**Refined by:** [D-593](593-ffmpegs-built-in-aac-encoder-is-the-last-resort-after-fdk-and-apples.md) (FFmpeg's built-in AAC encoder as the last resort).
 
 **Issue:** [#226](https://github.com/MeedyaSuite/MacRemuxHelper/issues/226)

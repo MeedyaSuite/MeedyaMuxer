@@ -9,3 +9,4 @@
 **Where:** build 85, package P8; `src/remux_helper.py` (`aac_encoder_args`, `fdk_vbr_mode`), Settings Audio, the guide; GitHub #514.
 **Refines:** [D-117](117-the-app-offers-no-fdk-aac-and-keeps-apples-aac-encoder.md).
 **Supersedes:** none.
+**Refined by:** [D-593](593-ffmpegs-built-in-aac-encoder-is-the-last-resort-after-fdk-and-apples.md) (FFmpeg's built-in AAC encoder as the last resort).
