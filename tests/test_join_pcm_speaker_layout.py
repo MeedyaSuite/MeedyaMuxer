@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import unittest.mock
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -896,6 +897,94 @@ class ConvertedPcmKeepsEverySpeakerTests(unittest.TestCase):
         self.assertEqual(worker.speaker_filter(track, dict(five, channels=3, channel_layout='3.0'), 'keep'), 'channelmap=channel_layout=3.0')
         self.assertIsNone(worker.speaker_filter(plain, dict(five, channels=3, channel_layout='3.0'), 'keep'))
         self.assertTrue(worker.speaker_filter(plain, five, 'keep').startswith('pan='))
+
+
+def make_same_language_clip(path, tracks, seconds=5):
+    """A clip whose sound tracks are all English; `tracks` is a list of (codec, layout, channels, base Hz). Channel n of a track carries a tone of base + 200 * n Hz."""
+    command = ['ffmpeg', '-v', 'error', '-nostdin', '-y', '-f', 'lavfi', '-i', f'testsrc2=s=160x120:r=25:d={seconds}']
+    for codec, layout, channels, base in tracks:
+        tones = '|'.join(f'0.2*sin(2*PI*{base + 200 * n}*t)' for n in range(channels))
+        command += ['-f', 'lavfi', '-i', f'aevalsrc=exprs={tones}:s=48000:d={seconds}:c={layout}']
+    command += ['-map', '0:v'] + [part for i in range(len(tracks)) for part in ('-map', f'{i + 1}:a')]
+    command += ['-c:v', 'libx264', '-g', '25', '-pix_fmt', 'yuv420p', '-flags', '+cgop', '-color_range', 'tv', '-colorspace', 'bt709', '-color_primaries', 'bt709',
+                '-color_trc', 'bt709']
+    for i, (codec, _, _, _) in enumerate(tracks):
+        command += [f'-c:a:{i}', codec, f'-metadata:s:a:{i}', 'language=eng'] + (['-b:a:%d' % i, '640k'] if codec in ('ac3', 'eac3') else [])
+    subprocess.run(command + [str(path)], check=True, capture_output=True)
+    return path
+
+
+def first_tone(path, track, seconds, choices=(300, 350)):
+    """Which of `choices` (Hz) is the strongest tone on channel 0 of sound track `track` at `seconds` into the file."""
+    import array
+    import math
+    raw = subprocess.run([worker.tool('ffmpeg'), '-v', 'error', '-ss', str(seconds), '-i', str(path), '-map', f'0:a:{track}', '-t', '0.6', '-af', 'pan=mono|c0=c0',
+                          '-f', 'f32le', '-c:a', 'pcm_f32le', '-'], capture_output=True, check=True).stdout
+    samples = array.array('f')
+    samples.frombytes(raw[:len(raw) // 4 * 4])
+    part = samples[4800:9600]
+    return max(choices, key=lambda f: abs(sum(v * complex(math.cos(2 * math.pi * f * i / 48000), math.sin(2 * math.pi * f * i / 48000)) for i, v in enumerate(part))))
+
+
+@unittest.skipUnless(per_track.READY, 'FFmpeg with the needed encoders and mkvmerge are required')
+class PairedSameLanguageTracksStayPairedTests(unittest.TestCase):
+    """D-591: two same-language tracks the person paired by position are joined as paired, even when another track says its layout in the very words."""
+
+    @classmethod
+    def setUpClass(cls):
+        folder = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(folder.cleanup)
+        cls.folder = Path(folder.name)
+        cls.rows = {'layout': [{'type': 'audio', 'template': [0, x], 'cells': [x, x]} for x in (1, 2)]}
+        P = 'pcm_s24le'
+        cls.clips = {
+            'a': make_same_language_clip(cls.folder / 'a.mov', [('ac3', '5.1', 6, 300), (P, '5.1', 6, 350)], 6),
+            'b': make_same_language_clip(cls.folder / 'b.mov', [(P, '5.1', 6, 300), ('eac3', '5.1', 6, 350)], 5),
+            'pp': make_same_language_clip(cls.folder / 'pp.mov', [(P, '5.1', 6, 300), (P, '5.1', 6, 350)], 6),
+        }
+
+    def joined(self, name, first, second):
+        """Join the clips named `first` and `second` into MKV as PCM, paired 1 with 1 and 2 with 2; the output path (the test fails when it is refused)."""
+        out = self.folder / f'{name}.mkv'
+        job = {'sources': [str(self.clips[first]), str(self.clips[second])], 'destination': str(out), 'trims': [{}, {}], 'acceptDetailLoss': True, **self.rows}
+        checked = pick(printed_lines(worker.run_join_check, dict(job), self.folder), 'MEEDYA_JOIN_CHECK=')
+        option = next((o for o in (checked or {}).get('options') or [] if o and o['reference'] == worker.LOSSLESS_AUDIO), None)
+        self.assertIsNotNone(option, f'{name}: PCM not offered: {checked}')
+        job.update(convertAudioTo=option['reference'], acceptedLosses=sorted({i['id'] for i in checked['losses']} | {i['id'] for i in option['losses']}))
+        lines = printed_lines(worker.run_join_job, job, self.folder)
+        self.assertTrue(out.exists(), pick(lines, 'MEEDYA_JOIN_REFUSED='))
+        return out
+
+    def test_paired_rows_are_not_crossed(self):
+        """Row 1 is 300 Hz in both clips and row 2 is 350 Hz, at the start and after the join, whichever clip comes first and whichever formats are paired."""
+        for name, first, second in (('cross', 'a', 'b'), ('cross-rev', 'b', 'a'), ('pp-b', 'pp', 'b'), ('pp-a', 'pp', 'a'), ('a-pp', 'a', 'pp')):
+            with self.subTest(case=name):
+                out = self.joined(name, first, second)
+                for row, wanted in ((0, 300), (1, 350)):
+                    self.assertEqual([first_tone(out, row, 1), first_tone(out, row, 7)], [wanted, wanted], (name, row))
+
+    def test_a_paired_clip_is_matched_by_slot_and_an_unpaired_one_by_exact_words(self):
+        """align_join_tracks: with slots the track placed in the slot is taken; without, the one that says the layout exactly."""
+        def track(index, layout, slot=None):
+            made = {'index': index, 'codec_type': 'audio', 'codec_name': 'pcm_s24le', 'channels': 6, 'sample_rate': '48000', 'channel_layout': layout}
+            return made if slot is None else dict(made, slot=slot)
+        baseline = [worker.join_track_signature(t) for t in (track(0, '5.1'), track(1, None))]
+        paired = worker.align_join_tracks(Path('x.mov'), {'streams': [track(0, None, 0), track(1, '5.1', 1)]}, baseline, quiet=True)
+        self.assertEqual([t['index'] for t in paired['streams']], [0, 1])
+        unpaired = worker.align_join_tracks(Path('x.mov'), {'streams': [track(0, None), track(1, '5.1')]}, baseline, quiet=True)
+        self.assertEqual([t['index'] for t in unpaired['streams']], [1, 0])
+
+    def test_the_slot_survives_the_conversion_of_a_track(self):
+        """convert_join_audio copies the slot of each planned track onto the written one."""
+        source = self.clips['a']
+        movie = worker.mark_slots(worker.join_probe(source))
+        target = dict(next(t for t in movie['streams'] if t['codec_name'] == 'ac3'), codec_name='pcm_s24le', bit_rate=None)
+        track = next(t for t in movie['streams'] if t['codec_name'] == 'ac3')
+        folder = self.folder / 'slots'
+        # The losses the person would agree to in the real job are not the subject here.
+        with unittest.mock.patch.object(worker, 'agree_to_losses'):
+            _, result = worker.convert_join_audio(source, movie, [(track, target)], source, folder)
+        self.assertEqual([t.get('slot') for t in result['streams']], [t.get('slot') for t in movie['streams']])
 
 
 if __name__ == '__main__':

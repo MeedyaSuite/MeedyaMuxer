@@ -31737,8 +31737,14 @@ def align_join_tracks(source, movie, baseline, quiet=False):
         matches = [track for track, actual in zip(tracks, signatures) if join_signatures_agree(actual, expected)]
         # Exactly one track says it in the very words of the wanted signature: that one, before any that only agrees (D-586).
         exact = [track for track, actual in zip(tracks, signatures) if actual == expected]
-        # One exact match settles it.
-        if len(matches) > 1 and len(exact) == 1:
+        # The track the person put in this slot when pairing (every track of a paired clip carries its slot number, which a conversion keeps).
+        placed = [track for track, actual in zip(tracks, signatures) if track.get('slot') == slot - 1 and join_signatures_agree(actual, expected)]
+        # A paired clip is in the order the person paired it: the track placed in this slot is the one, whatever another track says exactly (D-591).
+        if len(matches) > 1 and all('slot' in track for track in tracks) and len(placed) == 1:
+            # Take it.
+            matches = placed
+        # Only a clip nobody paired is matched by its exact words first.
+        elif len(matches) > 1 and len(exact) == 1:
             # Take it.
             matches = exact
         # Paired clips are already in output order, even when two tracks look alike.
