@@ -9,5 +9,6 @@
 **Where:** `_plays_whole_sound`, `TRIMMED_PCM_REASON` and `_layout_tracks` in `src/engine/mp4_edits.py`; `packet_digest` in `src/engine/chapter_save.py`; tests in `tests/test_mp4_layout_trimmed_pcm.py`.
 **Refines:** D-601, D-604.
 **Supersedes:** none.
+**Refined by:** [D-608](608-a-sound-only-pcm-file-is-saved-and-trimmed-mu-law-a-law-and-none-tagged-pcm-keep-the-old-order-too.md)
 
 **Issue:** [#747](https://github.com/MeedyaSuite/MeedyaMuxer/issues/747)

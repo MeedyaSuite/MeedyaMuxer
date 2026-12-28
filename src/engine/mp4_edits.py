@@ -3812,6 +3812,10 @@ def _plays_whole_sound(parts, movie_scale, media_scale, media_duration):
     if len(entries) != 1 or entries[0][1] != 0:
         # Trimmed or cut in pieces.
         return False
+    # The speed is a 16.16 number (1.0 is 0x00010000): any other speed plays the sound differently, so it is not the whole sound.
+    if entries[0][2] != 0x00010000:
+        # A speed change.
+        return False
     # Its length in seconds against the sound's length (a millisecond and a tick of either clock are allowed for rounding).
     played, whole = entries[0][0] / movie_scale, media_duration / media_scale
     # The tolerance.
@@ -4027,6 +4031,15 @@ def _layout_tracks(body, data_ranges):
         constant, count = struct.unpack_from('>II', table[b'stsz'], 4)
         # The delay of the track (an empty first edit), needed by both ways of reading the samples.
         delay = _track_delay(parts, movie_scale)
+        # D-608: sound compared as one hash (mu-law, A-law and NONE-tagged PCM as well as the fixed-frame formats) that has been
+        # trimmed is never re-ordered either; the fixed-frame formats are judged below, once their sizes are known.
+        if (handler == b'soun' and table.get(b'stsd', b'')[12:16] in PCM_COMPARE_FORMATS and constant
+                and table.get(b'stsd', b'')[12:16] not in PCM_FORMATS
+                and not _plays_whole_sound(parts, movie_scale, scale,
+                                           struct.unpack_from('>Q', mdhd, 24)[0] if mdhd[0] == 1
+                                           else struct.unpack_from('>I', mdhd, 16)[0])):
+            # The same plain reason as for the other PCM formats.
+            raise ValueError(TRIMMED_PCM_REASON)
         # Uniform uncompressed sound is read chunk by chunk, never sample by sample (D-604): the sizes come first, as two
         # numbers, so this costs nothing however long the track is.
         if constant:
