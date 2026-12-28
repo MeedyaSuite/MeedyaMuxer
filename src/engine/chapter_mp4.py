@@ -749,7 +749,7 @@ def _without_reference(payload):
     return b''.join(result)
 
 
-# Input: a box payload. Output: the same bytes with the 'tref' boxes and the chunk offsets removed or normalised,
+# Input: a box payload. Output: the same bytes with the 'tref' boxes and the chunk tables (grouping and offsets) removed,
 # recursively. Two tracks that should be unchanged compare equal even though their sample offsets moved.
 def _signature(payload):
     """A track with its chapter reference and chunk offsets left out, to compare tracks that should not have changed."""
@@ -765,10 +765,12 @@ def _signature(payload):
         if kind in mp4_edits.CONTAINERS:
             # Recurse.
             value = _signature(value)
-        # A chunk offset table: keep only the entry count, because the offsets themselves may change.
-        elif kind in (b'stco', b'co64'):
-            # Re-pack the count read at byte 4.
-            value = struct.pack('>I', struct.unpack_from('>I', value, 4)[0])
+        # How the samples are grouped into chunks and where the chunks lie may change (the time-ordered layout, D-594):
+        # the sample sizes and times, which stay in the signature, say what the samples are, and the packets are compared
+        # separately.
+        elif kind in (b'stco', b'co64', b'stsc'):
+            # Left out.
+            continue
         # Add the child.
         result += library.box(kind, value)
     # The comparable bytes.

@@ -161,8 +161,21 @@ def rewrite_reason(path, reserve, size):
     except (ValueError, OSError, *DAMAGE):
         # The general sentence.
         place, spare = None, 0
+    # Whether the tracks' data lies far apart (D-594); a file that cannot be read gives no reason.
+    try:
+        # The reason, or None.
+        problem = mp4_edits.layout_problem(path)
+    # Only reading problems are caught.
+    except (ValueError, OSError, *DAMAGE):
+        # No reason to give.
+        problem = None
     # What is about to be written, in the message's words.
     written = f'Rewriting the whole file (about {gigabytes(size)}) with the index first, because'
+    # The index is in front with room, but the data of the tracks is not in time order: say that.
+    if place == 'front' and spare >= reserve and problem:
+        # The tracks are re-ordered by playing time.
+        return (f'Rewriting the whole file (about {gigabytes(size)}) with the data of every track stored in the order it '
+                f'plays, because {problem}, so a player streaming it would jump around the file.')
     # The index is at the end: the tags or the cover did not fit in the space after it, or the writer put it there.
     if place == 'end':
         # The usual cause for a package.

@@ -660,11 +660,14 @@ def stage_quicktime(source, staged, document, kind, tools, say=None, free_bytes=
     staged = chapter_mp4.write_chapters(staged, rows, languages, say, free_bytes, report, pictures, link_every_track)
     # With the web-optimised setting on and the index not in front, move it to the front (D-122).
     # keep_index_at_end is set when a later step (the library package) puts the index in front once, last (#718).
-    if web_optimised.enabled() and not keep_index_at_end and not library.movie_layout(staged)['fast_start']:
+    # D-594: chapter data and pictures are appended at the end of the file, so a file that had its index in front can now have
+    # its chapter track far from the picture; the pass runs then too (it does nothing when the layout is already right).
+    if web_optimised.enabled() and not keep_index_at_end and (
+            not library.movie_layout(staged)['fast_start'] or mp4_edits.layout_problem(staged) is not None):
         # D-122: with the setting on, a saved edit leaves the file web-optimised. The staged copy is rewritten after
         # the room check; with no room, or if it cannot be done, the layout stays and the Run Log says why.
         # Progress message.
-        say('Putting the index of the copy in front of the media data (the web-optimised setting is on)…')
+        say('Putting the index of the copy in front of the media data and its tracks in time order (the web-optimised setting is on)…')
         # Do the rewrite; with no room or on failure the layout stays and the Run Log says why.
         result = web_optimised.optimise(staged, say=say, setting=True)
         # The caller may not want the report.
