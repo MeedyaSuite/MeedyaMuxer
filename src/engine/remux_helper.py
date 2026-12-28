@@ -7583,7 +7583,8 @@ def reencode_formats(movie, stream, settings):
             # A re-encode never changes the speakers or the sample rate.
             if reason or target['channels'] != channels or target['rate'] != sample_rate:
                 continue
-            target = {key: target[key] for key in ('layout', 'channels', 'rate', 'sample_format', 'filter')}
+            target = {key: target[key] for key in ('layout', 'channels', 'rate', 'sample_format', 'filter', 'aac_encoder')
+                      if key in target}
             wanted, refused = {}, []
         else:
             try:
@@ -8530,6 +8531,8 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
                          for index, (_, codec, _) in enumerate(planned))
         # The FFmpeg program path; tool() raises a plain error when it is missing.
         ffmpeg = tool('ffmpeg')
+        # The selected AAC encoder; stays None when no AAC is made.
+        aac_encoder = None
         # If AAC is needed.
         if encode_aac:
             # Use the selected encoder's own FFmpeg.
@@ -8869,6 +8872,12 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
         ambient_dropped_noted = False
         # Go through the plan.
         for index, (stream, codec, replace) in enumerate(planned):
+            # The AAC encoder for this track: the selected one, unless its layout is one Apple's encoder empties (D-595).
+            track_encoder = targets.get(index, {}).get('aac_encoder') or aac_encoder
+            # Say so plainly in the Run Log, once per such track.
+            if codec == 'aac' and track_encoder != aac_encoder:
+                report(f"AAC copy of track {stream['index'] + 1} ({targets[index]['layout']}): FFmpeg's built-in encoder was used, "
+                       f"because Apple's encoder loses speakers in this layout.")
             # An Apple ALAC input.
             if index in apple_inputs:
                 # Map its audio track.
@@ -9016,7 +9025,7 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
                 # delayed track would start early by that much (measured: 256 for Dolby, 2112 for Apple AAC).
                 delay = Fraction(stream.get('start_time') or '0')
                 if delay > 0:
-                    samples = 256 if codec != 'aac' else aac_priming_samples(aac_encoder)
+                    samples = 256 if codec != 'aac' else aac_priming_samples(track_encoder)
                     audio_start_edits[index] = delay, Fraction(samples, int(targets[index]['rate']))
             elif codec == 'aac' and extension in QUICKTIME_EXTENSIONS and not carry:
                 # Its start offset as an exact fraction.
@@ -9025,7 +9034,7 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
                 if delay > 0:
                     # The new encoder adds its own start-up samples (2048 for Fraunhofer, 2112 for Apple), as in the
                     # re-encode branch above; without that value the repair step cannot tell the lead-in was lost (#522).
-                    samples = aac_priming_samples(aac_encoder)
+                    samples = aac_priming_samples(track_encoder)
                     # Remember the delay together with the start-up samples counted at this track's own rate.
                     audio_start_edits[index] = delay, Fraction(samples, int(targets[index]['rate']))
             # The track's tags as the user set them.
@@ -9122,9 +9131,9 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
                     if target.get('reencode') and codec == 'aac':
                         # A chosen rate: Apple's encoder takes it as a target (constrained variable rate), FDK as a
                         # constant rate.
-                        command.extend((f'-c:{index}', aac_encoder,
-                                        *((f'-profile:{index}', 'aac_low') if aac_encoder == 'libfdk_aac'
-                                          else (f'-aac_coder:{index}', 'twoloop') if aac_encoder == 'aac'
+                        command.extend((f'-c:{index}', track_encoder,
+                                        *((f'-profile:{index}', 'aac_low') if track_encoder == 'libfdk_aac'
+                                          else (f'-aac_coder:{index}', 'twoloop') if track_encoder == 'aac'
                                           else (f'-aac_at_mode:{index}', 'cvbr')),
                                         f'-b:{index}', f'{target["bit_rate"]}k'))
                     elif target.get('reencode'):
@@ -9132,7 +9141,7 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
                         command.extend(reencode.option_arguments(index, codec, target['bit_rate'], target['wanted']))
                     elif codec == 'aac':
                         # Build them for this track.
-                        command.extend(aac_encoder_args(aac_encoder, str(index), fdk_vbr_mode(), target['channels']))
+                        command.extend(aac_encoder_args(track_encoder, str(index), fdk_vbr_mode(), target['channels']))
                     else:
                         # Choose the codec for this output track.
                         command.extend((f'-c:{index}', codec))
@@ -15026,7 +15035,14 @@ AAC_ENCODER_NAMES = {'libfdk_aac': 'Fraunhofer FDK AAC', 'aac_at': 'Apple AudioT
 # The channel layouts FFmpeg's built-in AAC encoder is trusted with. Its help text lists none, so this set stands in; every
 # one was test-encoded (D-593). 7.1(wide) also encodes there without any switch; it is left out only because nothing needs it,
 # which is harmless (a source in that layout is simply mixed to a listed one).
-NATIVE_AAC_LAYOUTS = {'mono', 'stereo', '3.0', '4.0', 'quad', '5.0', '5.0(side)', '5.1', '5.1(side)', '6.0', '6.1', '7.1'}
+# 7.0 and hexagonal (a 6.0 labelled with back speakers) were test-encoded and read back with every speaker (D-595).
+NATIVE_AAC_LAYOUTS = {'mono', 'stereo', '3.0', '4.0', 'quad', 'quad(side)', '5.0', '5.0(side)', '5.1', '5.1(side)', '6.0', 'hexagonal', '6.1', '6.1(back)',
+                      '7.0', '7.1'}
+# The layouts Apple's AAC encoder (aac_at) must NOT encode, because it silently turns one or more speakers into total silence
+# (-inf dB) while the job reports success (D-595, measured on FFmpeg 9.1: the back pair of quad, the back-centre speaker of
+# 4.0, 6.0 and 6.1). FFmpeg's built-in AAC encoder keeps every speaker in all of them. Both spellings of each layout are
+# listed because FFmpeg names the same speakers differently on different tracks.
+APPLE_AAC_LOSSY_LAYOUTS = frozenset({'quad', 'quad(side)', '4.0', '6.0', 'hexagonal', '6.1', '6.1(back)'})
 # Channels in each layout name the encoders use, so the built-in encoder's fixed bit rate can be sized per channel.
 LAYOUT_CHANNELS = {'mono': 1, 'stereo': 2, '3.0': 3, '4.0': 4, 'quad': 4, '5.0': 5, '5.0(side)': 5, '5.1': 6,
                    '5.1(side)': 6, '6.0': 6, 'hexagonal': 6, '6.1': 7, '6.1(back)': 7, '7.1': 8, '7.1(wide)': 8}
@@ -15300,9 +15316,11 @@ def has_ffmpeg_decoder(codec):
 # Picks the AAC sample rate for a companion using the currently selected encoder.
 # Inputs: the highest rate allowed (the source rate), the channel layout name and the sample format.
 # Returns a rate in Hz or None (see highest_aac_rate). No side effects beyond its ffmpeg trial runs.
-def aac_rate(maximum, layout, sample_format):
+def aac_rate(maximum, layout, sample_format, encoder=None):
     # Ask which AAC encoder is in use; the first value is the ffmpeg path, the second the encoder name.
-    ffmpeg, encoder, _ = selected_aac_encoder()
+    ffmpeg, selected, _ = selected_aac_encoder()
+    # A track may use another encoder than the selected one (D-595); it runs in the same ffmpeg (only FDK has its own).
+    encoder = encoder or selected
     # Delegate to the cached search, passing the configured fdk VBR quality level.
     return highest_aac_rate(ffmpeg, encoder, maximum, layout, sample_format, fdk_vbr_mode())
 
@@ -15406,6 +15424,17 @@ def companion_parameters(track, codec, layouts, speaker_fallback=None):
     original_layout, original_channels = layout, channels
     # True when the AAC encoder in use is Apple's AudioToolbox (aac_at).
     audio_toolbox = codec == 'aac' and selected_aac_encoder()[1] == 'aac_at'
+    # The AAC encoder this one track uses; None for other codecs. Apple's loses speakers in some layouts, so those tracks
+    # use FFmpeg's built-in encoder instead and its own layout list (D-595).
+    track_encoder = selected_aac_encoder()[1] if codec == 'aac' else None
+    # True when Apple's encoder was the choice but this layout is one it empties.
+    builtin_instead = audio_toolbox and layout in APPLE_AAC_LOSSY_LAYOUTS
+    # Switch this track to the built-in encoder.
+    if builtin_instead:
+        # No longer Apple's: its special handling below is skipped.
+        audio_toolbox, track_encoder = False, 'aac'
+        # The layouts the built-in encoder is trusted with replace Apple's list.
+        layouts = set(NATIVE_AAC_LAYOUTS)
     # AudioToolbox needs special handling of the wide layout.
     if audio_toolbox:
         # AudioToolbox can label the wide front pair as rear speakers.
@@ -15468,21 +15497,21 @@ def companion_parameters(track, codec, layouts, speaker_fallback=None):
         # AudioToolbox with a low-depth source uses 8-bit input; otherwise 16-bit.
         depth = 8 if audio_toolbox and 0 < source_depth < 16 else 16
         # Matching ffmpeg sample format name: u8 is unsigned 8-bit, s16 is signed 16-bit.
-        sample_format = aac_sample_format(selected_aac_encoder()[1], 'u8' if depth == 8 else 's16')
+        sample_format = aac_sample_format(track_encoder, 'u8' if depth == 8 else 's16')
         # Ask for the highest rate the encoder accepts at or below the source rate.
-        supported_rate = aac_rate(rate, layout, sample_format)
+        supported_rate = aac_rate(rate, layout, sample_format, *((track_encoder,) if builtin_instead else ()))
         # Friendly encoder name for messages.
-        encoder_name = AAC_ENCODER_NAMES[selected_aac_encoder()[1]]
+        encoder_name = AAC_ENCODER_NAMES[track_encoder]
         # The encoder accepted no rate.
         if supported_rate is None:
             # Return a reason naming the encoder, layout and rate.
             return None, f'{encoder_name} could not encode {layout} at a supported rate at or below {rate} Hz.'
         # AudioToolbox and FFmpeg's built-in encoder both write a few layouts under other names (the file reads back as the
         # plain one), so translate them before the command is built; the layout check then agrees with what is read back.
-        if audio_toolbox or selected_aac_encoder()[1] == 'aac':
+        if audio_toolbox or track_encoder == 'aac':
             # Translation table: side layouts become plain ones, 6.0 becomes hexagonal, 6.1 becomes 6.1(back); the get call keeps unknown names unchanged.
             layout = {'5.0(side)': '5.0', '5.1(side)': '5.1', '6.0': 'hexagonal',
-                      '6.1': '6.1(back)'}.get(layout, layout)
+                      '6.1': '6.1(back)', 'quad(side)': 'quad'}.get(layout, layout)
         # The rate had to drop.
         if supported_rate != rate:
             # List the rate change for approval.
@@ -15556,7 +15585,7 @@ def companion_parameters(track, codec, layouts, speaker_fallback=None):
     return {'layout': layout, 'channels': channels, 'rate': rate, 'depth': depth, 'sample_format': sample_format,
             # The filter chain is the filters joined with commas; depth_reduced says whether precision was lost; changes is frozen as a tuple.
             'filter': ','.join(filters), 'depth_reduced': bool(source_depth > depth), 'changes': tuple(changes),
-            'apple_encoder': apple_encoder}, None
+            'apple_encoder': apple_encoder, **({'aac_encoder': 'aac'} if builtin_instead else {})}, None
 
 
 # Offer ALAC companions with explicit approval for any playback parameter change.

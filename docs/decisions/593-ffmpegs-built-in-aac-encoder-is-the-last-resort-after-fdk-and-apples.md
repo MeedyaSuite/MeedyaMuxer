@@ -9,3 +9,4 @@
 **Where:** `src/engine/remux_helper.py` (`AAC_ENCODER_NAMES`, `NATIVE_AAC_LAYOUTS`, `available_aac_encoder`, `aac_encoder_args`, `aac_priming_samples`, `native_aac_retry`, the staged mux step); `tests/test_aac_last_resort.py`; the User Guide (Settings, Audio, AAC quality) and the Settings note; GitHub #514.
 **Refines:** [D-384](384-aac-copies-use-fdk-true-vbr-at-the-setting-level-when-fdk-is-on-the-mac-and-apples-encoder-at-the-matching-level-when-not.md) and [D-117](117-the-app-offers-no-fdk-aac-and-keeps-apples-aac-encoder.md).
 **Supersedes:** none.
+**Refined by:** [D-595](595-apples-aac-encoder-is-not-used-for-quad-4-0-6-0-and-6-1-because-it-silences-speakers-there-the-built-in-encoder-makes-those-copies.md).
