@@ -8,6 +8,7 @@
 **Rules out:** comparing the raw `stsc` rows after a re-order; letting a sample change its sample description unnoticed; an "already" result that hides that the tracks were not re-ordered.
 **Where:** `_description_digest` and `_digest_tracks` in `src/engine/mp4_edits.py` (used by `_check_fast_start` and `verify_media_boxes`); `say_old_order` in `src/engine/web_optimised.py`; tests in `tests/test_mp4_layout_description_and_limit.py`.
 **Refines:** D-601, D-597.
+**Refined by:** D-604.
 **Supersedes:** none.
 
 **Issue:** [#747](https://github.com/MeedyaSuite/MeedyaMuxer/issues/747)

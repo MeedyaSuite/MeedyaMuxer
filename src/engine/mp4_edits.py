@@ -40,6 +40,8 @@ from fractions import Fraction
 import bisect
 # hashlib hashes the sound bytes of a PCM track that had samples left out, to prove the rest is unchanged.
 import hashlib
+# itertools.repeat gives the compact sample sizes their iteration without a list.
+import itertools
 # json parses the ffprobe output, which is requested in JSON form.
 import json
 # math supplies ceil and floor for working out whole sound packets.
@@ -2971,6 +2973,79 @@ def reserve_for(path):
 DIGEST_BLOCK = 16 << 20
 
 
+# The sizes of a track whose samples all have one size (uncompressed sound: one frame each), kept as two numbers instead of
+# one list entry per sample (D-604). A 2-hour 48 kHz sound track has 345 million samples; as a list that is gigabytes.
+# It behaves like the list it replaces for length, indexing, slicing, iteration and comparison.
+class _SameSizes:
+    """len(), indexing, slicing, iteration and == like [size] * count, without the list."""
+
+    # Remember the size and the count.
+    def __init__(self, size, count):
+        """size is the byte size of every sample, count the number of samples."""
+        # Both numbers.
+        self.size, self.count = size, count
+
+    # The number of samples.
+    def __len__(self):
+        """The number of samples."""
+        # As given.
+        return self.count
+
+    # One size, or a shorter run of the same size for a slice.
+    def __getitem__(self, place):
+        """The size of one sample, or a _SameSizes for a slice."""
+        # A slice: its length, from the usual rules for slices.
+        if isinstance(place, slice):
+            # How many samples the slice covers.
+            return _SameSizes(self.size, len(range(*place.indices(self.count))))
+        # One sample: negative places count from the end.
+        if not -self.count <= place < self.count:
+            # Like a list.
+            raise IndexError('sample index out of range')
+        # Every sample has the same size.
+        return self.size
+
+    # Visit every sample (slow for a long track; the digest and the layout code never do).
+    def __iter__(self):
+        """Each size in turn."""
+        # The same number, count times.
+        return itertools.repeat(self.size, self.count)
+
+    # Equal to another _SameSizes of the same size and count, or to a list of the same numbers.
+    def __eq__(self, other):
+        """True when other holds the same count of the same size."""
+        # Another compact list.
+        if isinstance(other, _SameSizes):
+            # Same two numbers (two empty ones are equal whatever the size).
+            return self.count == other.count and (self.size == other.size or not self.count)
+        # A real list or tuple.
+        if isinstance(other, (list, tuple)):
+            # Same length and every entry equal.
+            return len(other) == self.count and all(item == self.size for item in other)
+        # Anything else is not equal.
+        return NotImplemented
+
+    # Not hashable, like a list.
+    __hash__ = None
+
+
+# Running totals for _SameSizes: total[n] is the bytes of the first n samples. Only indexing is needed by _chunk_spans.
+class _SameTotals:
+    """total[n] = n * size, for a track whose samples all have one size."""
+
+    # Remember the size.
+    def __init__(self, size):
+        """size is the byte size of every sample."""
+        # Keep it.
+        self.size = size
+
+    # The bytes of the first n samples.
+    def __getitem__(self, count):
+        """count times the size."""
+        # Simple product.
+        return count * self.size
+
+
 # Work out, for one track, where its samples lie in the file, as a list of (offset, length) stretches in track order.
 # Chunks that follow each other directly in the file are joined into one stretch, so the file is read in long runs and
 # not one small piece per chunk. Inputs: the sample sizes, the sample-to-chunk rows (first chunk, samples per chunk,
@@ -2979,14 +3054,21 @@ DIGEST_BLOCK = 16 << 20
 # times rows. Raises ValueError when the rows do not start at chunk 1.
 def _chunk_spans(sizes, runs, chunks):
     """([(offset, length)], samples used) for a track; touching chunks are joined into one stretch."""
-    # Running totals of the sizes: the bytes of samples a..b are total[b] - total[a].
-    total = [0]
-    # Build them in one pass.
-    for each in sizes:
-        # Add this sample.
-        total.append(total[-1] + each)
     # How many samples there are.
     count = len(sizes)
+    # Every sample the same size (uncompressed sound, D-604): the bytes of a run of samples are its count times that size, so
+    # no list of running totals (hundreds of millions of numbers for a long file) is built.
+    if isinstance(sizes, _SameSizes):
+        # The bytes of samples a..b are (b - a) * size.
+        total = _SameTotals(sizes.size)
+    # Otherwise running totals of the sizes: the bytes of samples a..b are total[b] - total[a].
+    else:
+        # Start at zero.
+        total = [0]
+        # Build them in one pass.
+        for each in sizes:
+            # Add this sample.
+            total.append(total[-1] + each)
     # The stretches found so far.
     spans = []
     # The row in force, and the number of the next sample.
@@ -3170,16 +3252,16 @@ def _sample_sizes(table, handler):
     frame = _pcm_frame_size(table[b'stsd']) if b'stsd' in table else None
     # The size field and the description agree.
     if frame == constant:
-        # Believed.
-        return [constant] * count, None
+        # Believed; kept as two numbers, not one entry per frame (D-604).
+        return _SameSizes(constant, count), None
     # Uncompressed sound whose size field says something else, usually 1: the frame size of the description is the truth.
     if frame:
         # The corrected sizes; the rewrite is refused because the file's own tables disagree.
-        return [frame] * count, 'the sound sample size does not agree with the sound description'
+        return _SameSizes(frame, count), 'the sound sample size does not agree with the sound description'
     # A size of 1 cannot be checked on anything but 8-bit mono; with no description to check it, it is not believed.
     if constant == 1:
         # As written, with the reason.
-        return [constant] * count, 'a sound track has a sample size of 1 that cannot be checked'
+        return _SameSizes(constant, count), 'a sound track has a sample size of 1 that cannot be checked'
     # Compressed sound with a constant size: believed.
     return [constant] * count, None
 
@@ -3676,9 +3758,193 @@ CHUNK_SECONDS = 1
 GAP_LIMIT = 8 << 20
 # Media data that no track points at, above this size (1 MiB), counts as leftover space and is dropped by the rewrite.
 SLACK_LIMIT = 1 << 20
-# More samples than this (counted over all tracks) are not re-ordered by this code (very large PCM sound tracks would
-# need gigabytes of lists); such a file keeps the old box-by-box move.
+# More units than this (counted over all tracks) are not re-ordered by this code; such a file keeps the old box-by-box move
+# and says so in the Run Log (D-602). A unit is one sample of an ordinary track, or one CHUNK of an uncompressed sound
+# track: a chunk of sound frames is moved as one block, so a 2-hour sound track costs a few thousand units, not 345 million
+# samples (D-604). The number is the one that was always safe for memory (about a gigabyte of per-sample lists).
 SAMPLE_LIMIT = 12_000_000
+
+
+# The delay of a track in seconds: a first edit with media time -1 is an empty edit that delays the track. Inputs: the
+# child boxes of the 'trak' as a dict and the movie timescale. Output: seconds (0.0 when there is none).
+def _track_delay(parts, movie_scale):
+    """The delay, in seconds, that a leading empty edit puts in front of a track."""
+    # No delay unless there is an empty first edit.
+    delay = 0.0
+    # The edit list, if any.
+    edits = dict(library.atoms(parts[b'edts'])) if b'edts' in parts else {}
+    # The first entry.
+    if b'elst' in edits and struct.unpack_from('>I', edits[b'elst'], 4)[0]:
+        # Version 1 has 64-bit fields, version 0 32-bit ones.
+        length, media_time = (struct.unpack_from('>Qq', edits[b'elst'], 8) if edits[b'elst'][0] == 1
+                              else struct.unpack_from('>Ii', edits[b'elst'], 8))
+        # Empty edit.
+        if media_time == -1:
+            # Its length in seconds.
+            delay = length / movie_scale
+    # Hand it back.
+    return delay
+
+
+# The first sample at or after a media time, for a time-to-sample table kept as rows. Inputs: the rows as
+# [(first sample, first time, samples, ticks each)], the row to start looking in, the sample to start from and the time.
+# Output: (sample, row), where sample is the sample count when no sample starts that late.
+def _first_sample_from(rows, row, sample, when):
+    """(first sample number >= sample whose decode time is >= when, the row it is in)."""
+    # Rows from the one in force.
+    while row < len(rows):
+        # This row's facts.
+        first, begin, many, length = rows[row]
+        # Samples of the row from 'sample' on.
+        low = max(first, sample)
+        # Rows of zero-length samples all start at 'begin'.
+        if not length:
+            # All of them are late enough, or none are.
+            if begin >= when:
+                # The first wanted one.
+                return low, row
+        # Samples with a length: the first index whose time is at least 'when'.
+        else:
+            # Steps from the row start, rounded up (never before the row's first sample).
+            step = max(0, -((begin - when) // length))
+            # Inside the row: found.
+            if step < many:
+                # Not before the wanted start.
+                return max(low, first + step), row
+        # Next row.
+        row += 1
+    # None starts that late.
+    return (rows[-1][0] + rows[-1][2] if rows else 0), max(0, len(rows) - 1)
+
+
+# Read an uncompressed sound track as units: one unit for each CHUNK_SECONDS of media time (and each change of sound
+# description), made from whole stretches of frames, never frame by frame (D-604). The facts are the same ones the sample
+# by sample reading gives, kept as pieces: where each piece starts in time, how many samples it has, its bytes, its
+# description and the stretches of the file it comes from. Inputs: the track's sample table (a dict), the track number,
+# handler, timescale, delay, the _SameSizes, the sample count, the media data ranges and their starts.
+# Raises ValueError when the tables disagree or a chunk lies outside the media data, as the other reading does.
+def _unit_track(table, number, handler, scale, delay, sizes, count, data_ranges, starts):
+    """The track dict (with 'pieces', 'runs' and 'piece_description') of an uncompressed sound track, read chunk by chunk."""
+    # Bytes of one frame.
+    size = sizes.size
+    # The time-to-sample rows as [(first sample, first time, samples, ticks each)].
+    stts, rows, sample_now, time_now = table[b'stts'], [], 0, 0
+    # Each (how many samples, how long each lasts) row.
+    for item in range(struct.unpack_from('>I', stts, 4)[0]):
+        # Read the row.
+        many, length = struct.unpack_from('>II', stts, 8 + 8 * item)
+        # Keep it, with where it starts.
+        rows.append((sample_now, time_now, many, length))
+        # Move on.
+        sample_now += many
+        time_now += many * length
+    # The tables must agree on the number of samples.
+    if sample_now != count:
+        # Say so.
+        raise ValueError('its sample tables disagree')
+    # Chunk offsets and whether they are 64-bit.
+    wide = b'co64' in table
+    # The offsets table.
+    offsets_box = table[b'co64'] if wide else table[b'stco']
+    # Number of chunks and the offsets themselves.
+    chunk_count = struct.unpack_from('>I', offsets_box, 4)[0]
+    offsets = struct.unpack_from(f'>{chunk_count}{"Q" if wide else "I"}', offsets_box, 8)
+    # Rows of the sample-to-chunk table: (first chunk, samples per chunk, description number).
+    stsc = table[b'stsc']
+    runs = [struct.unpack_from('>III', stsc, 8 + 12 * item) for item in range(struct.unpack_from('>I', stsc, 4)[0])]
+    # The length of one block of media time, in ticks.
+    window = scale * CHUNK_SECONDS
+
+    # The time of a sample, from the row that holds it (the row pointer only moves forward). Returns (time, row).
+    def when(sample, row):
+        # Move to the row holding the sample.
+        while row + 1 < len(rows) and rows[row + 1][0] <= sample:
+            # Next row.
+            row += 1
+        # Its time.
+        first, begin, _, length = rows[row]
+        # The row start plus the samples since it.
+        return begin + (sample - first) * length, row
+
+    # The pieces, the stretches of each and its description, keyed by the piece's first sample.
+    pieces, details, descriptions = [], {}, {}
+    # The piece being built: first sample, block, description.
+    first = block = description = None
+    # Its bytes, stretches and the time it starts at.
+    piece_bytes, piece_runs, piece_time = 0, [], 0
+    # The time row in force, the row of the chunk table in force and the next sample.
+    time_row, row, sample = 0, 0, 0
+    # Each chunk from 1.
+    for chunk, offset in enumerate(offsets, 1):
+        # Advance to the last row that starts at or before this chunk.
+        while row + 1 < len(runs) and runs[row + 1][0] <= chunk:
+            # Next row.
+            row += 1
+        # No row covers the chunk.
+        if not runs or runs[row][0] > chunk:
+            # Say so.
+            raise ValueError('its sample tables disagree')
+        # How many samples this chunk holds, and their description.
+        per, chunk_description = runs[row][1], runs[row][2]
+        # Samples past the last one mean the tables disagree.
+        if sample + per > count:
+            # Say so.
+            raise ValueError('its sample tables disagree')
+        # The chunk's bytes must lie inside one media data range.
+        place = bisect.bisect_right(starts, offset) - 1
+        # Outside every range, or running past the end of its range.
+        if place < 0 or offset + per * size > data_ranges[place][1]:
+            # Not possible here.
+            raise ValueError('a chunk lies outside the media data')
+        # Cut the chunk at the block boundaries of media time.
+        at, end = sample, sample + per
+        # Until the chunk is used up.
+        while at < end:
+            # Time and block of the first sample left.
+            moment, time_row = when(at, time_row)
+            here = moment // window
+            # Its piece ends before the first sample of the next block, or at the end of the chunk.
+            stop = min(_first_sample_from(rows, time_row, at, (here + 1) * window)[0], end)
+            # A new piece starts at the first sample, at a new block or at a new description.
+            if first is None or here != block or chunk_description != description:
+                # Close the one before.
+                if first is not None:
+                    # Record it.
+                    pieces.append((first, at - first, piece_bytes, piece_time))
+                    details[first], descriptions[first] = piece_runs, description
+                # Begin the new one.
+                first, block, description, piece_bytes, piece_runs = at, here, chunk_description, 0, []
+                piece_time = moment / scale + delay
+            # This stretch of the chunk.
+            begin, length = offset + (at - sample) * size, (stop - at) * size
+            # Touching the one before: make that stretch longer.
+            if piece_runs and piece_runs[-1][0] + piece_runs[-1][1] == begin:
+                # Longer.
+                piece_runs[-1] = (piece_runs[-1][0], piece_runs[-1][1] + length)
+            # Otherwise a new stretch.
+            else:
+                # Start it.
+                piece_runs.append((begin, length))
+            # Count the bytes and move on.
+            piece_bytes += length
+            at = stop
+        # Next chunk.
+        sample += per
+    # Every sample must have been placed.
+    if sample != count:
+        # Say so.
+        raise ValueError('its sample tables disagree')
+    # The last piece.
+    if first is not None:
+        # Record it.
+        pieces.append((first, count - first, piece_bytes, piece_time))
+        details[first], descriptions[first] = piece_runs, description
+    # The last decode time, for the density.
+    last = when(count - 1, time_row)[0] if count else 0
+    # The track: units, not samples.
+    return {'number': number, 'handler': handler, 'scale': scale, 'delay': delay, 'sizes': sizes, 'wide': wide,
+            'count': count, 'first': 0, 'last': last, 'used': count * size, 'pieces': pieces, 'runs': details,
+            'piece_description': descriptions}
 
 
 # Read what the time-ordered layout needs from the movie index payload: for every track with samples, its handler type,
@@ -3723,9 +3989,32 @@ def _layout_tracks(body, data_ranges):
         scale = struct.unpack_from('>I', mdhd, 20 if mdhd[0] == 1 else 12)[0] or 1
         # Handler type (such as vide, soun, sbtl, text).
         handler = media[b'hdlr'][8:12]
-        # The sample count.
-        count = struct.unpack_from('>I', table[b'stsz'], 8)[0]
-        # Too many samples for this method (a long uncompressed sound track has one sample for every frame).
+        # The sample count and the one size every sample shares (0 when the sizes are written out one by one).
+        constant, count = struct.unpack_from('>II', table[b'stsz'], 4)
+        # The delay of the track (an empty first edit), needed by both ways of reading the samples.
+        delay = _track_delay(parts, movie_scale)
+        # Uniform uncompressed sound is read chunk by chunk, never sample by sample (D-604): the sizes come first, as two
+        # numbers, so this costs nothing however long the track is.
+        if constant:
+            # The sizes from the shared helper (S1, D-597): the sound description decides for uncompressed sound.
+            sizes, doubt = _sample_sizes(table, handler)
+            # A size that cannot be trusted: the file keeps the old box-by-box move, which changes no sample.
+            if doubt:
+                # Say why.
+                raise ValueError(doubt)
+            # Uncompressed sound with a believed uniform frame size.
+            if isinstance(sizes, _SameSizes):
+                # Count the chunks, not the frames, against the limit.
+                total += struct.unpack_from('>I', table[b'co64'] if b'co64' in table else table[b'stco'], 4)[0]
+                # Too many units for this method.
+                if total > SAMPLE_LIMIT:
+                    # Not possible here; the caller says so in the Run Log.
+                    raise ValueError('it has too many samples to re-order')
+                # Build the track from its chunks.
+                result.append(_unit_track(table, number, handler, scale, delay, sizes, count, data_ranges, starts))
+                # Next track.
+                continue
+        # Too many samples for this method.
         total += count
         if total > SAMPLE_LIMIT:
             # Not possible here; the caller says so in the Run Log.
@@ -3802,22 +4091,11 @@ def _layout_tracks(body, data_ranges):
         if sample != count:
             # Say so.
             raise ValueError('its sample tables disagree')
-        # The delay: a first edit with media time -1 is an empty edit that delays the track.
-        delay = 0.0
-        # The edit list, if any.
-        edits = dict(library.atoms(parts[b'edts'])) if b'edts' in parts else {}
-        # The first entry.
-        if b'elst' in edits and struct.unpack_from('>I', edits[b'elst'], 4)[0]:
-            # Version 1 has 64-bit fields, version 0 32-bit ones.
-            length, media_time = (struct.unpack_from('>Qq', edits[b'elst'], 8) if edits[b'elst'][0] == 1
-                                  else struct.unpack_from('>Ii', edits[b'elst'], 8))
-            # Empty edit.
-            if media_time == -1:
-                # Its length in seconds.
-                delay = length / movie_scale
         # Keep this track.
         result.append({'number': number, 'handler': handler, 'scale': scale, 'delay': delay, 'sizes': sizes,
-                       'times': times, 'descriptions': descriptions, 'offsets': sample_offsets, 'wide': wide})
+                       'times': times, 'descriptions': descriptions, 'offsets': sample_offsets, 'wide': wide,
+                       'count': count, 'first': times[0] if times else 0, 'last': times[-1] if times else 0,
+                       'used': sum(sizes)})
     # All the tracks.
     return result
 
@@ -3827,6 +4105,10 @@ def _layout_tracks(body, data_ranges):
 # start second includes the track's delay.
 def _pieces(track):
     """[(first sample, count, bytes, start in seconds)] for a track, one piece for each CHUNK_SECONDS of media time."""
+    # An uncompressed sound track was already cut into pieces when it was read, chunk by chunk (D-604).
+    if 'pieces' in track:
+        # As they were made.
+        return track['pieces']
     # Short names.
     times, sizes, descriptions, scale = track['times'], track['sizes'], track['descriptions'], track['scale']
     # The pieces and the one being built (first sample, window, description, bytes).
@@ -3853,6 +4135,64 @@ def _pieces(track):
     return result
 
 
+# The description number of the piece that starts at sample 'first' of a track. Output: the number.
+def _piece_description(track, first):
+    """The sample description number the samples of the piece starting at sample first use."""
+    # Uncompressed sound keeps it with the piece.
+    if 'piece_description' in track:
+        # As recorded.
+        return track['piece_description'][first]
+    # Otherwise every sample has its own number, all equal inside a piece.
+    return track['descriptions'][first]
+
+
+# The stretches of the source file a piece is made of, as [(start, length)], neighbouring samples joined. Inputs: a track
+# dict, the first sample of the piece and its sample count. Output: the list, in sample order.
+def _piece_runs(track, first, count):
+    """[(start, length)] stretches that hold the bytes of the piece, in sample order, touching ones joined."""
+    # Uncompressed sound kept them with the piece.
+    if 'runs' in track:
+        # As recorded.
+        return track['runs'][first]
+    # The stretches and the one being built.
+    result, begin, length = [], None, 0
+    # Each sample, joining neighbours.
+    for sample in range(first, first + count):
+        # Where it lies and how long it is.
+        where, size = track['offsets'][sample], track['sizes'][sample]
+        # Next to the run so far.
+        if begin is not None and begin + length == where:
+            # Longer run.
+            length += size
+            # Next sample.
+            continue
+        # Keep the run so far.
+        if begin is not None:
+            # Keep.
+            result.append((begin, length))
+        # Start a new run.
+        begin, length = where, size
+    # The last run.
+    if begin is not None:
+        # Keep.
+        result.append((begin, length))
+    # All of them.
+    return result
+
+
+# The first byte of a piece's first sample and the end of its last sample, in the source file. Output: (first, end).
+def _piece_span(track, first, count):
+    """(first byte of the piece's first sample, end of its last sample) in the source file."""
+    # Uncompressed sound: from the stretches.
+    if 'runs' in track:
+        # The first and last stretch.
+        runs = track['runs'][first]
+        # From the start of the first to the end of the last.
+        return runs[0][0], runs[-1][0] + runs[-1][1]
+    # Otherwise from the sample tables.
+    return track['offsets'][first], track['offsets'][first + count - 1] + track['sizes'][first + count - 1]
+
+
 # A track with fewer samples than this per minute of its own playing time is "sparse" (a still picture, a chapter picture
 # every ten minutes) and is never the track the others are measured against (S2, D-597).
 DENSE_PER_MINUTE = 30
@@ -3862,13 +4202,13 @@ DENSE_PER_MINUTE = 30
 def _density(track):
     """Samples per minute of the track's own playing time; at least one second is assumed so a short track is not huge."""
     # No samples, no density.
-    if not track['times']:
+    if not track['count']:
         # Zero.
         return 0.0
     # The time the samples span, in seconds, but never less than one second.
-    span = max(1.0, (track['times'][-1] - track['times'][0]) / track['scale'])
+    span = max(1.0, (track['last'] - track['first']) / track['scale'])
     # Samples per minute.
-    return len(track['times']) * 60.0 / span
+    return track['count'] * 60.0 / span
 
 
 # The track the others are measured against and ordered after at the same second: the densest picture track, else the
@@ -3922,7 +4262,7 @@ def _unreferenced(tracks, ranges):
     # Bytes in the media boxes.
     total = sum(end - start for start, end in ranges)
     # Bytes the tracks use.
-    used = sum(sum(track['sizes']) for track in tracks)
+    used = sum(track['used'] for track in tracks)
     # Never negative (two tracks may share data).
     return max(0, total - used), total
 
@@ -3959,7 +4299,7 @@ def _layout_verdict(boxes, body):
         # The per-sample facts.
         tracks = _layout_tracks(body, ranges)
         # Nothing to compare: the index holds no samples.
-        if not tracks or not any(track['times'] for track in tracks):
+        if not tracks or not any(track['count'] for track in tracks):
             # No opinion.
             return None, None
         # Bytes of media data that no track points at.
@@ -3997,8 +4337,7 @@ def _layout_verdict(boxes, body):
             # Each piece of it.
             for number, (first, count, _, when) in enumerate(_pieces(track)):
                 # First byte of the first sample to the end of the last.
-                actual[(place, number)] = (track['offsets'][first],
-                                           track['offsets'][first + count - 1] + track['sizes'][first + count - 1])
+                actual[(place, number)] = _piece_span(track, first, count)
                 # Its start second.
                 starts[(place, number)] = when
         # The reference track's pieces by start second.
@@ -4242,7 +4581,7 @@ def _write_time_ordered(file, boxes, body, target, reserve, update_progress):
         # (count, description) of each piece in sample order.
         mine = sorted((item for item in pieces if item[2] == place), key=lambda item: item[3])
         # The table.
-        stscs[place] = _stsc_for([(item[5], track['descriptions'][item[4]]) for item in mine])
+        stscs[place] = _stsc_for([(item[5], _piece_description(track, item[4])) for item in mine])
     # First guess of the index size: the old one.
     index_size = boxes[kinds.index(b'moov')][2]
     # Repeat until the size settles (widening a table can change it).
@@ -4304,27 +4643,9 @@ def _write_time_ordered(file, boxes, body, target, reserve, update_progress):
             for item in pieces:
                 # The track and the samples of this piece.
                 track, first, count = tracks[item[2]], item[4], item[5]
-                # Run of neighbouring samples in the source: (start, length).
-                begin, length = None, 0
-                # Each sample, joining neighbours.
-                for sample in range(first, first + count):
-                    # Where it lies and how long it is.
-                    where, size = track['offsets'][sample], track['sizes'][sample]
-                    # Next to the run so far.
-                    if begin is not None and begin + length == where:
-                        # Longer run.
-                        length += size
-                        # Next sample.
-                        continue
-                    # Copy the run so far.
-                    if begin is not None:
-                        # Copy.
-                        written += _copy_run(file, output, begin, length)
-                    # Start a new run.
-                    begin, length = where, size
-                # The last run.
-                if begin is not None:
-                    # Copy.
+                # Each stretch of the source this piece is made of (neighbouring samples are joined).
+                for begin, length in _piece_runs(track, first, count):
+                    # Copy it.
                     written += _copy_run(file, output, begin, length)
                 # Report progress, never quite reaching 1 until the check has passed.
                 if update_progress:

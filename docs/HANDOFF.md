@@ -11,6 +11,7 @@ Note: this page is the b110 state. The older build-87 handoff text that `wip` (7
 
 - Review round 2 fixes (D-601, issue #747): chapter saves of MOV files with PCM sound are no longer refused (PCM compared as one hash of its bytes after the re-order); µ-law/A-law format sets no longer clash; 24-bit `ipcm`/`fpcm` take their size from `pcmC`. Tests: `tests/test_mp4_layout_pcm_compare.py`. NOT RUN: round 3 review, players/Plex, the full suite.
 - Round 3 (D-602, issue #747): after a re-order the description number of every sample is compared (not the raw `stsc`), and an already web-optimised file over the sample limit now says in the Run Log that its tracks stay in old order. Tests: `tests/test_mp4_layout_description_and_limit.py`. NOT RUN: review, players/Plex, the full suite. Not found in src: `layout_state`.
+- Round 4 (D-604, issue #747): long uncompressed PCM is re-ordered chunk by chunk, so the 12 million sample limit no longer stops it (1 h 48 kHz PCM MOV: 22.6 s and 9.2 GB before, 1.4 s and 61 MB after, now re-ordered). Tests: `tests/test_mp4_layout_pcm_units.py`. NOT RUN: review, players/Plex, the full suite.
 
 ## Build 111 (28 December 2026) - read this first; older sections below are the b110 state
 
