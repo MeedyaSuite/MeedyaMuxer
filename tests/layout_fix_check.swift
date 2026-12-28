@@ -76,6 +76,13 @@ struct LayoutFixCheck {
         oneLink.reasons = [LayoutFix.Reason(path: "/a", state: "skipped", reason: "r", code: "link"), LayoutFix.Reason(path: "/b", state: "skipped", reason: "r", code: "link"),
                            LayoutFix.Reason(path: "/c", state: "skipped", reason: "r", code: "other disk")]
         check(LayoutFix.skipWords(oneLink) == "2 links, 1 on a disk of a kind this action does not know", "skip words: \(LayoutFix.skipWords(oneLink))")
+        // A file kept in its old order is named in plain words in the closing note and in the sheet (D-609).
+        var oldOrder = LayoutFix.Result(); oldOrder.skipped = 2
+        oldOrder.reasons = [LayoutFix.Reason(path: "/a", state: "skipped", reason: "r", code: "old order"), LayoutFix.Reason(path: "/b", state: "skipped", reason: "r", code: "old order")]
+        check(LayoutFix.skipWords(oldOrder) == "2 left in its old order", "old order words: \(LayoutFix.skipWords(oldOrder))")
+        check(LayoutFix.note(oldOrder).contains("2 skipped (2 left in its old order)"), "old order note: \(LayoutFix.note(oldOrder))")
+        var keptScan = LayoutFix.Scan(); keptScan.needsFix = 1; keptScan.notSupported = 1
+        check(LayoutFix.sheet(keptScan).skips.contains { $0.contains("left in its old order") }, "sheet names the old-order reason")
         // The checks of several batches are one answer.
         var second = LayoutFix.Scan()
         second.fine = 1; second.needsFix = 2; second.largestNeeded = 5

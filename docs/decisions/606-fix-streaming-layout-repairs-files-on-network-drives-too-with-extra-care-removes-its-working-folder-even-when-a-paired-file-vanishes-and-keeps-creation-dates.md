@@ -11,4 +11,6 @@
 **Refines:** D-596 and D-600.
 **Supersedes:** none. It refines the network-drive part of the skip rule only; the rest of it stands.
 
+**Refined by:** D-609 (what the swap does when the drive reports an error after the step happened).
+
 **Issue:** [#749](https://github.com/MeedyaSuite/MeedyaMuxer/issues/749) (cause: [#747](https://github.com/MeedyaSuite/MeedyaMuxer/issues/747))

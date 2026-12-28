@@ -395,7 +395,7 @@ def _repair_claimed(path, say, update_progress, free_bytes):
     # Index first but the data cannot be put in playing order (trimmed uncompressed sound, too many units): left as it is, said plainly.
     if state == 'not supported' and words.startswith(mp4_edits.OLD_ORDER_PREFIX):
         # Skipped, not fixed and not failed.
-        return Result('skipped', f'{words}; nothing to fix', 'old order')
+        return Result('skipped', words, 'old order')
     # The code cannot judge it, so it claims nothing and changes nothing.
     if state == 'cannot tell':
         # Left alone.
@@ -410,19 +410,27 @@ def _repair_claimed(path, say, update_progress, free_bytes):
         # (LayoutFix.room) uses the same rule.
         needed = web_optimised.needed_space(path)
         # What is free in the folder the copy goes to (on a network drive that is the share's own figure), or the test figure.
-        free = free_bytes if free_bytes is not None else shutil.disk_usage(path.parent).free
+        usage = None if free_bytes is not None else shutil.disk_usage(path.parent)
+        # A drive that reports a total of 0 (some WebDAV drives) does not know its room: that is "unknown", not "no room" (D-609).
+        unknown = usage is not None and usage.total == 0
+        # The figure to compare.
+        free = free_bytes if usage is None else usage.free
         # A network drive gets extra care after the swap (D-606).
         network = is_network(path)
     # Cannot look.
     except OSError as error:
         # Failed, nothing changed.
         return Result('failed', _words(error), 'unreadable')
-    # Not enough room.
-    if free < needed:
+    # Not enough room (never claimed when the drive does not say how much it has).
+    if not unknown and free < needed:
         # Say how much.
         return Result('failed', f'needs {web_optimised.gigabytes(needed)} free, {web_optimised.gigabytes(free)} free', 'no room')
     # Plain sentences about things that were not done, for the result.
     notes = []
+    # The room could not be read: the copy itself fails cleanly when the disk is full, and the result says so.
+    if unknown:
+        # Said honestly.
+        notes.append('The free space of the drive could not be read, so the room was not checked before the copy was made.')
     # What the final file is, for the result words (None when it could not be looked at).
     final_size = None
     # Build the copy in a working folder the clean-up can find (D-147).
@@ -472,7 +480,7 @@ def _repair_claimed(path, say, update_progress, free_bytes):
                 # A network drive: the original is set aside until the new file has been checked in its final place.
                 if network:
                     # None when it worked, else the plain sentence for the failure (the original is back or its place is named).
-                    problem = _swap_on_network(path, staged, expected, say)
+                    problem = _swap_on_network(path, staged, expected, say, before[0])
                     # Not swapped.
                     if problem:
                         # Failed; the original is as it was.
@@ -535,39 +543,182 @@ def _edges(path):
     return info.st_size, info.st_mtime_ns, head, tail
 
 
+# The start of the hidden name the original gets while it is set aside on a network drive. The name goes on with a random part and
+# HIDDEN_JOIN and the film's own name, so the clean-up can say which film it belongs to (D-609).
+HIDDEN_ORIGINAL = '.meedya-layout-original-'
+# What separates the random part from the film's own name in the hidden name.
+HIDDEN_JOIN = '--'
+# The longest file name (in bytes) the drives accept.
+NAME_LIMIT = 255
+
+
+# The hidden name for the original of path: it holds the film's own name when that fits, so a person can see what it is.
+# Input: path. Output: a Path beside it.
+def hidden_name(path):
+    """The hidden name the original is set aside under (D-609)."""
+    # The random part.
+    token = secrets.token_hex(6)
+    # With the film's own name.
+    named = f'{HIDDEN_ORIGINAL}{token}{HIDDEN_JOIN}{path.name}'
+    # Too long for the drive: the file type alone.
+    if len(named.encode('utf-8')) > NAME_LIMIT:
+        # Without the name; the messages still give the real name.
+        named = f'{HIDDEN_ORIGINAL}{token}{path.suffix.lower()}'
+    # Beside the film.
+    return path.with_name(named)
+
+
+# The film's own name held in a hidden name, or None when the name does not hold it. Input: the file name. Output: str or None.
+def real_name_of(hidden):
+    """The film's own name stored in a hidden original's name, or None."""
+    # Only the app's hidden originals.
+    if not hidden.startswith(HIDDEN_ORIGINAL):
+        # Not one.
+        return None
+    # After the random part.
+    rest = hidden[len(HIDDEN_ORIGINAL):]
+    # The name follows the join.
+    _, join, name = rest.partition(HIDDEN_JOIN)
+    # The name, or None when it did not fit.
+    return name if join and name else None
+
+
+# Whether the hidden original of a film is in a folder, for the clean-up: every hidden original with the name it must get back.
+# Input: folder. Output: list of (hidden file name, real name or None). Looks only; changes nothing.
+def hidden_originals(folder):
+    """The hidden originals a failed swap left in the folder (D-609)."""
+    # The folder may not be readable.
+    try:
+        # Its names.
+        names = sorted(os.listdir(folder))
+    # Nothing to report when it cannot be listed.
+    except OSError:
+        # Nothing found.
+        return []
+    # Real files only, with the app's hidden-original name.
+    return [(name, real_name_of(name)) for name in names if name.startswith(HIDDEN_ORIGINAL)
+            and os.path.isfile(os.path.join(folder, name))]
+
+
+# The sentence the clean-up and the Run Log use for a hidden original. Input: hidden file name, real name (or None), folder.
+def hidden_words(hidden, real, folder):
+    """One plain sentence naming a hidden original and what to do with it."""
+    # The name to give it back.
+    back = real if real else 'its own name'
+    # The sentence.
+    return f'hidden original found: {hidden} in {folder}: rename it back to {back}'
+
+
+# Whether a failure reason already says where the original is (put back, hidden, or verified unchanged), so nothing more is added.
+# Input: the reason. Output: bool.
+def says_where_original_is(reason):
+    """True when the reason itself tells the state of the original file."""
+    # The two kinds of sentence the swap uses.
+    return 'original' in reason or 'was not changed' in reason
+
+
+# Look at the drive and say where the original is after a swap step reported an error, which may or may not have happened.
+# Inputs: path (the film's own name), aside (the hidden name), size (the original's size in bytes, or None). Output: 'back' (the
+# original is at its own name and nothing is hidden), 'hidden' (it is under the hidden name), or 'unknown' (the drive cannot be
+# looked at, or the state is not one of those). Looks only.
+def _where_original(path, aside, size):
+    """Where the original file is now: back, hidden or unknown."""
+    # The hidden name.
+    try:
+        # Present?
+        os.stat(aside)
+        # It is there, so the original is hidden (even if something else is also at the real name).
+        return 'hidden'
+    # Not there: the other name must be looked at.
+    except FileNotFoundError:
+        # Carry on.
+        pass
+    # The drive cannot be looked at.
+    except OSError:
+        # Not known.
+        return 'unknown'
+    # The real name.
+    try:
+        # What is there.
+        found = os.stat(path)
+    # Cannot say.
+    except OSError:
+        # Missing or unreadable: not known.
+        return 'unknown'
+    # The original's size is known and it differs: this is not the original.
+    if size is not None and found.st_size != size:
+        # Not known to be the original.
+        return 'unknown'
+    # Nothing hidden and the real name holds a file of the original's size.
+    return 'back'
+
+
+# Try to put the original back at its own name, then look at the drive: an error from the drive does not prove nothing happened.
+# Inputs as _where_original. Output: the same three words.
+def _put_back(path, aside, size):
+    """Rename the hidden original back (over anything at the real name), then report where it really is."""
+    # The rename; a drive error is not believed either way.
+    try:
+        # One step, replacing the new file when it is in place.
+        os.replace(aside, path)
+    # The drive said no, or said no after doing it: look.
+    except OSError:
+        # Carry on to the look.
+        pass
+    # What is true now.
+    return _where_original(path, aside, size)
+
+
+# The plain end of a failure sentence for each place the original can be. Inputs: where (the three words), path, aside.
+def _original_words(where, path, aside):
+    """The words that say where the original is, for the end of a failure sentence."""
+    # At its own name.
+    if where == 'back':
+        # Say so.
+        return 'the original was put back'
+    # Under the hidden name.
+    if where == 'hidden':
+        # Name it and say what to do.
+        return f'the original is hidden in the same folder as {aside.name}; rename it back to {path.name}'
+    # Unknown.
+    return (f'the drive cannot be looked at, so where the original is could not be checked; if {path.name} is missing it is hidden '
+            f'in the same folder as {aside.name}: rename it back to {path.name}')
+
+
 # Swap the checked copy in on a network drive, keeping the original until the new file is checked in its final place (D-606).
-# Inputs: path (the original), staged (the checked copy), expected (_edges of the copy), say. Output: None when it worked,
-# otherwise one plain sentence saying why not and where the original is. Must run inside job_control.unstoppable().
+# Inputs: path (the original), staged (the checked copy), expected (_edges of the copy), say, size (the original's size, for the
+# look at the drive; None skips that part of the look). Output: None when it worked, otherwise one plain sentence saying why not and
+# where the original is. A drive error never proves that a step did not happen (the connection may drop after the server did it),
+# so after any error the drive is looked at (D-609). Must run inside job_control.unstoppable().
 # The original is renamed to a hidden name beside it, never deleted before the check; if the swap or the check fails it is put back.
-def _swap_on_network(path, staged, expected, say):
+def _swap_on_network(path, staged, expected, say, size=None):
     """Replace path by staged on a network drive, verify, and undo if the final file does not check out."""
-    # A hidden name beside the file, in the app's working-name family.
-    aside = path.with_name(f'.meedya-layout-original-{secrets.token_hex(6)}{path.suffix.lower()}')
+    # A hidden name beside the file, in the app's working-name family, holding the film's own name.
+    aside = hidden_name(path)
     # Set the original aside.
     try:
         # Rename, not copy: nothing is read or written.
         os.rename(path, aside)
-    # The drive would not do it: nothing has changed.
+    # The drive reported an error; the rename may still have happened.
     except OSError as error:
-        # Say so.
-        return f'the drive would not let the file be replaced ({_words(error)}); the file was not changed'
+        # Look first: is the original at its own name with nothing hidden?
+        if _where_original(path, aside, size) == 'back':
+            # Verified: nothing changed.
+            return f'the drive would not let the file be replaced ({_words(error)}); the file was not changed'
+        # The rename did happen (or the drive cannot be looked at): put the original back and look again.
+        where = _put_back(path, aside, size)
+        # The sentence says where the original is, never "not changed".
+        return f'the drive would not let the file be replaced ({_words(error)}); {_original_words(where, path, aside)}'
     # Put the checked copy under the real name.
     try:
         # Rename inside the same drive.
         os.rename(staged, path)
-    # It failed: put the original back.
+    # It failed (or failed after happening): put the original back over whatever is there.
     except OSError as error:
-        # Undo.
-        try:
-            # Back to the real name.
-            os.rename(aside, path)
-        # Even that failed: say exactly where the original is.
-        except OSError:
-            # The original is safe under its hidden name.
-            return (f'the repaired file could not be put in place ({_words(error)}); the original is still in the same folder, '
-                    f'hidden, as {aside.name}; rename it back')
-        # The original is back.
-        return f'the repaired file could not be put in place ({_words(error)}); the original was put back'
+        # Undo and look.
+        where = _put_back(path, aside, size)
+        # The sentence.
+        return f'the repaired file could not be put in place ({_words(error)}); {_original_words(where, path, aside)}'
     # What is wrong with the file in its final place, or None.
     problem = None
     # Flush and re-read it.
@@ -604,27 +755,26 @@ def _swap_on_network(path, staged, expected, say):
         problem = f'it could not be read back ({_words(error)})'
     # Checked: the original is no longer needed.
     if problem is None:
-        # Remove it; a failure leaves only a hidden spare copy, which is said.
+        # Remove it; a failure leaves only a hidden spare copy, which is said (never deleted by the clean-up, D-609).
         try:
             # Delete the set-aside original.
             os.unlink(aside)
-        # Could not delete.
+        # Could not delete (it may still have gone: only say so when it is still there).
         except OSError:
-            # Tell the person where it is.
-            say(f'{path.name}: fixed; the old copy could not be removed. It is hidden in the same folder as {aside.name}; you can delete it.')
+            # Still there?
+            if os.path.exists(aside):
+                # Tell the person where it is.
+                say(f'{path.name}: fixed; the old copy could not be removed. It is hidden in the same folder as {aside.name}; you can delete it.')
         # Success.
         return None
-    # Failed: put the original back over the new file.
-    try:
-        # replace swaps the names in one step.
-        os.replace(aside, path)
-    # Could not undo: the original is still there under its hidden name.
-    except OSError:
-        # Say where everything is.
-        return (f'the repaired file did not check out ({problem}) and the original could not be put back; the original is hidden '
-                f'in the same folder as {aside.name}; rename it back')
-    # The original is back.
-    return f'the repaired file did not check out on the network drive ({problem}); the original was put back'
+    # Failed: put the original back over the new file, and look at the drive (an error from it proves nothing either way).
+    where = _put_back(path, aside, size)
+    # Back where it was.
+    if where == 'back':
+        # Say so.
+        return f'the repaired file did not check out on the network drive ({problem}); the original was put back'
+    # Hidden or not known: say where everything is.
+    return f'the repaired file did not check out ({problem}) and the original could not be put back; {_original_words(where, path, aside)}'
 
 
 # Facts that change whenever the file does: size, modified time, inode, device, the number of names and the change time (which

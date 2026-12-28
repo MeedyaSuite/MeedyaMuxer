@@ -4481,6 +4481,9 @@ def layout_problem(path):
 
 # The start of the words layout_state gives for a file whose data cannot be re-ordered (D-607).
 OLD_ORDER_PREFIX = 'left in its old order: '
+# The reasons _layout_verdict gives when the file itself is damaged (the tables contradict each other or point outside the media
+# data). Such a file is not "left in its old order on purpose"; the state is 'cannot tell' (D-609).
+DAMAGE_REASONS = ('its sample tables disagree', 'a chunk lies outside the media data', 'no track has a sample')
 
 
 # Judge the layout of a file on disk for the "Fix streaming layout" action (D-596). Output: (state, words). State is one of
@@ -4550,10 +4553,14 @@ def layout_state(path):
         # Why the data cannot be put in playing order, when it cannot (trimmed uncompressed sound D-605, too many units D-602/D-604,
         # a large unused part): such a file is left in its old order, so it must not be called "fine" (D-607).
         old_order = _layout_verdict(boxes, body)[1]
-        # Unusual tables are the general 'cannot tell', not an old-order file.
-        if old_order == 'its tables are unusual':
-            # Not a refusal to re-order.
-            old_order = None
+        # Unusual or damaged tables are the general 'cannot tell', not an old-order file (D-609).
+        if old_order == 'its tables are unusual' or old_order in DAMAGE_REASONS:
+            # Damage is named, but the file is not claimed to be in a good order on purpose.
+            damaged, old_order = old_order, None
+        # Not damaged.
+        else:
+            # Nothing to say.
+            damaged = None
     # Damaged tables give no opinion.
     except (ValueError, KeyError, IndexError, struct.error):
         # Not judged.
@@ -4566,6 +4573,10 @@ def layout_state(path):
     if problem:
         # The reason as the check words it.
         return 'spread', problem
+    # The tables contradict themselves or point outside the media data: nothing is claimed (D-609).
+    if damaged and damaged != 'its tables are unusual':
+        # Say why.
+        return 'cannot tell', f'the file could not be read well enough to judge its layout ({damaged})'
     # Index first, but the data cannot be re-ordered: said plainly, never "fine" (D-607).
     if old_order:
         # The file is kept as it is.

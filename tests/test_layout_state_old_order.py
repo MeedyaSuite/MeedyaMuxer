@@ -115,6 +115,30 @@ class OldOrderTests(unittest.TestCase):
         self.assertTrue(words.startswith(mp4_edits.OLD_ORDER_PREFIX), words)
         self.assertEqual((result.state, result.code), ('skipped', 'old order'))
 
+    # A file whose tables are damaged (a chunk outside the media data) is "cannot tell", never "left in its old order on purpose" (D-609).
+    def test_a_damaged_file_is_cannot_tell_not_old_order(self):
+        from unittest.mock import patch
+        copy = self.fresh(self.plain)
+        target = copy.with_name('front.mov')
+        self.assertTrue(mp4_edits.make_fast_start(copy, target))
+        with patch.object(mp4_edits, '_layout_verdict', return_value=(None, 'a chunk lies outside the media data')):
+            state, words = mp4_edits.layout_state(target)
+            result = layout_repair.repair(target, [].append)
+        self.assertEqual(state, 'cannot tell')
+        self.assertIn('a chunk lies outside the media data', words)
+        self.assertEqual((result.state, result.code), ('skipped', 'cannot tell'))
+
+    # The old-order skip says nothing about "nothing to fix" (subtitles may really be far from the picture) (D-609).
+    def test_the_old_order_skip_does_not_claim_nothing_to_fix(self):
+        copy = self.fresh(self.plain)
+        target = copy.with_name('front.mov')
+        from unittest.mock import patch
+        with patch.object(mp4_edits, 'SAMPLE_LIMIT', 1):
+            self.assertTrue(mp4_edits.make_fast_start(copy, target))
+            result = layout_repair.repair(target, [].append)
+        self.assertTrue(result.reason.startswith('left in its old order: '), result.reason)
+        self.assertNotIn('nothing to fix', result.reason)
+
 
 if __name__ == '__main__':
     unittest.main()

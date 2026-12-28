@@ -43004,7 +43004,11 @@ def run_layout_scan(files):
     free = []
     for disk in disks.values():
         try:
-            disk['free'] = shutil.disk_usage(disk['path']).free
+            usage = shutil.disk_usage(disk['path'])
+            disk['free'] = usage.free
+            # A drive that reports a total of 0 (some WebDAV drives) does not know its room: no figure is given (D-609).
+            if usage.total == 0:
+                continue
         except OSError:
             disk['free'] = 0
         free.append(disk)
@@ -43067,7 +43071,10 @@ def run_layout_job(files):
             else:
                 counts['failed'] += 1
                 reasons.append({'path': name, 'state': 'failed', 'reason': result.reason, 'code': result.code})
-                progress(f'{path.name}: could not fix: {result.reason}. The file was not changed.')
+                # "The file was not changed." only when the reason does not already say where the original is: after an error
+                # from a network drive the original may be hidden under another name, and the reason then says so (D-609).
+                progress(f'{path.name}: could not fix: {result.reason}.'
+                         + ('' if layout_repair.says_where_original_is(result.reason) else ' The file was not changed.'))
             done += weights[number]
             emit(done / total)
         number = len(files)

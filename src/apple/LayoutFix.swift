@@ -212,7 +212,7 @@ enum LayoutFix {
         }
         let other = scan.skipped + scan.cannotTell + scan.notSupported
         if other > 0 {
-            skips.append("\(files(other)) cannot be fixed (a link, a locked file, a folder that cannot be written to, a file that cannot be read, or a disk of a kind this action does not know) and will be left alone.")
+            skips.append("\(files(other)) cannot be fixed (a link, a locked file, a folder that cannot be written to, a file that cannot be read, a disk of a kind this action does not know, or a file whose data cannot be re-ordered and is left in its old order) and will be left alone.")
         }
         guard scan.needsFix > 0 else {
             // One file reads as a sentence about "the file", not "1 files".
@@ -263,6 +263,7 @@ enum LayoutFix {
         case "in use": return "in use"
         case "cannot tell": return "could not be read"
         case "not supported": return "not supported"
+        case "old order": return "left in its old order"
         default: return code
         }
     }
