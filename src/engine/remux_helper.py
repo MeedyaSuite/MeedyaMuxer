@@ -28614,10 +28614,12 @@ def speaker_filter(source, target, mode):
     old, new = speaker_layout(source), speaker_layout(target)
     # Channel counts.
     count, wanted = source.get('channels'), target.get('channels')
-    # Same count needs no change.
+    # A PCM track whose layout was restored from the source file is read by FFmpeg with its own guess, so the real layout is stated first (D-589).
+    relabel = f'channelmap=channel_layout={old},' if source.get('restored_layout') and old else ''
+    # Same count needs no speaker change; a restored label is still stated so the encoder and the comparison decode see the real speakers.
     if count == wanted:
-        # No filter.
-        return None
+        # The relabel alone, or no filter.
+        return relabel.rstrip(',') or None
     # 'keep' mode:
     if mode != 'mix':
         # Only adding speakers is placed this way.
@@ -28633,13 +28635,13 @@ def speaker_filter(source, target, mode):
             # Rewrite each source name as its position number.
             places = [(place, f'c{SPEAKERS[old].index(origin)}') for place, origin in places]
         # A pan filter that sends each source speaker to its place; others stay silent.
-        return f'pan={new}|' + '|'.join(f'{place}={origin}' for place, origin in places)
+        return f'{relabel}pan={new}|' + '|'.join(f'{place}={origin}' for place, origin in places)
     # 'mix' mode needs known layouts.
     if old not in SPEAKERS or new not in SPEAKERS:
         # Refuse.
         raise ValueError(f'The speaker layouts {old or count} and {new or wanted} cannot be mixed safely.')
     # For unnamed channels, first give them the layout names (channelmap).
-    named = f'channelmap=channel_layout={old},' if unnamed_surround(source) else ''
+    named = f'channelmap=channel_layout={old},' if unnamed_surround(source) else relabel
     # Down-mixing, or going to mono/stereo: resample with the target layout.
     if count > wanted or wanted <= 2:
         # The aresample option does the mixing.
@@ -31067,6 +31069,8 @@ def join_restore_pcm_layouts(result, pairs):
                 and written.get('channel_layout') in (None, 'unknown')):
             # Put the stated layout back.
             written['channel_layout'] = track['channel_layout']
+            # Mark that the layout lives only in this dict: the temporary Matroska file states nothing, so FFmpeg would guess it when decoding (D-589).
+            written['restored_layout'] = True
 
 
 # join_target_layout_is_guessed_right: True when a PCM track that states no speaker layout would still be played with the approved layout, because
@@ -31688,9 +31692,8 @@ PCM_UNSTATED_MEANS = {5: '5.0', 6: '5.1', 8: '7.1'}
 
 
 # join_signatures_agree: True when two track signatures are equal, or are PCM sound equal except for how the speakers are named (D-586): one side states
-# no layout and the other states the layout a player guesses for that many channels (5.0, 5.1, 7.1; R1 of the review of D-583), or both state
-# layouts from the same row of PCM_GUESSED_RIGHT_LAYOUTS (5.1 and 5.1(side), 5.0 and 5.0(side): the same channels in the same order). Never 7.1(wide),
-# 5.1(side) against unstated, or 3 and 4 channel layouts. Inputs: two signature dicts. Output: bool. No side effects.
+# no layout and the other states a layout from the row of PCM_GUESSED_RIGHT_LAYOUTS for 5, 6 or 8 channels (5.0, 5.0(side), 5.1, 5.1(side), 7.1; D-592), or both
+# state layouts from the same row (5.1 and 5.1(side), 5.0 and 5.0(side): the same channels in the same order). Never 7.1(wide) or 3 and 4 channel layouts. Inputs: two signature dicts. Output: bool. No side effects.
 def join_signatures_agree(actual, expected):
     # Equal signatures agree.
     if actual == expected:
@@ -31707,8 +31710,10 @@ def join_signatures_agree(actual, expected):
     if None not in pair:
         # Both in the one row for this channel count.
         return all(layout in PCM_GUESSED_RIGHT_LAYOUTS.get(actual.get('channels'), ()) for layout in pair)
-    # One side states nothing and the other states the layout a player guesses for this many channels (R1).
-    return any(none is None and stated == PCM_UNSTATED_MEANS.get(actual.get('channels')) for none, stated in (pair, pair[::-1]))
+    # One side states nothing and the other states a layout a player plays the same way as the one it guesses for this many channels: 5.0, 5.1 or 7.1, and also
+    # 5.0(side) and 5.1(side), the same speakers under another name that a Matroska file cannot state either (R1, D-592).
+    return any(none is None and actual.get('channels') in PCM_UNSTATED_MEANS and stated in PCM_GUESSED_RIGHT_LAYOUTS.get(actual.get('channels'), ())
+               for none, stated in (pair, pair[::-1]))
 
 
 # Match tracks across clips even if their container order is different.
@@ -31733,8 +31738,14 @@ def align_join_tracks(source, movie, baseline, quiet=False):
         matches = [track for track, actual in zip(tracks, signatures) if join_signatures_agree(actual, expected)]
         # Exactly one track says it in the very words of the wanted signature: that one, before any that only agrees (D-586).
         exact = [track for track, actual in zip(tracks, signatures) if actual == expected]
-        # One exact match settles it.
-        if len(matches) > 1 and len(exact) == 1:
+        # The track the person put in this slot when pairing (every track of a paired clip carries its slot number, which a conversion keeps).
+        placed = [track for track, actual in zip(tracks, signatures) if track.get('slot') == slot - 1 and join_signatures_agree(actual, expected)]
+        # A paired clip is in the order the person paired it: the track placed in this slot is the one, whatever another track says exactly (D-591).
+        if len(matches) > 1 and all('slot' in track for track in tracks) and len(placed) == 1:
+            # Take it.
+            matches = placed
+        # Only a clip nobody paired is matched by its exact words first.
+        elif len(matches) > 1 and len(exact) == 1:
             # Take it.
             matches = exact
         # Paired clips are already in output order, even when two tracks look alike.

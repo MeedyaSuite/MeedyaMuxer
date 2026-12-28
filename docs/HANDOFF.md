@@ -38,6 +38,9 @@ Note: this page is the b110 state. The older build-87 handoff text that `wip` (7
 - Step 3 (D-586, #736): PCM tracks naming the same speakers differently agree in a join (unstated or stated 5.0/5.1/7.1; 5.1 with 5.1(side); 5.0 with 5.0(side)); an exact match is taken first.
 - Step 4 (D-587, #740 b/c, #737): choices that always failed are no longer offered (same-size different speakers for PCM/FLAC/ALAC; a matched PCM clip MKV cannot label or with unstated 3/4 channels); PCM refusal names FLAC only where FLAC works. Left: unstated 5.1 PCM matched to a stated 5.1(side) clip is still offered then refused.
 - Step 5 (D-588, #740d): Mix between speakers FFmpeg's surround filter cannot upmix (53 pairs, measured on both FFmpeg builds) gives a plain sentence and is not offered.
+- Review fix S1 (D-589, #740): a converted PCM track whose layout was only restored in the plan (trimmed or paired MOV clips) is decoded with its real speakers (`channelmap` first), so the 3.0 centre and quad(side) surrounds no longer go silent. Not yet reviewed.
+- Review fix S2 (D-591, #736): tracks the person paired are matched by their slot; only an unpaired clip takes the exact match first (paired rows were crossed in MKV). Not yet reviewed.
+- Review fix S3 (D-592, #736/#737): PCM 5.1(side) and 5.0(side) agree with unstated PCM of the same size (an MKV states neither name), so the 14 joins that worked before are made again; 7.1(wide) still does not agree. Not yet reviewed.
 
 ## What each review round found and fixed (Opus, same company's AI)
 
