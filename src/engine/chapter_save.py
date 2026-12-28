@@ -173,12 +173,14 @@ def packet_digest(path, tools, keep_times=False):
     The hidden picture track of chapter pictures (FFmpeg lists it as a picture stream marked timed_thumbnails) is not
     part of the film: it is checked on its own by `verify_pictures`."""
     # Ask ffprobe (the media inspector) for each stream's index and whether it is flagged timed_thumbnails.
-    probe = subprocess.run([tools['ffprobe'], '-v', 'error', '-show_entries', 'stream=index,codec_name:stream_disposition=timed_thumbnails',
+    probe = subprocess.run([tools['ffprobe'], '-v', 'error', '-show_entries', 'stream=index,codec_name,codec_type:stream_disposition=timed_thumbnails',
                             '-of', 'json', str(path)], capture_output=True)
     # Stream numbers to leave out.
     skip = []
     # Uncompressed (PCM) sound streams of an MP4 or MOV: compared as one hash of all their bytes (D-601).
     whole = []
+    # The streams as listed (None when they could not be read).
+    streams = None
     # The JSON may be malformed.
     try:
         # The streams as listed.
@@ -194,33 +196,40 @@ def packet_digest(path, tools, keep_times=False):
     # Bad JSON or unexpected shape.
     except (ValueError, KeyError, TypeError):
         # Then nothing is skipped and no stream is hashed whole.
-        skip, whole = [], []
+        skip, whole, streams = [], [], None
     # PCM streams are left out of the packet lines and hashed whole below.
     skip = skip + whole
-    # Select all video, audio and subtitle streams ('?' means "if any"), then remove each skipped stream with a negative map
-    # ('-0:N').
-    maps = ['-map', '0:v?', '-map', '0:a?', '-map', '0:s?'] + [part for index in skip for part in ('-map', f'-0:{index}')]
-    # Start ffmpeg in copy mode writing framemd5 lines to standard output ('-' means stdout); '-nostdin' stops it reading the
-    # keyboard and the error stream is discarded. With keep_times (MP4 and MOV) '-copyts' keeps the times as stored: without it FFmpeg
-    # shifts every time by the whole file's start, and a copy that gains a hidden picture track starting at 0 would shift the film's
-    # times although the film's own packets are identical (a B-frame MP4 with no edit list was wrongly refused for this). The other
-    # routes rewrite the file with FFmpeg, which moves a late start to 0, so they must compare without it.
-    process = subprocess.Popen([tools['ffmpeg'], '-v', 'error', '-nostdin', *(['-copyts'] if keep_times else []), '-i', str(path), *maps, '-c', 'copy',
-                                '-f', 'framemd5', '-'], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    # Whether anything is left to list packets for (D-608): a picture, non-PCM sound or subtitle stream. With none left FFmpeg has
+    # nothing to write and fails ("Output file does not contain any stream"), as it did for a file whose only stream is PCM sound.
+    # When the stream list could not be read, FFmpeg is tried as before.
+    run = streams is None or any(item.get('codec_type') in ('video', 'audio', 'subtitle') and item['index'] not in skip
+                                 for item in streams)
     # The running hash.
     digest = hashlib.sha256()
-    # Read the lines as they arrive, closing the pipe afterwards.
-    with process.stdout:
-        # One packet per line.
-        for line in process.stdout:
-            # Lines starting with '#' are header comments that differ between files (file name, stream list), so they are skipped.
-            if not line.startswith(b'#'):
-                # Feed the packet line into the hash.
-                digest.update(line)
-    # Wait for ffmpeg to finish; a nonzero exit status means it failed.
-    if process.wait():
-        # Refuse: the check could not be done.
-        raise ValueError('The packets of the file could not be read to check the copy.')
+    # Only when there is something to list.
+    if run:
+        # Select all video, audio and subtitle streams ('?' means "if any"), then remove each skipped stream with a negative map
+        # ('-0:N').
+        maps = ['-map', '0:v?', '-map', '0:a?', '-map', '0:s?'] + [part for index in skip for part in ('-map', f'-0:{index}')]
+        # Start ffmpeg in copy mode writing framemd5 lines to standard output ('-' means stdout); '-nostdin' stops it reading the
+        # keyboard and the error stream is discarded. With keep_times (MP4 and MOV) '-copyts' keeps the times as stored: without it FFmpeg
+        # shifts every time by the whole file's start, and a copy that gains a hidden picture track starting at 0 would shift the film's
+        # times although the film's own packets are identical (a B-frame MP4 with no edit list was wrongly refused for this). The other
+        # routes rewrite the file with FFmpeg, which moves a late start to 0, so they must compare without it.
+        process = subprocess.Popen([tools['ffmpeg'], '-v', 'error', '-nostdin', *(['-copyts'] if keep_times else []), '-i', str(path), *maps, '-c', 'copy',
+                                    '-f', 'framemd5', '-'], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        # Read the lines as they arrive, closing the pipe afterwards.
+        with process.stdout:
+            # One packet per line.
+            for line in process.stdout:
+                # Lines starting with '#' are header comments that differ between files (file name, stream list), so they are skipped.
+                if not line.startswith(b'#'):
+                    # Feed the packet line into the hash.
+                    digest.update(line)
+        # Wait for ffmpeg to finish; a nonzero exit status means it failed.
+        if process.wait():
+            # Refuse: the check could not be done.
+            raise ValueError('The packets of the file could not be read to check the copy.')
     # Each PCM stream: one hash of all its bytes, whatever the packet boundaries (D-601).
     for index in whole:
         # Copy the stream's bytes to FFmpeg's hash muxer.
