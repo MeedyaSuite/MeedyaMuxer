@@ -28614,10 +28614,12 @@ def speaker_filter(source, target, mode):
     old, new = speaker_layout(source), speaker_layout(target)
     # Channel counts.
     count, wanted = source.get('channels'), target.get('channels')
-    # Same count needs no change.
+    # A PCM track whose layout was restored from the source file is read by FFmpeg with its own guess, so the real layout is stated first (D-589).
+    relabel = f'channelmap=channel_layout={old},' if source.get('restored_layout') and old else ''
+    # Same count needs no speaker change; a restored label is still stated so the encoder and the comparison decode see the real speakers.
     if count == wanted:
-        # No filter.
-        return None
+        # The relabel alone, or no filter.
+        return relabel.rstrip(',') or None
     # 'keep' mode:
     if mode != 'mix':
         # Only adding speakers is placed this way.
@@ -28633,13 +28635,13 @@ def speaker_filter(source, target, mode):
             # Rewrite each source name as its position number.
             places = [(place, f'c{SPEAKERS[old].index(origin)}') for place, origin in places]
         # A pan filter that sends each source speaker to its place; others stay silent.
-        return f'pan={new}|' + '|'.join(f'{place}={origin}' for place, origin in places)
+        return f'{relabel}pan={new}|' + '|'.join(f'{place}={origin}' for place, origin in places)
     # 'mix' mode needs known layouts.
     if old not in SPEAKERS or new not in SPEAKERS:
         # Refuse.
         raise ValueError(f'The speaker layouts {old or count} and {new or wanted} cannot be mixed safely.')
     # For unnamed channels, first give them the layout names (channelmap).
-    named = f'channelmap=channel_layout={old},' if unnamed_surround(source) else ''
+    named = f'channelmap=channel_layout={old},' if unnamed_surround(source) else relabel
     # Down-mixing, or going to mono/stereo: resample with the target layout.
     if count > wanted or wanted <= 2:
         # The aresample option does the mixing.
@@ -31067,6 +31069,8 @@ def join_restore_pcm_layouts(result, pairs):
                 and written.get('channel_layout') in (None, 'unknown')):
             # Put the stated layout back.
             written['channel_layout'] = track['channel_layout']
+            # Mark that the layout lives only in this dict: the temporary Matroska file states nothing, so FFmpeg would guess it when decoding (D-589).
+            written['restored_layout'] = True
 
 
 # join_target_layout_is_guessed_right: True when a PCM track that states no speaker layout would still be played with the approved layout, because

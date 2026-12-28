@@ -815,5 +815,88 @@ class UnsupportedUpmixTests(unittest.TestCase):
         self.assertTrue(Path(job['destination']).exists(), pick(lines, 'MEEDYA_JOIN_REFUSED='))
 
 
+def channel_levels(path, track=0):
+    """The level in dB (rounded) of each channel of sound track `track`, measured over one second after the first second: -120 means silent."""
+    import array
+    import math
+    count = [t for t in worker.join_probe(path)['streams'] if t['codec_type'] == 'audio'][track]['channels']
+    raw = subprocess.run([worker.tool('ffmpeg'), '-v', 'error', '-ss', '1', '-i', str(path), '-map', f'0:a:{track}', '-t', '1', '-f', 'f32le', '-c:a', 'pcm_f32le', '-'],
+                         capture_output=True, check=True).stdout
+    samples = array.array('f')
+    samples.frombytes(raw[:len(raw) // 4 * 4])
+    return [round(10 * math.log10(max(1e-12, sum(v * v for v in samples[c::count]) / max(1, len(samples[c::count]))))) for c in range(count)]
+
+
+@unittest.skipUnless(per_track.READY, 'FFmpeg with the needed encoders and mkvmerge are required')
+class ConvertedPcmKeepsEverySpeakerTests(unittest.TestCase):
+    """D-589: PCM from a trimmed or paired MOV clip, whose speaker layout only the plan knows, is converted with the real speakers: none goes silent."""
+
+    @classmethod
+    def setUpClass(cls):
+        folder = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(folder.cleanup)
+        cls.folder = Path(folder.name)
+        cls.film = make_tracks_clip(cls.folder / 'film.mkv', [('ac3', '5.1(side)', 6)], 6)
+        cls.film_pcm = make_tracks_clip(cls.folder / 'film-pcm.mov', [('pcm_s24le', '5.1(side)', 6)], 6)
+        cls.stereo = make_tracks_clip(cls.folder / 'film-stereo.mkv', [('ac3', 'stereo', 2)], 6)
+        cls.trims = [{'start': 1, 'end': 4}, {'start': 1, 'end': 4}]
+        cls.paired = {'layout': [{'type': 'audio', 'template': [0, 1], 'cells': [1, 1]}]}
+
+    def made(self, name, clips, extension, answer, trims=None, extra=None):
+        """Check then run the join with `answer`; the output path, or fails the test with the reason."""
+        out = self.folder / f'{name}{extension}'
+        job = {'sources': [str(c) for c in clips], 'destination': str(out), 'trims': trims or [{} for _ in clips], 'acceptDetailLoss': True, **(extra or {})}
+        checked = pick(printed_lines(worker.run_join_check, dict(job), self.folder), 'MEEDYA_JOIN_CHECK=')
+        option = next((o for o in (checked or {}).get('options') or [] if o and o['reference'] == answer), None)
+        self.assertIsNotNone(option, f'{name}{extension}: answer {answer} not offered: {checked}')
+        job.update(convertAudioTo=answer, acceptedLosses=sorted({i['id'] for i in checked['losses']} | {i['id'] for i in option['losses']}))
+        lines = printed_lines(worker.run_join_job, job, self.folder)
+        self.assertTrue(out.exists(), pick(lines, 'MEEDYA_JOIN_REFUSED='))
+        return out
+
+    def test_every_speaker_survives_trim_and_pairing_into_dolby_5_1(self):
+        """3.0 (centre) and quad(side) (surrounds) keep each speaker in its place in a 5.1(side) Dolby track, plain, trimmed and paired, in MOV and MKV."""
+        for layout, channels, active in (('3.0', 3, (0, 1, 2)), ('quad(side)', 4, (0, 1, 4, 5))):
+            clip = make_tracks_clip(self.folder / f'pcm-{layout[:4]}.mov', [('pcm_s24le', layout, channels)], 6)
+            for extension in ('.mov', '.mkv'):
+                for how, trims, extra in (('plain', None, None), ('trim', self.trims, None), ('pair', None, self.paired)):
+                    with self.subTest(layout=layout, extension=extension, how=how):
+                        out = self.made(f'{layout[:4]}-{how}', [clip, self.film], extension, 1, trims, extra)
+                        levels = channel_levels(out)
+                        for channel, level in enumerate(levels):
+                            self.assertTrue(level > -30 if channel in active else level < -60, (channel, levels))
+
+    def test_three_one_keeps_every_speaker_as_pcm_in_mov(self):
+        """3.1 PCM (trimmed and paired) matched to PCM 5.1(side) keeps front left, right, centre and the bass channel."""
+        clip = make_tracks_clip(self.folder / 'pcm-3.1.mov', [('pcm_s24le', '3.1', 4)], 6)
+        for how, trims, extra in (('plain', None, None), ('trim', self.trims, None), ('pair', None, self.paired)):
+            with self.subTest(how=how):
+                out = self.made(f'three-one-{how}', [clip, self.film_pcm], '.mov', worker.LOSSLESS_AUDIO, trims, extra)
+                levels = channel_levels(out)
+                self.assertTrue(all(level > -30 for level in levels[:4]) and all(level < -60 for level in levels[4:]), levels)
+
+    def test_the_centre_survives_a_downmix_and_an_upmix_of_a_trimmed_clip(self):
+        """3.0 PCM with Mix: trimmed and paired give the same levels as the untouched clip, to stereo and to 5.1."""
+        clip = make_tracks_clip(self.folder / 'pcm-mix.mov', [('pcm_s24le', '3.0', 3)], 6)
+        for name, film in (('down', self.stereo), ('up', self.film)):
+            plain = channel_levels(self.made(f'mix-{name}-plain', [clip, film], '.mkv', 1, None, {'speakers': 'mix'}))
+            for how, trims, extra in (('trim', self.trims, None), ('pair', None, self.paired)):
+                with self.subTest(film=name, how=how):
+                    levels = channel_levels(self.made(f'mix-{name}-{how}', [clip, film], '.mkv', 1, trims, dict(extra or {}, speakers='mix')))
+                    self.assertTrue(all(abs(a - b) <= 1 for a, b in zip(levels, plain)), (levels, plain))
+
+    def test_the_filter_states_a_restored_layout(self):
+        """speaker_filter names the real speakers first for a track whose layout was restored, for keep, mix and an equal count; other tracks are untouched."""
+        track = {'codec_type': 'audio', 'codec_name': 'pcm_s24le', 'channels': 3, 'channel_layout': '3.0', 'restored_layout': True}
+        plain = dict(track)
+        del plain['restored_layout']
+        five = {'codec_type': 'audio', 'codec_name': 'ac3', 'channels': 6, 'channel_layout': '5.1(side)'}
+        self.assertTrue(worker.speaker_filter(track, five, 'keep').startswith('channelmap=channel_layout=3.0,pan='))
+        self.assertTrue(worker.speaker_filter(track, five, 'mix').startswith('channelmap=channel_layout=3.0,'))
+        self.assertEqual(worker.speaker_filter(track, dict(five, channels=3, channel_layout='3.0'), 'keep'), 'channelmap=channel_layout=3.0')
+        self.assertIsNone(worker.speaker_filter(plain, dict(five, channels=3, channel_layout='3.0'), 'keep'))
+        self.assertTrue(worker.speaker_filter(plain, five, 'keep').startswith('pan='))
+
+
 if __name__ == '__main__':
     unittest.main()
