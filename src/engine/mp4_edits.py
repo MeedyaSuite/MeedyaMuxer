@@ -4466,6 +4466,10 @@ def layout_problem(path):
         return None
 
 
+# The start of the words layout_state gives for a file whose data cannot be re-ordered (D-607).
+OLD_ORDER_PREFIX = 'left in its old order: '
+
+
 # Judge the layout of a file on disk for the "Fix streaming layout" action (D-596). Output: (state, words). State is one of
 # 'fine' (index first and the data of every track in playing order), 'index at end' (a player must fetch the end of the file
 # first), 'spread' (index first but a track's data lies far from the picture it belongs to, or the file holds unused space),
@@ -4530,6 +4534,13 @@ def layout_state(path):
             return 'not supported', 'the file has no media samples'
         # The reason, or None.
         problem = _layout_problem(boxes, body) if judged else None
+        # Why the data cannot be put in playing order, when it cannot (trimmed uncompressed sound D-605, too many units D-602/D-604,
+        # a large unused part): such a file is left in its old order, so it must not be called "fine" (D-607).
+        old_order = _layout_verdict(boxes, body)[1]
+        # Unusual tables are the general 'cannot tell', not an old-order file.
+        if old_order == 'its tables are unusual':
+            # Not a refusal to re-order.
+            old_order = None
     # Damaged tables give no opinion.
     except (ValueError, KeyError, IndexError, struct.error):
         # Not judged.
@@ -4542,6 +4553,10 @@ def layout_state(path):
     if problem:
         # The reason as the check words it.
         return 'spread', problem
+    # Index first, but the data cannot be re-ordered: said plainly, never "fine" (D-607).
+    if old_order:
+        # The file is kept as it is.
+        return 'not supported', OLD_ORDER_PREFIX + old_order
     # The tables could not be read, so nothing is claimed.
     if not judged:
         # Say so.

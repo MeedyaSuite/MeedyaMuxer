@@ -316,6 +316,22 @@ def copy_creation_date(source, target):
     return _creation_date(target) == wanted
 
 
+# Whether a judged layout counts as repaired: fine, not judgeable or kept in its old order (D-605, D-607), the last two with the
+# index in front (the best that can be done for such a file). Inputs: the state and words of layout_state and the file's path.
+def _good_enough(state, words, path):
+    """True when the layout is fine, or is as good as this file can get."""
+    # Fine.
+    if state == 'fine':
+        # Done.
+        return True
+    # Not judgeable, or kept in its old order: the index must be in front.
+    if state == 'cannot tell' or (state == 'not supported' and words.startswith(mp4_edits.OLD_ORDER_PREFIX)):
+        # The index place decides.
+        return mp4_edits.index_place(path) == 'front'
+    # Anything else.
+    return False
+
+
 # What a person is told was wrong, from the judged words. Input: the state and the words of mp4_edits.layout_state. Output: a
 # short phrase for the Run Log ("subtitle data was far from the picture").
 def _problem_phrase(state, words):
@@ -376,6 +392,10 @@ def _repair_claimed(path, say, update_progress, free_bytes):
     if state == 'fine':
         # Left as it is.
         return Result('fine', words, 'fine')
+    # Index first but the data cannot be put in playing order (trimmed uncompressed sound, too many units): left as it is, said plainly.
+    if state == 'not supported' and words.startswith(mp4_edits.OLD_ORDER_PREFIX):
+        # Skipped, not fixed and not failed.
+        return Result('skipped', f'{words}; nothing to fix', 'old order')
     # The code cannot judge it, so it claims nothing and changes nothing.
     if state == 'cannot tell':
         # Left alone.
@@ -429,7 +449,7 @@ def _repair_claimed(path, say, update_progress, free_bytes):
             # it can leave the problem where it was.
             after, after_words = mp4_edits.layout_state(staged)
             # Fine, or not judgeable but with the index in front.
-            if not (after == 'fine' or (after == 'cannot tell' and mp4_edits.index_place(staged) == 'front')):
+            if not _good_enough(after, after_words, staged):
                 # Discard it.
                 return Result('failed', f'the repaired copy was not good enough ({after_words})', 'not repaired')
             # Dates, permissions and tags.
@@ -575,7 +595,7 @@ def _swap_on_network(path, staged, expected, say):
             # Judge it again.
             again, again_words = mp4_edits.layout_state(path)
             # Fine, or not judgeable but with the index in front (the same test as before the swap).
-            if not (again == 'fine' or (again == 'cannot tell' and mp4_edits.index_place(path) == 'front')):
+            if not _good_enough(again, again_words, path):
                 # Not what was checked.
                 problem = f'it does not read as fixed ({again_words})'
     # Any fault reading it back counts as a failed check.

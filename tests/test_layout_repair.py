@@ -69,7 +69,7 @@ class LayoutStateTests(unittest.TestCase):
 
     # Index first, tables the code cannot read: not called fine.
     def test_unreadable_tables_are_cannot_tell(self):
-        with patch.object(mp4_edits, '_layout_tracks', side_effect=ValueError('unusual')):
+        with patch.object(mp4_edits, '_layout_tracks', side_effect=struct.error('unusual')):
             self.assertEqual(mp4_edits.layout_state(self.files.fine)[0], 'cannot tell')
 
     # Fragmented files are not supported.
@@ -153,7 +153,7 @@ class RepairTests(unittest.TestCase):
     # A file the code cannot judge is left alone and not called fine.
     def test_a_file_that_cannot_be_judged_is_skipped_not_fine(self):
         path = self.files.copy(self.files.fine)
-        with patch.object(mp4_edits, '_layout_tracks', side_effect=ValueError('unusual')):
+        with patch.object(mp4_edits, '_layout_tracks', side_effect=struct.error('unusual')):
             result = layout_repair.repair(path, self.said.append)
         self.assertEqual((result.state, result.code), ('skipped', 'cannot tell'))
 
