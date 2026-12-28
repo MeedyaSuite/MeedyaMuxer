@@ -50,6 +50,10 @@ PACKAGES = {'.app', '.photoslibrary', '.fcpbundle', '.imovielibrary', '.tvlibrar
 WORKING_NAMES = ('.meedya-', '.mm-')
 
 
+# The file the last repair() swapped in (a Stop waits for the swap, so the caller can tell a file was fixed just before it stopped).
+SWAPPED = {'path': None}
+
+
 # What happened to one file. state: 'fixed', 'fine', 'skipped' or 'failed'. reason: plain words without a final full stop.
 # code: a short name for the kind of skip or failure ('link', 'hidden', 'type', 'hard link', 'locked', 'not writable',
 # 'cloud only', 'cloud folder', 'in use', 'cannot tell', 'not supported', 'missing', 'no room', ...), '' when none.
@@ -257,6 +261,8 @@ def _repair_claimed(path, say, update_progress, free_bytes):
             with job_control.unstoppable():
                 # One atomic rename over the original.
                 os.replace(staged, path)
+                # Note it for a caller that is stopped right after.
+                SWAPPED['path'] = str(path)
                 # Make the rename durable.
                 try:
                     # Flush the folder entry.

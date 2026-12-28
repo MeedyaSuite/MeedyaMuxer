@@ -237,6 +237,10 @@ import properties_read
 # web_optimised: puts the movie index of a new MP4, M4A or MOV in front of its media data when that setting is on
 # (D-116).
 import web_optimised
+# layout_repair: the "Fix streaming layout" action, which repairs existing MP4, M4V, M4A and MOV files in place (D-596).
+import layout_repair
+# damaged_input: the exception classes that mean "the input file is damaged".
+import damaged_input
 # safe_xml: reads XML from a media file without letting the file define its own entities.
 import safe_xml
 # two_view_copy puts back and checks the picture descriptions of 3D video with two views in a whole copy by macOS (D-287, #444).
@@ -42387,6 +42391,177 @@ def save_chapters(job, tools):
     return {'saved': str(source), 'revision': chapter_save.revision(source)}
 
 
+# ---- Fix streaming layout (D-596): --layout-scan and --fix-layout ----
+# What the current --fix-layout run has done so far, for the Stop sentence: files fixed, and whether the file in progress had
+# already been swapped in when the stop took effect.
+LAYOUT_RUN = {'fixed': 0, 'swapped': False}
+
+
+# Read the list of files the app sent for the two layout commands: {"files": [path, ...]} in the settings' metadataEdits text
+# (never on the command line, so a long list cannot overflow it). Input: the settings dict. Output: a list of paths (text).
+# A request that cannot be read prints one plain "Layout: ..." line on standard error and exits 1.
+def layout_files(settings):
+    # The request must be JSON holding a list of non-empty texts.
+    try:
+        request = json.loads(settings['metadataEdits'])
+        files = request['files']
+        if not isinstance(files, list) or not all(isinstance(item, str) and item for item in files):
+            raise ValueError('files')
+    except (KeyError, TypeError, ValueError):
+        print('Layout: the list of files could not be read.', file=sys.stderr, flush=True)
+        raise SystemExit(1)
+    return files
+
+
+# One file's size in bytes, 0 when it cannot be looked at (the file itself is not followed and never opened).
+def layout_size(path):
+    try:
+        return os.lstat(path).st_size
+    except OSError:
+        return 0
+
+
+# --layout-scan: judge every file the app sent and say what a fix would do. Input: the list of paths. Output: one
+# MEEDYA_LAYOUT_SCAN=<run token>:<json> line {files: [{path, state, code, words, bytes}], fine, needsFix, cannotTell, notSupported,
+# skipped, hardLinked, cloudOnly: {count, bytes}, inCloudFolder: {count, bytes}, largestNeeded, free: [{path, free, needed,
+# largest}]}. State is fine, index at end, spread, cannot tell, not supported or skipped. Writes nothing, starts no Run Log, and
+# never opens a cloud placeholder, so nothing is downloaded.
+def run_layout_scan(files):
+    # The per-file facts and the totals.
+    items = []
+    facts = {'fine': 0, 'needsFix': 0, 'cannotTell': 0, 'notSupported': 0, 'skipped': 0, 'hardLinked': 0,
+             'cloudOnly': {'count': 0, 'bytes': 0}, 'inCloudFolder': {'count': 0, 'bytes': 0}, 'largestNeeded': 0}
+    # What each disk would need: {device: {path, needed, largest}}.
+    disks = {}
+    for name in files:
+        size = layout_size(name)
+        item = {'path': name, 'bytes': size}
+        refused = layout_repair.refusal(name)
+        if refused:
+            code, words = refused
+            item.update(state='skipped', code=code, words=words)
+            if code == 'cloud only':
+                facts['cloudOnly']['count'] += 1
+                facts['cloudOnly']['bytes'] += size
+            elif code == 'cloud folder':
+                facts['inCloudFolder']['count'] += 1
+                facts['inCloudFolder']['bytes'] += size
+            elif code == 'hard link':
+                facts['hardLinked'] += 1
+            else:
+                facts['skipped'] += 1
+        else:
+            try:
+                state, words = mp4_edits.layout_state(name)
+            except (ValueError, OSError, *damaged_input.DAMAGE):
+                state, words = 'cannot tell', 'the file could not be read'
+            item.update(state=state, words=words)
+            if state == 'fine':
+                facts['fine'] += 1
+            elif state in ('index at end', 'spread'):
+                facts['needsFix'] += 1
+                facts['largestNeeded'] = max(facts['largestNeeded'], size)
+                try:
+                    disk = disks.setdefault(os.stat(Path(name).parent).st_dev, {'path': str(Path(name).parent), 'needed': 0, 'largest': 0})
+                    disk['needed'] += size
+                    disk['largest'] = max(disk['largest'], size)
+                except OSError:
+                    pass
+            elif state == 'cannot tell':
+                facts['cannotTell'] += 1
+            else:
+                facts['notSupported'] += 1
+        items.append(item)
+    # Free space of each disk that holds a file that needs fixing.
+    free = []
+    for disk in disks.values():
+        try:
+            disk['free'] = shutil.disk_usage(disk['path']).free
+        except OSError:
+            disk['free'] = 0
+        free.append(disk)
+    print('MEEDYA_LAYOUT_SCAN=' + (f'{RUN_TOKEN}:' if RUN_TOKEN else '') + json.dumps(dict(facts, files=items, free=free)), flush=True)
+
+
+# --fix-layout: repair each file the app sent, one at a time, in the order given (D-596). Input: the list of paths. Output: one
+# Run Log line per file, MEEDYA_PROGRESS lines weighted by file size, one MEEDYA_LAYOUT_RESULT=<run token>:<json> line {fixed, fine,
+# skipped, failed, notReached, stopped, reasons: [{path, state, reason, code}]} and a MEEDYA_RUN_SUMMARY line. One bad file never ends
+# the run; the exit status is 1 only when nothing was fixed and at least one file failed. A Stop discards the copy of the file in
+# progress, keeps the finished files, prints the result line and lets the Stop go on (Cancelled).
+def run_layout_job(files):
+    # The Run Log (a layout run has its own kind of file name).
+    log_path, handler = start_run_log('layout')
+    started = time.monotonic()
+    counts = {'fixed': 0, 'fine': 0, 'skipped': 0, 'failed': 0}
+    reasons, fixed_paths = [], []
+    LAYOUT_RUN.update(fixed=0, swapped=False)
+    layout_repair.SWAPPED['path'] = None
+    # The sizes weigh the progress; a file that cannot be looked at counts as one byte so the bar still moves.
+    weights = [max(1, layout_size(name)) for name in files]
+    total = sum(weights) or 1
+    reached = [0.0]
+    number = 0
+
+    # Print the overall progress when it moved by a thousandth.
+    def emit(value):
+        value = min(1.0, max(value, reached[0]))
+        if value - reached[0] >= 0.001 or value >= 1.0 and reached[0] < 1.0:
+            reached[0] = value
+            print(f'MEEDYA_PROGRESS={value:.3f}', flush=True)
+
+    # Print the result line.
+    def finish(stopped):
+        data = dict(counts, notReached=len(files) - number if stopped else 0, stopped=stopped, reasons=reasons)
+        print('MEEDYA_LAYOUT_RESULT=' + (f'{RUN_TOKEN}:' if RUN_TOKEN else '') + json.dumps(data), flush=True)
+    try:
+        progress(f'Run log: {log_path}')
+        progress(f'Fix streaming layout: {len(files)} file{"" if len(files) == 1 else "s"}. Files that are only in the cloud, '
+                 'and files in a synced cloud folder, are skipped in this version.')
+        done = 0
+        for number, name in enumerate(files):
+            path = Path(name)
+            result = layout_repair.repair(path, progress, lambda fraction, before=done, weight=weights[number]: emit((before + fraction * weight) / total))
+            if result.state == 'fixed':
+                counts['fixed'] += 1
+                LAYOUT_RUN['fixed'] += 1
+                fixed_paths.append(path)
+                progress(f'{path.name}: fixed ({result.reason}).')
+            elif result.state == 'fine':
+                counts['fine'] += 1
+                progress(f'{path.name}: already fine, not changed')
+            elif result.state == 'skipped':
+                counts['skipped'] += 1
+                reasons.append({'path': name, 'state': 'skipped', 'reason': result.reason, 'code': result.code})
+                progress(f'{path.name}: {result.reason}')
+            else:
+                counts['failed'] += 1
+                reasons.append({'path': name, 'state': 'failed', 'reason': result.reason, 'code': result.code})
+                progress(f'{path.name}: could not fix: {result.reason}. The file was not changed.')
+            done += weights[number]
+            emit(done / total)
+        number = len(files)
+        nothing = counts['fixed'] == 0 and counts['failed'] > 0
+        progress(f'Finished: {counts["fixed"]} fixed, {counts["fine"]} already fine, {counts["skipped"]} skipped, {counts["failed"]} could not be fixed.')
+        emit(1.0)
+        finish(False)
+        print(run_summary_line('layout', time.monotonic() - started,
+                               RuntimeError('No file could be fixed.') if nothing else None, fixed_paths), flush=True)
+        if nothing:
+            raise SystemExit(1)
+    # A Stop: the copy in progress was discarded by repair (its working folder is removed); finished files stay fixed.
+    except job_control.Cancelled:
+        # The Stop may have arrived just after the swap, which a Stop never interrupts: that file is fixed.
+        if number < len(files) and layout_repair.SWAPPED['path'] == str(files[number]):
+            counts['fixed'] += 1
+            LAYOUT_RUN['fixed'] += 1
+            LAYOUT_RUN['swapped'] = True
+            number += 1
+        finish(True)
+        raise
+    finally:
+        close_run_log(handler)
+
+
 # The commands the user can stop. dispatch() switches stop handling on for them and the end of the program winds it down.
 # One list for both places, so a command can never be switched on and then not wound down.
 # --list-disc and --check-disc-path are here too: a stop must let the disc image go (the finally in
@@ -42394,7 +42569,7 @@ def save_chapters(job, tools):
 STOPPABLE_COMMANDS = (['--job'], ['--join'], ['--save-disc'], ['--join-check'], ['--auro-detect'], ['--save-chapters'],
                       ['--metadata-edit'], ['--metadata-lookup'], ['--disc-scene-pictures'],
                       ['--list-disc'], ['--check-disc-path'], ['--queue-inspect'], ['--catalog-search'], ['--catalog-detail'],
-                      ['--catalog-picture'], ['--catalog-save'], ['--cover-read'])
+                      ['--catalog-picture'], ['--catalog-save'], ['--cover-read'], ['--layout-scan'], ['--fix-layout'])
 
 
 # Hold this command's claims (D-326) while it runs. wanted is a list of (path, role) pairs; a path that is missing or not
@@ -42693,6 +42868,15 @@ def dispatch():
         info = queue_inspection(listed_in_time(sys.argv[2]), sys.argv[2])
         # --queue-inspect prints everything; --inspect prints only the capabilities part.
         print(json.dumps(info if sys.argv[1] == '--queue-inspect' else info['capabilities']))
+    # --layout-scan and --fix-layout: Fix streaming layout (D-596). The files come in the settings' metadataEdits, never on the command line.
+    elif sys.argv[1:] in (['--layout-scan'], ['--fix-layout']):
+        # The list, or a plain refusal.
+        layout_list = layout_files(settings)
+        # Looking claims nothing and writes nothing; the fix claims each file as it reaches it (layout_repair.repair).
+        if sys.argv[1] == '--layout-scan':
+            run_layout_scan(layout_list)
+        else:
+            run_layout_job(layout_list)
     else:
         # No known command: start the interactive remux (main), with the file path if one was given.
         path = sys.argv[1] if len(sys.argv) > 1 else None
@@ -42704,6 +42888,20 @@ def dispatch():
 # The sentence printed when a stop has been carried out (no input). A finished package that was already in place when a waiting
 # stop was carried out stays, so the sentence names it; otherwise nothing was written and it says so. Output: the text.
 def stopped_message():
+    # A Fix streaming layout run keeps the files it finished and discards the copy in progress.
+    if sys.argv[1:2] == ['--fix-layout']:
+        # Files already fixed.
+        fixed = LAYOUT_RUN['fixed']
+        # What stays fixed.
+        kept = (f'{fixed} file{" was" if fixed == 1 else "s were"} already fixed and stay{"s" if fixed == 1 else ""} fixed.'
+                if fixed else 'No file had been fixed yet.')
+        # The file in progress.
+        return f'Stopped at your request. {kept} ' + ('The file in progress was fixed before the stop took effect.'
+                                                      if LAYOUT_RUN['swapped'] else 'The file in progress was not changed.')
+    # A scan writes nothing.
+    if sys.argv[1:2] == ['--layout-scan']:
+        # Say so.
+        return 'Stopped at your request. Nothing was changed.'
     # The path a finished save recorded, or None.
     saved = job_control.saved_path()
     # Something finished exists: say what, so the person is not told it is missing.

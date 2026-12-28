@@ -8,6 +8,7 @@ and compares every field with what the worker sent. A second test fails when the
 A failure here means the app would misread, or ignore, something the worker says."""
 import io
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -112,6 +113,34 @@ class FieldListsDoNotDrift(unittest.TestCase):
         block = block[:block.index('\n        }')]
         app_keys = set(re.findall(r'^\s+let (\w+):', block, re.M))
         self.assertEqual(app_keys, worker_keys, f'only in the app: {app_keys - worker_keys}; only in the worker: {worker_keys - app_keys}')
+
+
+import layout_repair_fixtures as layout_fixtures
+
+
+@unittest.skipUnless(layout_fixtures.READY, 'FFmpeg with x264 is needed')
+class LayoutLinesFormat(unittest.TestCase):
+    """The two Fix streaming layout lines (D-596): the token in front, and exactly the fields the app's reader will decode.
+    The Swift reader is added with the app side of the feature; this pins what it must read."""
+
+    def test_the_scan_and_result_lines_have_the_agreed_token_and_fields(self):
+        files = layout_fixtures.Files()
+        self.addCleanup(files.close)
+        home = tempfile.mkdtemp(dir=files.root)
+        bad, fine = files.copy(files.tail), files.copy(files.fine)
+        with patch.dict(os.environ, {'HOME': home}):
+            scan_text = run_worker(worker.run_layout_scan, [str(bad), str(fine)], TOKEN)
+            job_text = run_worker(worker.run_layout_job, [str(bad), str(fine)], TOKEN)
+        scan = json.loads(line_with(scan_text, f'MEEDYA_LAYOUT_SCAN={TOKEN}:')[len(f'MEEDYA_LAYOUT_SCAN={TOKEN}:'):])
+        self.assertEqual(set(scan), {'files', 'fine', 'needsFix', 'cannotTell', 'notSupported', 'skipped', 'hardLinked', 'cloudOnly',
+                                     'inCloudFolder', 'largestNeeded', 'free'})
+        self.assertEqual(set(scan['files'][0]), {'path', 'state', 'words', 'bytes'})
+        self.assertEqual(set(scan['cloudOnly']), {'count', 'bytes'})
+        self.assertEqual(set(scan['free'][0]), {'path', 'needed', 'largest', 'free'})
+        result = json.loads(line_with(job_text, f'MEEDYA_LAYOUT_RESULT={TOKEN}:')[len(f'MEEDYA_LAYOUT_RESULT={TOKEN}:'):])
+        self.assertEqual(set(result), {'fixed', 'fine', 'skipped', 'failed', 'notReached', 'stopped', 'reasons'})
+        self.assertEqual((result['fixed'], result['fine']), (1, 1))
+        self.assertTrue(line_with(job_text, f'MEEDYA_RUN_SUMMARY={TOKEN}:'))
 
 
 if __name__ == '__main__':
