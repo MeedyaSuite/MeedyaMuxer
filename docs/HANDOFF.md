@@ -4,6 +4,12 @@ Written 27 December 2026, evening. "Reported" means an earlier session said so a
 
 Note: this page is the b110 state. The older build-87 handoff text that `wip` (7adea2b1) carried was superseded and dropped in the consolidation merge (branch `consolidate-b110`).
 
+## After build 114 (29 December 2026)
+
+- Merged: #573 and #759/#762 into `alpha`; #760/#763 into `beta`; #761/#764 into `release-candidate`; #746 into `main`. `wip` has the same CodeQL 4.39.7 update and false-alarm entries.
+- Open: #765 (the backport workflow failed to start, so fixes merged into `main` are not copied to other branches).
+- CodeQL's Swift analysis cannot fully run on this Mac (macOS 27): its extractor is Intel-only, so SwiftUI macros fail under it, and native compiling is not seen by it. Use GitHub's run for it. A run that "succeeds" locally may have analysed almost nothing: count the files.
+
 ## Build 114 (29 December 2026): made, notarised, NOT yet verified
 
 Branch `b114-build-final` (from `34e07ef4` on `wip`, plus the `app_build=114` commit). Version 0.38.0, build 114. Normal app, private Plus app and DMG all Developer ID signed, notarised (Accepted) and stapled; Gatekeeper accepts them. Nothing published, tagged or released.
