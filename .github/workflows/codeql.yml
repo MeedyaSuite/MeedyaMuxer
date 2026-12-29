@@ -57,13 +57,13 @@ jobs:
         with:
           persist-credentials: false
       - name: Initialize CodeQL
-        uses: github/codeql-action/init@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
+        uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         with:
           languages: ${{ matrix.language }}
           build-mode: none
           queries: security-and-quality
       - name: Analyze
-        uses: github/codeql-action/analyze@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
+        uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         with:
           category: "/language:${{ matrix.language }}"
 
@@ -82,35 +82,34 @@ jobs:
         with:
           persist-credentials: false
       - name: Initialize CodeQL
-        uses: github/codeql-action/init@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
+        uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         with:
           languages: swift
           build-mode: manual
           queries: security-and-quality
       # Swift needs a real build so CodeQL can watch the compiler. The app is
-      # built with swiftc by BuildApp.command (no Xcode project), and src/
-      # holds several separate programs, so the files cannot be compiled as one.
-      # This compiles the main app and the helpers below, copied from
-      # BuildApp.command; the results are thrown away. If BuildApp.command's
-      # file list changes, update the list here too (otherwise CodeQL simply
-      # scans a little less, it does not fail).
+      # built with swiftc by BuildApp.command (no Xcode project). The file list
+      # is read from BuildApp.command itself (the same way
+      # tests/real_app_compile_check.zsh does), so it cannot drift; only the
+      # output is redirected to a throw-away folder. The sources are in src on this branch.
       - name: Build the Swift sources
+        shell: zsh {0}
         run: |
+          set -e
           out="$RUNNER_TEMP/codeql-build"
-          mkdir -p "$out"
-          cd src
-          xcrun swiftc -parse-as-library -swift-version 5 -o "$out/MeedyaMuxer" \
-            MacRemuxHelperApp.swift CatalogSettings.swift LanguageSuggestionField.swift CatalogChoices.swift \
-            AppIdentity.swift TrimPlayer.swift HelpGuide.swift LossNotice.swift CompanionPlans.swift \
-            ChapterModel.swift ChapterPlayer.swift ChapterEditor.swift ChapterPictures.swift ResizableSheet.swift \
-            SettingsStore.swift PaneSplit.swift InstallPlace.swift OutputName.swift OutputNameViews.swift \
-            ProgressEstimate.swift ProgressViews.swift OutputPump.swift WorkerText.swift CompletionAction.swift \
-            PropertiesModel.swift PropertiesView.swift PropertiesReading.swift FormatBadge.swift \
-            PropertiesTextView.swift SettingsLayout.swift MainWindowLayout.swift
-          xcrun swiftc -swift-version 5 -o "$out/TrashOriginal" TrashOriginal.swift
-          xcrun swiftc -parse-as-library -swift-version 5 -o "$out/AppleAudioCopy" AppleAudioCopy.swift
-          xcrun swiftc -parse-as-library -swift-version 5 -o "$out/ImagePrepare" image_prepare.swift
+          mkdir -p "$out/cache"
+          apple_src="$PWD/src"
+          sources="$apple_src"
+          scratch="$out"
+          live_app_flags=()
+          start=$(/usr/bin/awk '/xcrun swiftc -parse-as-library/ {s=NR} /MacOS\/MeedyaMuxer"$/ && s {print s; exit}' BuildApp.command)
+          [[ -n "$start" ]] || { echo "could not find the app compile in BuildApp.command"; exit 2; }
+          cmd=$(sed -n "$start,$((start+3))p" BuildApp.command | sed "s#-o \"\$bundle/Contents/MacOS/MeedyaMuxer\"#-o $out/MeedyaMuxer#" | tr -d '\\' | tr '\n' ' ')
+          eval "$cmd"
+          xcrun swiftc -swift-version 5 -o "$out/TrashOriginal" "$apple_src/TrashOriginal.swift"
+          xcrun swiftc -parse-as-library -swift-version 5 -o "$out/AppleAudioCopy" "$apple_src/AppleAudioCopy.swift"
+          xcrun swiftc -parse-as-library -swift-version 5 -o "$out/ImagePrepare" "$apple_src/image_prepare.swift"
       - name: Analyze
-        uses: github/codeql-action/analyze@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
+        uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         with:
           category: "/language:swift"
