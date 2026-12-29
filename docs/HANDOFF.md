@@ -4,6 +4,14 @@ Written 27 December 2026, evening. "Reported" means an earlier session said so a
 
 Note: this page is the b110 state. The older build-87 handoff text that `wip` (7adea2b1) carried was superseded and dropped in the consolidation merge (branch `consolidate-b110`).
 
+## Build 114 (29 December 2026): made, notarised, NOT yet verified
+
+Branch `b114-build-final` (from `34e07ef4` on `wip`, plus the `app_build=114` commit). Version 0.38.0, build 114. Normal app, private Plus app and DMG all Developer ID signed, notarised (Accepted) and stapled; Gatekeeper accepts them. Nothing published, tagged or released.
+
+Same app code as build 113: only `.gitignore` and `.gitleaksignore` differ.
+
+Not verified (same list as build 113): the full test suite (NOT re-run since the 4 stale tests were fixed), real Plex/TV playback, QuickTime, a real NAS, the app's windows, and the Codex cross-review.
+
 ## Build 113 (29 December 2026): made, notarised, NOT yet verified
 
 Branch `b113-build-final` (from `f637c74e`, plus the `app_build=113` commit). Version 0.38.0, build 113. Normal app, private Plus app and DMG all Developer ID signed, notarised (Accepted) and stapled; Gatekeeper accepts them. Nothing published, tagged or released.
