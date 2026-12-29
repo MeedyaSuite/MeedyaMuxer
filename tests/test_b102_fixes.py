@@ -24,7 +24,8 @@ class DiscSavedReachesTheApp(unittest.TestCase):
         self.assertIn('discSaved?.path ?? job.folder', block)
         self.assertIn('"Saved as " + savedName', block)
         self.assertIn('discSaved?.note', block)
-        self.assertIn('savedPath: savedPath', block)
+        self.assertIn('savedPath: layoutNote == nil ? savedPath : nil', block)  # a layout fix saves no new file (D-596)
+        self.assertIn('savedPathForSummary = layoutNote == nil ? savedPath : nil', block)
 
 
 class QueueAndUndoFixes(unittest.TestCase):

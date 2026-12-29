@@ -89,7 +89,8 @@ struct LayoutFixSheet: View {
             }
         }
         .padding(20)
-        .frame(minWidth: 460, idealWidth: 520)
+        // Resizable with a remembered size, as every sheet is (D-136); the old fixed minimum of 460 wide is kept.
+        .resizableSheet(minWidth: 460, minHeight: 280, idealWidth: 520, idealHeight: 380, autosaveName: "layoutFix")
     }
 
     /// The button row: Cancel (or Done), and for a question the two ways to go on.

@@ -54,6 +54,7 @@ SHEETS = {
     'UseForOtherFilesSheet': 'useForOtherFiles',
     'CatalogQuestionSheet': 'catalogQuestion',
     'JoinReviewSheet': 'joinReview',
+    'LayoutFixSheet': 'layoutFix',
     'DiscSheet': 'discSheet',
 }
 
@@ -133,7 +134,7 @@ def find_sheet_views(text, where='source'):
     # The names found, in the order the sheets appear.
     views = []
     # Every place the text calls .sheet( (the dot and bracket are escaped in the regex).
-    for found in re.finditer(r'\.sheet\(', text):
+    for found in re.finditer(r'(?<![A-Za-z0-9_])\.sheet\(', text):  # not a method such as LayoutFix.sheet(scan)
         # Skip to the closing bracket of the call, counting brackets, so a binding such as $a[0] does not end it early.
         depth, index = 1, found.end()
         # Walk forward until the bracket count returns to zero.
@@ -182,7 +183,7 @@ class Inventory(unittest.TestCase):
         # How many sheets the matcher recognised.
         matched = 0
         # How many `.sheet(` calls there are in total.
-        total = sum(text.count('.sheet(') for text in all_sources().values())
+        total = sum(len(re.findall(r'(?<![A-Za-z0-9_])\.sheet\(', text)) for text in all_sources().values())
         # Each file in turn.
         for file, text in all_sources().items():
             # Each sheet in that file.
