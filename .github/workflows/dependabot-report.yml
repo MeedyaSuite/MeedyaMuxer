@@ -1,0 +1,81 @@
+# Weekly report of open Dependabot alerts and open Dependabot pull requests.
+#
+# WHY THIS EXISTS
+# ---------------
+# Dependabot opens its pull requests on four different branches (main, alpha,
+# beta, release-candidate), so nobody sees them all in one place. This writes
+# one summary per week into the run's "Summary" page.
+#
+# READ-ONLY. It changes nothing: no comments, no labels, no merges.
+#
+# THE ALERTS HALF MAY NOT WORK ON A PRIVATE FREE REPOSITORY
+# ---------------------------------------------------------
+# The automatic GITHUB_TOKEN is often refused when it asks for Dependabot
+# alerts on a private repository. If GitHub says no, the job says so plainly
+# in the summary and carries on (exit 0); it does not fail. Pull requests are
+# listed either way.
+
+name: Dependabot report
+
+on:
+  schedule:
+    - cron: "11 6 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  report:
+    name: Report
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: read   # to list open Dependabot pull requests
+    steps:
+      - name: Write the report
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+        run: |
+          {
+            echo "# Dependabot report for ${REPO}"
+            echo
+            echo "## Open Dependabot alerts"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          if alerts=$(gh api "repos/${REPO}/dependabot/alerts?state=open&per_page=100" \
+                --jq '.[] | "- \(.security_advisory.severity): \(.dependency.package.name) (\(.security_advisory.summary)) - \(.html_url)"' 2>&1); then
+            if [ -n "$alerts" ]; then
+              echo "$alerts" >> "$GITHUB_STEP_SUMMARY"
+            else
+              echo "None open." >> "$GITHUB_STEP_SUMMARY"
+            fi
+          else
+            {
+              echo "GitHub would not list the alerts to this workflow. On a private repository"
+              echo "on the Free plan that is expected: the automatic token is not allowed to"
+              echo "read Dependabot alerts there. Check the Security tab by hand."
+              echo
+              echo "GitHub said: $(echo "$alerts" | head -c 300)"
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+          echo >> "$GITHUB_STEP_SUMMARY"
+          echo "## Open Dependabot pull requests, by branch" >> "$GITHUB_STEP_SUMMARY"
+          for branch in main alpha beta release-candidate; do
+            echo >> "$GITHUB_STEP_SUMMARY"
+            echo "### ${branch}" >> "$GITHUB_STEP_SUMMARY"
+            if prs=$(gh pr list --repo "$REPO" --base "$branch" --author "app/dependabot" --state open \
+                  --json number,title,url --jq '.[] | "- #\(.number) \(.title) - \(.url)"' 2>&1); then
+              if [ -n "$prs" ]; then
+                echo "$prs" >> "$GITHUB_STEP_SUMMARY"
+              else
+                echo "None open." >> "$GITHUB_STEP_SUMMARY"
+              fi
+            else
+              echo "Could not list pull requests: $(echo "$prs" | head -c 300)" >> "$GITHUB_STEP_SUMMARY"
+            fi
+          done
+          exit 0
