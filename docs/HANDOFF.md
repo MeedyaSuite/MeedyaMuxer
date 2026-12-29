@@ -4,6 +4,16 @@ Written 27 December 2026, evening. "Reported" means an earlier session said so a
 
 Note: this page is the b110 state. The older build-87 handoff text that `wip` (7adea2b1) carried was superseded and dropped in the consolidation merge (branch `consolidate-b110`).
 
+## Build 113 (29 December 2026): made, notarised, NOT yet verified
+
+Branch `b113-build-final` (from `f637c74e`, plus the `app_build=113` commit). Version 0.38.0, build 113. Normal app, private Plus app and DMG all Developer ID signed, notarised (Accepted) and stapled; Gatekeeper accepts them. Nothing published, tagged or released.
+
+Changed since build 112:
+- The guide's hidden-sound paragraph now states the measured facts (D-614); the bundled `USER_GUIDE.md` no longer contains "The app does not remove hidden sound".
+- Four stale tests fixed, and the Fix Streaming Layout sheet can now be resized (D-615).
+
+Not verified: the full test suite failed 4 stale tests on build 112; they are fixed but the suite was NOT re-run on 113. Real Plex/TV playback, QuickTime, a real NAS, the app's windows, and the Codex cross-review are all not verified.
+
 ## Branch b114-consolidated (28 December 2026, not yet reviewed)
 
 - Heads merged: `origin/b113-fix-layout` (003c9266, repair action and network drives D-606), then `origin/b113-mp4-layout` (13ac9743, layout rewrite D-594/597/601/602/604/605), then `origin/b112-aac-fallback` (c9d07646, AAC last resort D-593/595/599). All conflicts were additive (decision index rows, this page).
