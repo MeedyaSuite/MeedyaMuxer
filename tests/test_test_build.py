@@ -95,12 +95,22 @@ class TestBuildScriptTests(unittest.TestCase):
         (self.repo / 'tools').mkdir(parents=True)
         (self.repo / 'src' / 'apple').mkdir(parents=True)
         # The real script and the notarisation script are copied in, and run as the real code would.
-        for name in ('make_test_build.zsh', 'notarize_release.zsh', 'resign_scratch_app.zsh'):
+        for name in ('make_test_build.zsh', 'notarize_release.zsh', 'resign_scratch_app.zsh', 'fdk_folder_check.zsh'):
             shutil.copy(ROOT / 'tools' / name, self.repo / 'tools' / name)
             (self.repo / 'tools' / name).chmod(0o755)
         # The entitlements file the script passes to codesign.
         (self.repo / 'src' / 'apple' / 'MeedyaMuxer.entitlements').write_text('<plist/>')
         (self.repo / 'src' / 'apple' / 'MeedyaMuxerLiveActivity.entitlements').write_text('<plist/>')
+        # A complete private Plus FFmpeg folder (outside the checkout, which has no build/ folder at the start): both programs (the first holding the libdvdcss marker) and the licences.
+        full = self.folder / 'plus-ffmpeg-full'
+        self.fdk = full
+        (full / 'bin').mkdir(parents=True)
+        (full / 'FDK Licenses').mkdir()
+        (full / 'bin' / 'ffmpeg-fdk').write_text('dvdcss_open')
+        (full / 'bin' / 'ffprobe-fdk').write_text('x')
+        (full / 'bin' / 'ffmpeg-fdk').chmod(0o755)
+        (full / 'bin' / 'ffprobe-fdk').chmod(0o755)
+        (full / 'FDK Licenses' / 'libdvdcss-COPYING-GPLv2.txt').write_text('x')
         # The stand-in build.
         (self.repo / 'BuildApp.command').write_text(BUILD_APP)
         (self.repo / 'BuildApp.command').chmod(0o755)
@@ -129,7 +139,7 @@ class TestBuildScriptTests(unittest.TestCase):
     def run_script(self, *args, **settings):
         # A minimal environment, with no real home folder and nothing from the user's shell.
         env = {'PATH': '/usr/bin:/bin', 'HOME': str(self.folder), 'TMPDIR': str(self.folder),
-               'MEEDYA_TOOL_DIR': str(self.tools), 'SHIM_LOG': str(self.log), 'SHIM_NORMAL_APP': str(self.normal_app)}
+               'MEEDYA_TOOL_DIR': str(self.tools), 'SHIM_LOG': str(self.log), 'SHIM_NORMAL_APP': str(self.normal_app), 'MEEDYA_FDK_BUILD': str(self.fdk)}
         env.update(settings)
         return subprocess.run([str(self.repo / 'tools' / 'make_test_build.zsh'), *args], capture_output=True,
                               text=True, env=env, cwd=self.repo)
@@ -152,6 +162,32 @@ class TestBuildScriptTests(unittest.TestCase):
                 '<?xml version="1.0"?><plist version="1.0"><dict><key>CFBundleVersion</key><string>101</string></dict></plist>')
         # Something that is not one of the two apps.
         (self.test_dir / 'keep-me.txt').write_text('keep')
+
+    # Scenario (b111, S4): an MEEDYA_FDK_BUILD already in the environment is used as it is, not replaced by the default.
+    def test_an_fdk_folder_from_the_environment_is_kept(self):
+        # A complete folder of its own, with the programs directly inside it.
+        own = self.folder / 'own fdk'
+        (own / 'FDK Licenses').mkdir(parents=True)
+        for name in ('ffmpeg-fdk', 'ffprobe-fdk'):
+            (own / name).write_text('dvdcss_open')
+            (own / name).chmod(0o755)
+        (own / 'FDK Licenses' / 'libdvdcss-COPYING-GPLv2.txt').write_text('x')
+        result = self.run_script('--dry-run', MEEDYA_FDK_BUILD=str(own))
+        self.assertIn(f'MEEDYA_FDK_BUILD={own}', result.stdout)
+        self.assertIn(f'The private Plus FFmpeg folder is complete: {own}', result.stdout)
+
+    # Scenario (b111, S4): an incomplete FDK folder stops a real run before anything is built, with a plain message.
+    def test_an_incomplete_fdk_folder_stops_before_building(self):
+        # A folder with only the encoder: no ffprobe-fdk, no licences.
+        thin = self.folder / 'thin fdk'
+        thin.mkdir()
+        (thin / 'ffmpeg-fdk').write_text('x')
+        (thin / 'ffmpeg-fdk').chmod(0o755)
+        result = self.run_script(MEEDYA_FDK_BUILD=str(thin))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('ffprobe-fdk is missing', result.stderr)
+        self.assertIn('MEEDYA_FDK_BUILD', result.stderr)
+        self.assertFalse([line for line in self.commands() if line.startswith('BuildApp')], 'nothing was built')
 
     # Scenario: --dry-run. Nothing runs, but every step and the exact commands are printed, with spaces and ampersands quoted.
     def test_a_dry_run_prints_every_step_and_runs_nothing(self):
@@ -196,7 +232,7 @@ class TestBuildScriptTests(unittest.TestCase):
         self.assertIn('--release', build)
         self.assertIn(f'MEDIAINFO={self.repo}/build/tool-builds/mi79', build)
         self.assertIn(f'IAMFDEC={self.repo}/build/tool-builds/iamfdec-out', build)
-        self.assertIn(f'FDK={self.repo}/build/tool-builds/fdk', build)
+        self.assertIn(f'FDK={self.fdk}', build)
         self.assertIn('MKV=/mkv folder', build)
         # Signing: every Mach-O file deepest first, the app last with the entitlements, never in the build's own copy.
         signs = [line for line in log if line.startswith('codesign --force')]

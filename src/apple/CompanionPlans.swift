@@ -121,6 +121,44 @@ enum SpeakerFallback {
     }
 }
 
+/// Settings, Audio: "Large uncompressed sound (24-bit and above)" (D-603). What a new file does with uncompressed sound (PCM) of more
+/// than 16 bits: store it as ALAC (MP4, MOV) or FLAC (MKV), which hold the same sound in less space, or keep it uncompressed. A file's own
+/// choice in Edit Options wins over the setting, and the setting wins over this default (D-518). The stored words are the worker's own.
+enum DeepPCMChoice {
+    // The UserDefaults key under which the setting is saved.
+    static let key = "deepPCMStorage"
+    // The default: the owner's rule (store as ALAC or FLAC).
+    static let standard = "compress"
+    // Every value the worker accepts, in the order shown in Settings.
+    static let all = ["compress", "keep"]
+
+    /// The words shown in Settings and Edit Options for a stored value.
+    /// - Parameter value: one of `all`.
+    /// - Returns: the menu text; an unknown value is returned as it is.
+    static func title(_ value: String) -> String {
+        // Choose the words by the stored value.
+        switch value {
+        // The default.
+        case "compress": return "Store as ALAC or FLAC (Recommended)"
+        // Leave the sound as it is.
+        case "keep": return "Keep uncompressed"
+        // Anything else (for example a value from a newer version): show it unchanged.
+        default: return value
+        }
+    }
+
+    /// The stored setting. An unknown or missing value is the standard one.
+    ///
+    /// - Parameter defaults: where the setting is read from; tests pass a stand-in (UserDefaults by default).
+    /// - Returns: a value from `all`, never anything else.
+    static func setting(_ defaults: SettingsStore = UserDefaults.standard) -> String {
+        // Read the saved text; a missing or non-text value gives the standard.
+        let stored = defaults.object(forKey: key) as? String ?? standard
+        // Guard against a damaged or outdated value: only a known one is accepted.
+        return all.contains(stored) ? stored : standard
+    }
+}
+
 /// Settings, Remuxing: "Add Dolby Vision to" (build 84, D-362). Whether a batch-wide "Add Dolby Vision" reaches the main
 /// video only (the first video track, the one players show) or every video track that can take it. A tick made on one
 /// track in a file's own options always wins. Missing or unknown means the main video only.

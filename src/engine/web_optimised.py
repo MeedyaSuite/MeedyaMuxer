@@ -147,6 +147,53 @@ def temporary_name(path):
     return path.with_name(f'.mm-{secrets.token_hex(6)}.tmp')
 
 
+# Say in the Run Log why the data of the tracks of an already web-optimised file was not put in playing order, when the
+# time-ordered layout could not judge or re-order it (more than 12 million samples, tables it cannot read, and so on). Says
+# nothing when there is no such reason (D-602). Never raises. Inputs: path, say (the logger).
+def say_old_order(path, say):
+    """One plain sentence for the Run Log naming why the tracks stay in their old order, or nothing."""
+    # A problem reading must not stop the job.
+    try:
+        # The plain reason, or None.
+        reason = mp4_edits.layout_refusal(path)
+    # Only reading problems are caught.
+    except (ValueError, OSError, *DAMAGE):
+        # Nothing to say.
+        return
+    # A reason: the same sentence the rewrite path uses.
+    if reason:
+        # Say it.
+        say(f'The data of the tracks was left in its old order: {reason}.')
+
+
+# The Run Log sentence saying how the file was left when it could not be web-optimised: its index at the end, its tracks not
+# stored in the order they play, or both (D-597). Never raises: an unreadable file gives the index sentence. Input: path.
+def left_as_is(path):
+    """'The file was saved with ...' naming what is wrong with the file that was left as it was."""
+    # What is wrong with it; a problem reading must not stop the job.
+    try:
+        # Where the index is, and whether the tracks lie in playing order.
+        place, problem = mp4_edits.index_place(path), mp4_edits.layout_problem(path)
+    # Only reading problems are caught.
+    except (ValueError, OSError, *DAMAGE):
+        # The old sentence.
+        return 'The file was saved with its index at the end.'
+    # Both are wrong.
+    if place != 'front' and problem:
+        # Both reasons.
+        return f'The file was saved with its index at the end and its tracks not in the order they play ({problem}).'
+    # Only the tracks.
+    if problem:
+        # The index is in front: do not say it is at the end.
+        return f'The file was saved with its index in front but its tracks not in the order they play ({problem}).'
+    # Only the index, or nothing known: the index is in front when the layout is fine.
+    if place == 'front':
+        # The index is not the problem.
+        return 'The file was saved as it was, with its index in front.'
+    # The index at the end.
+    return 'The file was saved with its index at the end.'
+
+
 # The Run Log sentence saying why a rewrite happens. Inputs: path, reserve (bytes kept after the index), size (bytes).
 # Output: one plain sentence naming the cause and the size written. Never raises: an unreadable file gives the general text.
 def rewrite_reason(path, reserve, size):
@@ -161,13 +208,27 @@ def rewrite_reason(path, reserve, size):
     except (ValueError, OSError, *DAMAGE):
         # The general sentence.
         place, spare = None, 0
+    # Whether the tracks' data lies far apart (D-594); a file that cannot be read gives no reason.
+    try:
+        # The reason, or None.
+        problem = mp4_edits.layout_problem(path)
+    # Only reading problems are caught.
+    except (ValueError, OSError, *DAMAGE):
+        # No reason to give.
+        problem = None
     # What is about to be written, in the message's words.
     written = f'Rewriting the whole file (about {gigabytes(size)}) with the index first, because'
+    # The index is in front with room, but the data of the tracks is not in time order: say that.
+    if place == 'front' and spare >= reserve and problem:
+        # The tracks are re-ordered by playing time.
+        return (f'Rewriting the whole file (about {gigabytes(size)}) with the data of every track stored in the order it '
+                f'plays, because {problem}, so a player streaming it would jump around the file.')
     # The index is at the end: the tags or the cover did not fit in the space after it, or the writer put it there.
     if place == 'end':
-        # The usual cause for a package.
+        # The usual cause for a package; when the tracks are also out of playing order, say so too (D-597).
         return (f'{written} the index is at the end of the file (the cover and tags did not fit in the space after '
-                'the index, or the file was written that way).')
+                'the index, or the file was written that way)'
+                + (f' and also {problem}.' if problem else '.'))
     # The index is in front but the room behind it is below what later edits need.
     if place == 'front':
         # Say how much room there is against what is kept.
@@ -199,6 +260,9 @@ def optimise(path, say=None, update_progress=None, free_bytes=None, setting=None
         reserve = mp4_edits.reserve_for(path)
         # Index already in front with enough reserve: nothing to do.
         if mp4_edits.already_web_optimised(path, reserve):
+            # The index is in front, but the tracks may not have been judged or re-ordered (for example more than 12 million
+            # samples): say so in the Run Log, so 'already' never reads as "fully in playing order" (D-602).
+            say_old_order(path, say)
             # Report that nothing needed changing.
             return 'already'
     # The star unpacks the DAMAGE tuple into the exception list. These are all "could not read the file" problems.
@@ -214,8 +278,7 @@ def optimise(path, say=None, update_progress=None, free_bytes=None, setting=None
     # Not enough room for a second copy.
     if free < needed:
         # Say how much is needed and available. The next line of text is the continuation of the same message.
-        say(f'Not web-optimised: needs {gigabytes(needed)} free, {gigabytes(free)} free. '
-            'The file was saved with its index at the end.')
+        say(f'Not web-optimised: needs {gigabytes(needed)} free, {gigabytes(free)} free. {left_as_is(path)}')
         # Keep the file as it is; the job does not fail.
         return 'no room'
     # Where the rewritten copy will be built.
@@ -226,7 +289,9 @@ def optimise(path, say=None, update_progress=None, free_bytes=None, setting=None
         if not mp4_edits.make_fast_start(
                 path, temporary, reserve, update_progress,
                 # Said once, after every refusal check, just before the rewrite starts (B81-b).
-                about_to_write=lambda: say(rewrite_reason(path, reserve, path.stat().st_size))):
+                about_to_write=lambda: say(rewrite_reason(path, reserve, path.stat().st_size)),
+                # Said whenever the tracks cannot be put in playing order, so the log never stays silent about it (D-597).
+                note=say):
             # Nothing to swap.
             return 'already'
         # Copy dates, permissions and extended attributes so the swap does not change how the file looks in Finder.
@@ -246,7 +311,7 @@ def optimise(path, say=None, update_progress=None, free_bytes=None, setting=None
     # Any failure before the swap leaves the original in place because os.replace never ran.
     except (ValueError, OSError, *DAMAGE) as error:
         # Report it.
-        say(f'Not web-optimised: {plain(error)}. The file was saved with its index at the end.')
+        say(f'Not web-optimised: {plain(error)}. {left_as_is(path)}')
         # Keep the file as it is.
         return 'kept'
     # Always runs, including after a return above.

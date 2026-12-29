@@ -9,5 +9,6 @@
 **Where:** `join_mkv_pcm_label_lines`, `join_mkv_pcm_blockers`, `join_blockers` and `build_join` in `src/engine/remux_helper.py`; `MkvMustNotLoseAPcmLabelTests` in `tests/test_join_pcm_speaker_layout.py`.
 **Refines:** [D-583](583-pcm-is-allowed-for-every-named-speaker-layout-in-mp4-and-mov-because-those-files-state-the-layout-matroska-stays-as-in-d-582.md).
 **Supersedes:** none.
+**Refined by:** [D-603](603-24-bit-32-bit-and-float-pcm-is-stored-as-alac-in-mp4-and-mov-and-flac-in-mkv.md)
 
 **Issue:** [#741](https://github.com/MeedyaSuite/MeedyaMuxer/issues/741)

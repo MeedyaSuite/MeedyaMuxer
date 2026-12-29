@@ -8,5 +8,6 @@
 **Rules out:** converting an unchecked track to a lossy or lower-precision format while the setting is on; showing an unchecked track as not Auro-3D.
 **Where:** not built yet.
 **Supersedes:** nothing.
+**Refined by:** [D-603](603-24-bit-32-bit-and-float-pcm-is-stored-as-alac-in-mp4-and-mov-and-flac-in-mkv.md)
 
 **Issue:** [#38](https://github.com/MeedyaSuite/MacRemuxHelper/issues/38)

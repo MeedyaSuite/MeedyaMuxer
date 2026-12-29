@@ -3,3 +3,7 @@
 # passes ffmpeg an obviously fake key (00112233445566778899aabbccddeeff). It
 # protects nothing. One entry per reviewed finding, in gitleaks' fingerprint form.
 6f1c509230c1d2f9c8568ee33735151fc8510745:tests/test_fast_start_refusals.py:generic-api-key:74
+# Two more reviewed false alarms (commit f6748335): the "key" is the setting name join.mp4SoundDriftLimitMs in
+# src/apple/JoinSoundDrift.swift and tests/join_sound_drift_check.swift. It is a name, not a secret.
+f67483355de2eb3918d7a8939ba6f45a9f9349d3:src/apple/JoinSoundDrift.swift:generic-api-key:14
+f67483355de2eb3918d7a8939ba6f45a9f9349d3:tests/join_sound_drift_check.swift:generic-api-key:17

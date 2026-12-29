@@ -36,8 +36,12 @@ from collections import Counter
 # Fraction is exact rational arithmetic, so times such as 1001/30000 s never pick up floating-point rounding errors.
 # https://docs.python.org/3/library/fractions.html
 from fractions import Fraction
+# bisect finds, by binary search, the picture chunk that plays at a given second (time-ordered layout).
+import bisect
 # hashlib hashes the sound bytes of a PCM track that had samples left out, to prove the rest is unchanged.
 import hashlib
+# itertools.repeat gives the compact sample sizes their iteration without a list.
+import itertools
 # json parses the ffprobe output, which is requested in JSON form.
 import json
 # math supplies ceil and floor for working out whole sound packets.
@@ -2884,8 +2888,10 @@ def _web_optimised(boxes, reserve):
     return following >= reserve
 
 
-# True when the file at 'path' is already web-optimised with at least 'reserve' bytes of reserve. A file without exactly
-# one index and some media data is reported as not (False).
+# True when the file at 'path' is already web-optimised with at least 'reserve' bytes of reserve AND its tracks are laid
+# out in time order (layout_problem says None, D-594): a file whose subtitle, caption or chapter data lies far from the
+# picture is not "already done", so editing it with the setting on fixes it. A file without exactly one index and some
+# media data is reported as not (False).
 def already_web_optimised(path, reserve):
     # Open the file.
     with open(path, 'rb') as file:
@@ -2897,8 +2903,8 @@ def already_web_optimised(path, reserve):
     if kinds.count(b'moov') != 1 or b'mdat' not in kinds:
         # Report it.
         return False
-    # Check the layout.
-    return _web_optimised(boxes, reserve)
+    # The index in front with its reserve, and the media data of every track laid out in time order (D-594).
+    return _web_optimised(boxes, reserve) and layout_problem(path) is None
 
 
 # Where the movie index is: 'front' (before the media data), 'end' (after it) or None when the file has no single index and
@@ -2967,6 +2973,79 @@ def reserve_for(path):
 DIGEST_BLOCK = 16 << 20
 
 
+# The sizes of a track whose samples all have one size (uncompressed sound: one frame each), kept as two numbers instead of
+# one list entry per sample (D-604). A 2-hour 48 kHz sound track has 345 million samples; as a list that is gigabytes.
+# It behaves like the list it replaces for length, indexing, slicing, iteration and comparison.
+class _SameSizes:
+    """len(), indexing, slicing, iteration and == like [size] * count, without the list."""
+
+    # Remember the size and the count.
+    def __init__(self, size, count):
+        """size is the byte size of every sample, count the number of samples."""
+        # Both numbers.
+        self.size, self.count = size, count
+
+    # The number of samples.
+    def __len__(self):
+        """The number of samples."""
+        # As given.
+        return self.count
+
+    # One size, or a shorter run of the same size for a slice.
+    def __getitem__(self, place):
+        """The size of one sample, or a _SameSizes for a slice."""
+        # A slice: its length, from the usual rules for slices.
+        if isinstance(place, slice):
+            # How many samples the slice covers.
+            return _SameSizes(self.size, len(range(*place.indices(self.count))))
+        # One sample: negative places count from the end.
+        if not -self.count <= place < self.count:
+            # Like a list.
+            raise IndexError('sample index out of range')
+        # Every sample has the same size.
+        return self.size
+
+    # Visit every sample (slow for a long track; the digest and the layout code never do).
+    def __iter__(self):
+        """Each size in turn."""
+        # The same number, count times.
+        return itertools.repeat(self.size, self.count)
+
+    # Equal to another _SameSizes of the same size and count, or to a list of the same numbers.
+    def __eq__(self, other):
+        """True when other holds the same count of the same size."""
+        # Another compact list.
+        if isinstance(other, _SameSizes):
+            # Same two numbers (two empty ones are equal whatever the size).
+            return self.count == other.count and (self.size == other.size or not self.count)
+        # A real list or tuple.
+        if isinstance(other, (list, tuple)):
+            # Same length and every entry equal.
+            return len(other) == self.count and all(item == self.size for item in other)
+        # Anything else is not equal.
+        return NotImplemented
+
+    # Not hashable, like a list.
+    __hash__ = None
+
+
+# Running totals for _SameSizes: total[n] is the bytes of the first n samples. Only indexing is needed by _chunk_spans.
+class _SameTotals:
+    """total[n] = n * size, for a track whose samples all have one size."""
+
+    # Remember the size.
+    def __init__(self, size):
+        """size is the byte size of every sample."""
+        # Keep it.
+        self.size = size
+
+    # The bytes of the first n samples.
+    def __getitem__(self, count):
+        """count times the size."""
+        # Simple product.
+        return count * self.size
+
+
 # Work out, for one track, where its samples lie in the file, as a list of (offset, length) stretches in track order.
 # Chunks that follow each other directly in the file are joined into one stretch, so the file is read in long runs and
 # not one small piece per chunk. Inputs: the sample sizes, the sample-to-chunk rows (first chunk, samples per chunk,
@@ -2975,14 +3054,21 @@ DIGEST_BLOCK = 16 << 20
 # times rows. Raises ValueError when the rows do not start at chunk 1.
 def _chunk_spans(sizes, runs, chunks):
     """([(offset, length)], samples used) for a track; touching chunks are joined into one stretch."""
-    # Running totals of the sizes: the bytes of samples a..b are total[b] - total[a].
-    total = [0]
-    # Build them in one pass.
-    for each in sizes:
-        # Add this sample.
-        total.append(total[-1] + each)
     # How many samples there are.
     count = len(sizes)
+    # Every sample the same size (uncompressed sound, D-604): the bytes of a run of samples are its count times that size, so
+    # no list of running totals (hundreds of millions of numbers for a long file) is built.
+    if isinstance(sizes, _SameSizes):
+        # The bytes of samples a..b are (b - a) * size.
+        total = _SameTotals(sizes.size)
+    # Otherwise running totals of the sizes: the bytes of samples a..b are total[b] - total[a].
+    else:
+        # Start at zero.
+        total = [0]
+        # Build them in one pass.
+        for each in sizes:
+            # Add this sample.
+            total.append(total[-1] + each)
     # The stretches found so far.
     spans = []
     # The row in force, and the number of the next sample.
@@ -3046,6 +3132,195 @@ def _hash_spans(file, spans, digest):
             length -= got
 
 
+# Sample entry formats that hold uncompressed sound: every sample of the track is one frame (one value for each channel).
+PCM_FORMATS = {b'sowt', b'twos', b'in24', b'in32', b'fl32', b'fl64', b'raw ', b'lpcm', b'ipcm', b'fpcm'}
+# The share of a file's media data (1 percent) that may be dropped as "nothing points at it" without proof (D-597).
+SLACK_SHARE = 0.01
+
+
+# The bits in one value of ISO uncompressed sound ('ipcm', 'fpcm'), read from the 'pcmC' box among the child boxes that
+# follow the 36-byte sound entry header, or None when there is no readable 'pcmC' (D-601). Input: those child boxes.
+def _pcm_box_bits(children):
+    """Bits per sample from the 'pcmC' box (size, type, version and flags, format flags, sample size), or None."""
+    # Walk the child boxes.
+    at = 0
+    # Each needs its 8-byte header.
+    while at + 8 <= len(children):
+        # Size and type.
+        size, kind = struct.unpack_from('>I4s', children, at)
+        # A broken size ends the search.
+        if size < 8 or at + size > len(children):
+            # Not found.
+            return None
+        # The box wanted: 4 bytes of version and flags, 1 of format flags, 1 of sample size.
+        if kind == b'pcmC' and size >= 14:
+            # The sample size in bits (16, 24 or 32; 32 or 64 for floating point).
+            return children[at + 13] or None
+        # Next box.
+        at += size
+    # Not found.
+    return None
+
+
+# The size in bytes of one frame of uncompressed sound, from the sample description (stsd) of a sound track, or None when
+# the track is not uncompressed sound or its entries do not agree (S1, D-597). Input: the 'stsd' payload. Reads the QuickTime
+# sound description version 0 (channels and bits per sample), version 1 (bytes per frame) and version 2 (bytes per packet).
+def _pcm_frame_size(stsd):
+    """Bytes in one frame of uncompressed sound according to the sample description, or None when it is not that."""
+    # The sizes found, one per entry.
+    found = set()
+    # The entries start after the 4 version/flags bytes and the 4-byte count.
+    count, at = struct.unpack_from('>I', stsd, 4)[0], 8
+    # Each entry.
+    for _ in range(count):
+        # Size and format of the entry.
+        size, kind = struct.unpack_from('>I4s', stsd, at)
+        # A broken entry cannot be judged.
+        if size < 36 or at + size > len(stsd):
+            # Not sure.
+            return None
+        # Only uncompressed sound formats give a frame size.
+        if kind not in PCM_FORMATS:
+            # Not uncompressed sound.
+            return None
+        # The sound description version, and the channels and bits per sample of versions 0 and 1.
+        version = struct.unpack_from('>H', stsd, at + 16)[0]
+        # Channels and bits per sample (version 0 and 1 fields).
+        channels, bits = struct.unpack_from('>HH', stsd, at + 24)
+        # D-601: ISO 'ipcm' and 'fpcm' entries keep the real bits per sample in their 'pcmC' box, not in the fixed 16 above.
+        wide = _pcm_box_bits(stsd[at + 36:at + size]) if kind in (b'ipcm', b'fpcm') else None
+        # Only 'ipcm' and 'fpcm' look there, and a missing box is no answer.
+        if kind in (b'ipcm', b'fpcm') and wide is None:
+            # Not sure.
+            return None
+        # Version 2 keeps its own fields further on.
+        if wide:
+            # Whole bytes of one value for each channel.
+            frame = channels * ((wide + 7) // 8)
+        # Version 2 of the QuickTime description.
+        elif version == 2 and size >= 72:
+            # Bytes per audio packet (a packet of this format holds frames_per_packet frames).
+            per_packet, frames = struct.unpack_from('>II', stsd, at + 64)
+            # One frame is the packet divided by its frames.
+            frame = per_packet // frames if frames and per_packet % frames == 0 else 0
+        # Version 1 states the bytes per frame.
+        elif version == 1 and size >= 52 and struct.unpack_from('>I', stsd, at + 44)[0]:
+            # Take it.
+            frame = struct.unpack_from('>I', stsd, at + 44)[0]
+        # Version 0: channels times the bytes of one value.
+        else:
+            # Bits are rounded up to whole bytes.
+            frame = channels * ((bits + 7) // 8)
+        # A zero size is no answer.
+        if frame <= 0:
+            # Not sure.
+            return None
+        # Remember it.
+        found.add(frame)
+        # Next entry.
+        at += size
+    # All entries must agree.
+    return found.pop() if len(found) == 1 else None
+
+
+# The true size of every sample of a track, and a plain reason when it cannot be trusted (S1, D-597). Inputs: the sample
+# table as a dict of boxes and the handler type. Output: (sizes, reason). Some older QuickTime files record uncompressed
+# sound with a sample size of 1 and the real size of a frame only in the sound description, so the 'stsz' number alone is
+# not believed for sound: the description decides. A reason (not None) means "the sizes are as written but something does
+# not agree": the time-ordered rewrite must not be used for the file (the digests still use these sizes, both files alike).
+def _sample_sizes(table, handler):
+    """([size of each sample], None or the plain reason the sizes cannot be trusted)."""
+    # Uniform size (0 when sizes vary) and sample count.
+    constant, count = struct.unpack_from('>II', table[b'stsz'], 4)
+    # Varying sizes are written out, one for each sample.
+    if not constant:
+        # Read them.
+        sizes = list(struct.unpack_from(f'>{count}I', table[b'stsz'], 12))
+        # Nothing to doubt, except uncompressed sound of whole frames.
+        frame = _pcm_frame_size(table[b'stsd']) if handler == b'soun' and b'stsd' in table else None
+        # Each sample must hold whole frames.
+        if frame and frame > 1 and any(item % frame for item in sizes):
+            # Say so.
+            return sizes, 'the sound sample sizes do not agree with the sound description'
+        # Believed.
+        return sizes, None
+    # A constant size on a track that is not sound is believed as it is.
+    if handler != b'soun':
+        # Believed.
+        return [constant] * count, None
+    # What the description says (None when it is not uncompressed sound, or the entries disagree).
+    frame = _pcm_frame_size(table[b'stsd']) if b'stsd' in table else None
+    # The size field and the description agree.
+    if frame == constant:
+        # Believed; kept as two numbers, not one entry per frame (D-604).
+        return _SameSizes(constant, count), None
+    # Uncompressed sound whose size field says something else, usually 1: the frame size of the description is the truth.
+    if frame:
+        # The corrected sizes; the rewrite is refused because the file's own tables disagree.
+        return _SameSizes(frame, count), 'the sound sample size does not agree with the sound description'
+    # A size of 1 cannot be checked on anything but 8-bit mono; with no description to check it, it is not believed.
+    if constant == 1:
+        # As written, with the reason.
+        return _SameSizes(constant, count), 'a sound track has a sample size of 1 that cannot be checked'
+    # Compressed sound with a constant size: believed.
+    return [constant] * count, None
+
+
+# One short digest of the sample-description number (the stsc third column) that every sample of a track uses, after
+# the 'stsc' rows and chunk count are expanded to one number per sample (D-602). Regrouping samples into other chunks
+# changes the rows but not this meaning; a sample that now names another description changes it. Runs of equal numbers are
+# joined as they are read, so a file with millions of samples costs a few rows of memory. Inputs: the rows (first chunk,
+# samples per chunk, description), the number of chunks, the number of samples. Output: hex text.
+def _description_digest(runs, chunk_count, sample_count):
+    """A digest of the description number of each sample, independent of how samples are grouped into chunks."""
+    # hashlib is imported here because only this code needs it.
+    import hashlib
+    # The running digest.
+    digest = hashlib.sha256()
+    # The run being built: its description number and how many samples so far.
+    current, many = None, 0
+    # The row in force and the samples placed so far.
+    row, sample = 0, 0
+    # Each chunk, numbered from 1.
+    for number in range(1, chunk_count + 1):
+        # Move to the last row that starts at or before this chunk.
+        while row + 1 < len(runs) and runs[row + 1][0] <= number:
+            # The next row is in force.
+            row += 1
+        # No row covers this chunk.
+        if not runs or runs[row][0] > number:
+            # Message shown to the user.
+            raise ValueError('The sample tables disagree.')
+        # Samples in this chunk, cut at the last sample.
+        per = min(runs[row][1], sample_count - sample)
+        # Nothing more to place.
+        if per <= 0:
+            # Done.
+            break
+        # The same number as the run before: make it longer.
+        if runs[row][2] == current:
+            # Longer.
+            many += per
+        # Otherwise close the run and start a new one.
+        else:
+            # Close the old run.
+            if current is not None:
+                # Feed it in.
+                digest.update(f'{current}:{many};'.encode())
+            # Start the new one.
+            current, many = runs[row][2], per
+        # Next chunk starts with the next sample.
+        sample += per
+    # Close the last run.
+    if current is not None:
+        # Feed it in.
+        digest.update(f'{current}:{many};'.encode())
+    # The samples placed, so a short table differs from a full one.
+    digest.update(f'n{sample}'.encode())
+    # Hex text.
+    return digest.hexdigest()
+
+
 # Fingerprint every track of a file: its sample sizes and one SHA-256 digest of all its sample bytes, read through the
 # chunk offsets. Used to prove that moving the index changed no sample. Raises ValueError for compact sizes, samples
 # outside the file or tables that disagree.
@@ -3073,12 +3348,11 @@ def _digest_tracks(path):
             if b'stz2' in table:
                 # Message shown to the user.
                 raise ValueError('Compact sample sizes are not supported.')
-            # The sizes box.
-            stsz = table[b'stsz']
-            # Uniform size (0 when sizes vary) and sample count.
-            constant, count = struct.unpack_from('>II', stsz, 4)
-            # Either one repeated size or the list of sizes (read from byte 12).
-            sizes = [constant] * count if constant else list(struct.unpack_from(f'>{count}I', stsz, 12))
+            # The handler type (such as vide, soun).
+            handler = dict(library.atoms(dict(library.atoms(payload))[b'mdia']))[b'hdlr'][8:12]
+            # The true size of each sample (S1, D-597): for uncompressed sound the sound description decides, so a wrong
+            # 'stsz' number cannot make the digest skip bytes. Either one repeated size or the list of sizes.
+            sizes = _sample_sizes(table, handler)[0]
             # Chunk offsets: 64-bit when 'co64' exists.
             if b'co64' in table:
                 # The count is at byte 4 of the table; unpack that many 64-bit offsets starting at byte 8.
@@ -3101,19 +3375,23 @@ def _digest_tracks(path):
             if sample != len(sizes):
                 # Message shown to the user.
                 raise ValueError('The sample tables disagree.')
-            # Keep this track's sizes and digest.
-            result.append((sizes, digest.hexdigest()))
+            # Keep this track's sizes, its digest and the digest of the description number of every sample (D-602).
+            result.append((sizes, digest.hexdigest(), _description_digest(runs, len(chunks), len(sizes))))
     # Hand back the list.
     return result
 
 
 # The movie index with every chunk offset set to zero in a 32-bit table, so two files can be compared apart from where
 # the data lies and how wide the offsets are. Output: bytes.
-def _plain_index(path):
+def _plain_index(path, chunking=True):
     """The movie index with every chunk offset set to zero in a 32-bit table, so two files can be compared apart from
-    where the data lies and how wide the offsets are."""
+    where the data lies and how wide the offsets are. With chunking False the chunk tables are left out altogether."""
     # Read the movie index.
     movie = read_movie(path)
+    # Without the chunk tables: compare everything else.
+    if not chunking:
+        # The index with 'stsc', 'stco' and 'co64' removed.
+        return _without_chunking(library.encode_boxes(movie))
     # Zero every offset and write all tables as 32-bit.
     return _remap_offsets(library.encode_boxes(movie), lambda entry: 0, plain=True)
 
@@ -3198,14 +3476,42 @@ def _refuse_other_offsets(file, boxes, movie_body):
 # Output: True when written, False when source already is fast start with that reserve. Side effects: creates target
 # (mode 'xb', never overwrites) and removes it again if anything fails, including a Stop (BaseException).
 @plain_damage('movie index of the file')
-def make_fast_start(source, target, reserve=RESERVE_VIDEO, update_progress=None, about_to_write=None):
+def make_fast_start(source, target, reserve=RESERVE_VIDEO, update_progress=None, about_to_write=None, note=None):
     """Write target as source with the movie index in front of the media data, followed by a free box of at least
     reserve bytes. Returns False, writing nothing, when source already is fast start with that much reserve.
 
     Refuses fragmented files, files with more than one index and compressed indexes with a ValueError. The media
     bytes are copied unchanged; every chunk offset moves with them, and a 32-bit table whose offsets pass 4 GiB
     becomes a 64-bit one. The result is checked: fast start, the reserve there, every track's sample sizes and
-    sample bytes equal, and the rest of the index (duration, tracks, chapters) equal."""
+    sample bytes equal, and the rest of the index (duration, tracks, chapters) equal.
+
+    note(text), when given, receives one plain sentence whenever the tracks are NOT put in playing order although they
+    might need it (a file this code cannot re-order, or a re-ordered file that did not pass its own check, D-597)."""
+    # The time-ordered writer first. If its result does not reach the layout it aims at (it should always), the old
+    # box-by-box move is used instead of giving up (S2, D-597).
+    try:
+        # The normal attempt.
+        return _make_fast_start(source, target, reserve, update_progress, about_to_write, note, True)
+    # The check of the re-ordered copy said the layout was not reached; the copy is already removed.
+    except _LayoutNotReached as error:
+        # Tell the Run Log.
+        if note:
+            # Plain sentence.
+            note(f'The tracks could not be put in playing order ({error}), so they stay in their old order.')
+        # The box move, which changes no sample; the caller was told about the rewrite already.
+        return _make_fast_start(source, target, reserve, update_progress, None, None, False)
+
+
+# Raised when a time-ordered copy passed every sample check but still has tracks far from the picture; make_fast_start then
+# uses the old box-by-box move.
+class _LayoutNotReached(ValueError):
+    """The re-ordered file did not reach the layout it aims at."""
+
+
+# The body of make_fast_start. relayout_allowed False means the time-ordered writer is not tried (the retry after
+# _LayoutNotReached).
+def _make_fast_start(source, target, reserve, update_progress, about_to_write, note, relayout_allowed):
+    """make_fast_start with the choice of whether the time-ordered writer may be used."""
     # A negative reserve counts as none.
     reserve = max(0, int(reserve))
     # A free box needs at least its 8-byte header.
@@ -3246,125 +3552,169 @@ def make_fast_start(source, target, reserve=RESERVE_VIDEO, update_progress=None,
             raise ValueError('A compressed movie index cannot be made web-optimised.')
         # Refuse files with other offsets.
         _refuse_other_offsets(file, boxes, body)
-        # Already fast start with enough reserve: write nothing.
-        if _web_optimised(boxes, reserve):
+        # Whether the tracks' data lies far apart, or the file holds unused space (D-594). A file whose tables cannot be read
+        # for this is not judged (inside the safe wrapper: an empty track or unusual table must not stop the old move).
+        try:
+            # The verdict, or none when the writer is not to be tried.
+            problem = _layout_problem(boxes, body) if relayout_allowed else None
+        # Anything unusual: no opinion, the old rules decide.
+        except (ValueError, KeyError, IndexError, struct.error):
+            # Not judged.
+            problem = None
+        # Already fast start with enough reserve and in time order: write nothing.
+        if _web_optimised(boxes, reserve) and problem is None:
             # Tell the caller nothing was written.
             return False
         # Every refusal is behind us and a rewrite really follows: let the caller say why.
         if about_to_write:
             # The caller's note.
             about_to_write()
-        # The 'free' box right behind the index, if any.
-        following = boxes[index_at + 1] if index_at + 1 < len(boxes) and boxes[index_at + 1][0] == b'free' else None
-        # What stays in front of the media data, what is left out (the index, its own reserve and any other empty
-        # box, such as the space an in-place edit left where an old index was), what follows.
-        # The index and its own reserve are left out.
-        left_out = {index_at} | ({index_at + 1} if following else set())
-        # Any other empty box in front of the media data is left out too.
-        left_out |= {number for number, item in enumerate(boxes[:first_data]) if item[0] in {b'free', b'skip'}}
-        # Boxes that stay in front of the media data.
-        head = [item for number, item in enumerate(boxes[:first_data]) if number not in left_out]
-        # Boxes from the media data on.
-        tail = [item for number, item in enumerate(boxes) if number >= first_data and number not in left_out]
-        # Their total size.
-        head_size = sum(item[2] for item in head)
-        # The new free box, filled with zero bytes (the 8-byte header is part of the reserve).
-        free_box = library.box(b'free', bytes(reserve - 8)) if reserve else b''
-        # First guess of the new index size: the old one.
-        index_size = moov_size
-        # Repeat until the size settles (at most 4 rounds); widening tables can change it.
-        for _ in range(4):
-            # Where the media data starts: head, index and reserve come first.
-            data_start = head_size + index_size + len(free_box)
-            # New file positions of each tail box.
-            segments, cursor = [], data_start
-            # Visit each box after the index.
-            for _, start, size, _ in tail:
-                # Remember its old start, its size and its new start.
-                segments.append((start, size, cursor))
-                # Move on.
-                cursor += size
-            # New positions of the boxes kept in front.
-            kept = [(item[1], item[2], position) for item, position in zip(head, _positions(head))]
-
-            # Inner function: map an old chunk offset to its new place, by finding the box it lies in.
-            def mapper(entry, places=kept + segments):
-                # Visit each (old start, size, new start).
-                for start, size, new in places:
-                    # The offset is inside this box.
-                    if start <= entry < start + size:
-                        # Same place within the moved box.
-                        return new + entry - start
-                # An offset outside every box cannot be moved.
-                raise ValueError('A chunk offset points outside the file\'s boxes.')
-            # Build the new index with every offset mapped.
-            moov = library.box(b'moov', _remap_offsets(body, mapper))
-            # The size has settled.
-            if len(moov) == index_size:
-                # Stop.
-                break
-            # Try again with the new size.
-            index_size = len(moov)
-        # for/else: the size never settled.
-        else:
-            # Message shown to the user.
-            raise ValueError('The new movie index would not settle in size.')
-        # Expected total size of the file, for progress reporting.
-        total = sum(item[2] for item in boxes) - moov_size - (following[2] if following else 0) + len(moov) + len(free_box)
-        # Bytes written so far.
-        written = 0
-        # Create the target; 'xb' fails if it already exists.
-        with open(target, 'xb') as output:
-            # Remove the half-written file if anything goes wrong.
+        # A layout problem asks for the time-ordered writer (D-594); where it cannot be used (unusual tables, data outside
+        # the media boxes, too many samples) the box-by-box move below is used as before.
+        relayout = False
+        # Why the tracks stay in their old order, for the Run Log (None when nothing is wrong with the order).
+        stays = None
+        # Only when the layout is not time-ordered.
+        if problem is not None:
+            # Try the time-ordered writer.
             try:
-                # Copy the boxes that stay in front.
-                for _, start, size, _ in head:
-                    # Jump to the box.
-                    file.seek(start)
-                    # Copy it.
-                    output.write(file.read(size))
-                    # Count it.
-                    written += size
-                # Write the new index and the reserve.
-                output.write(moov + free_box)
-                # Count them.
-                written += len(moov) + len(free_box)
-                # Copy the media data and everything after it.
+                # Write the copy; it removes a half-written target itself.
+                _write_time_ordered(file, boxes, body, target, reserve, update_progress)
+                # It worked.
+                relayout = True
+            # Not possible for this file: the old move below is used, which also refuses what it cannot do.
+            except (ValueError, KeyError, IndexError, struct.error) as error:
+                # A file that ends early is a real fault, not a reason to use another writer.
+                if 'ended early' in str(error):
+                    # Pass it on.
+                    raise
+                # The reason, in the Run Log's words.
+                stays = str(error) if isinstance(error, ValueError) and str(error)[:1].islower() else 'its tables are unusual'
+        # A file this code cannot judge: say why its tracks keep their order, whenever the file is written at all.
+        elif relayout_allowed:
+            # The reason, or None.
+            stays = _layout_verdict(boxes, body)[1]
+        # The tracks are not put in order: say why, in plain words.
+        if stays and note:
+            # The sentence.
+            note(f'The data of the tracks was left in its old order: {stays}.')
+        # The index is already in front with its reserve and the order could not be fixed: nothing more to write.
+        if not relayout and problem is not None and _web_optimised(boxes, reserve):
+            # Tell the caller nothing was written.
+            return False
+        # The old box-by-box move, when the time-ordered writer was not used.
+        if not relayout:
+            # The 'free' box right behind the index, if any.
+            following = boxes[index_at + 1] if index_at + 1 < len(boxes) and boxes[index_at + 1][0] == b'free' else None
+            # What stays in front of the media data, what is left out (the index, its own reserve and any other empty
+            # box, such as the space an in-place edit left where an old index was), what follows.
+            # The index and its own reserve are left out.
+            left_out = {index_at} | ({index_at + 1} if following else set())
+            # Any other empty box in front of the media data is left out too.
+            left_out |= {number for number, item in enumerate(boxes[:first_data]) if item[0] in {b'free', b'skip'}}
+            # Boxes that stay in front of the media data.
+            head = [item for number, item in enumerate(boxes[:first_data]) if number not in left_out]
+            # Boxes from the media data on.
+            tail = [item for number, item in enumerate(boxes) if number >= first_data and number not in left_out]
+            # Their total size.
+            head_size = sum(item[2] for item in head)
+            # The new free box, filled with zero bytes (the 8-byte header is part of the reserve).
+            free_box = library.box(b'free', bytes(reserve - 8)) if reserve else b''
+            # First guess of the new index size: the old one.
+            index_size = moov_size
+            # Repeat until the size settles (at most 4 rounds); widening tables can change it.
+            for _ in range(4):
+                # Where the media data starts: head, index and reserve come first.
+                data_start = head_size + index_size + len(free_box)
+                # New file positions of each tail box.
+                segments, cursor = [], data_start
+                # Visit each box after the index.
                 for _, start, size, _ in tail:
-                    # Jump to the box.
-                    file.seek(start)
-                    # Bytes of this box left.
-                    left = size
-                    # Copy in blocks of 8 MiB (8 << 20).
-                    while left:
-                        # Read a block.
-                        block = file.read(min(left, 8 << 20))
-                        # End of file before the box ends.
-                        if not block:
-                            # Message shown to the user.
-                            raise ValueError('The file ended early.')
-                        # Write the block.
-                        output.write(block)
-                        # Less left.
-                        left -= len(block)
+                    # Remember its old start, its size and its new start.
+                    segments.append((start, size, cursor))
+                    # Move on.
+                    cursor += size
+                # New positions of the boxes kept in front.
+                kept = [(item[1], item[2], position) for item, position in zip(head, _positions(head))]
+
+                # Inner function: map an old chunk offset to its new place, by finding the box it lies in.
+                def mapper(entry, places=kept + segments):
+                    # Visit each (old start, size, new start).
+                    for start, size, new in places:
+                        # The offset is inside this box.
+                        if start <= entry < start + size:
+                            # Same place within the moved box.
+                            return new + entry - start
+                    # An offset outside every box cannot be moved.
+                    raise ValueError('A chunk offset points outside the file\'s boxes.')
+                # Build the new index with every offset mapped.
+                moov = library.box(b'moov', _remap_offsets(body, mapper))
+                # The size has settled.
+                if len(moov) == index_size:
+                    # Stop.
+                    break
+                # Try again with the new size.
+                index_size = len(moov)
+            # for/else: the size never settled.
+            else:
+                # Message shown to the user.
+                raise ValueError('The new movie index would not settle in size.')
+            # Expected total size of the file, for progress reporting.
+            total = sum(item[2] for item in boxes) - moov_size - (following[2] if following else 0) + len(moov) + len(free_box)
+            # Bytes written so far.
+            written = 0
+            # Create the target; 'xb' fails if it already exists.
+            with open(target, 'xb') as output:
+                # Remove the half-written file if anything goes wrong.
+                try:
+                    # Copy the boxes that stay in front.
+                    for _, start, size, _ in head:
+                        # Jump to the box.
+                        file.seek(start)
+                        # Copy it.
+                        output.write(file.read(size))
                         # Count it.
-                        written += len(block)
-                        # Report progress, never quite reaching 1 until the check has passed.
-                        if update_progress:
-                            # Progress from 0 to 0.99.
-                            update_progress(min(0.99, written / max(1, total)))
-            # Catch everything, including a Stop (KeyboardInterrupt and other BaseException subclasses).
-            except BaseException:
-                # Close the file first so it can be removed.
-                output.close()
-                # Delete the partial file.
-                os.unlink(target)
-                # Pass the error on.
-                raise
+                        written += size
+                    # Write the new index and the reserve.
+                    output.write(moov + free_box)
+                    # Count them.
+                    written += len(moov) + len(free_box)
+                    # Copy the media data and everything after it.
+                    for _, start, size, _ in tail:
+                        # Jump to the box.
+                        file.seek(start)
+                        # Bytes of this box left.
+                        left = size
+                        # Copy in blocks of 8 MiB (8 << 20).
+                        while left:
+                            # Read a block.
+                            block = file.read(min(left, 8 << 20))
+                            # End of file before the box ends.
+                            if not block:
+                                # Message shown to the user.
+                                raise ValueError('The file ended early.')
+                            # Write the block.
+                            output.write(block)
+                            # Less left.
+                            left -= len(block)
+                            # Count it.
+                            written += len(block)
+                            # Report progress, never quite reaching 1 until the check has passed.
+                            if update_progress:
+                                # Progress from 0 to 0.99.
+                                update_progress(min(0.99, written / max(1, total)))
+                # Catch everything, including a Stop (KeyboardInterrupt and other BaseException subclasses).
+                except BaseException:
+                    # Close the file first so it can be removed.
+                    output.close()
+                    # Delete the partial file.
+                    os.unlink(target)
+                    # Pass the error on.
+                    raise
     # The result must prove itself before the caller trusts it.
     try:
         # Check the layout, reserve, samples and index.
-        _check_fast_start(source, target, reserve)
+        _check_fast_start(source, target, reserve, relayout)
     # Any failure removes the file.
     except BaseException:
         # Delete it.
@@ -3393,9 +3743,1122 @@ def _positions(items):
     return result
 
 
+# Time-ordered layout of the media data (D-594, refining D-116 and D-122).
+# A streaming player reads the file from front to back. When the data of a subtitle, caption or chapter track sits in a
+# block at the very end of the file, far from the picture it belongs to, the player jumps to the end and back at nearly
+# every subtitle line, and a network stream stalls. The web-optimised rewrite therefore stores the samples of ALL tracks
+# in the order they play: one block per track for each second of media time, the blocks sorted by their start time.
+# Only the places of the data change: the sample sizes, times, edit lists and every other box stay as they were.
+
+# The length of one block (chunk) of a track in the time-ordered layout, in seconds of media time.
+CHUNK_SECONDS = 1
+# The measurable rule for "far apart": a chunk of another track that lies more than this many bytes away from the
+# picture chunk playing at the same time (8 MiB: a few seconds of ordinary video, but no more than one read-ahead) makes
+# the layout "not time-ordered", and the web-optimised pass then rewrites the file.
+GAP_LIMIT = 8 << 20
+# Media data that no track points at, above this size (1 MiB), counts as leftover space and is dropped by the rewrite.
+SLACK_LIMIT = 1 << 20
+# More units than this (counted over all tracks) are not re-ordered by this code; such a file keeps the old box-by-box move
+# and says so in the Run Log (D-602). A unit is one sample of an ordinary track, or one CHUNK of an uncompressed sound
+# track: a chunk of sound frames is moved as one block, so a 2-hour sound track costs a few thousand units, not 345 million
+# samples (D-604). The number is the one that was always safe for memory (about a gigabyte of per-sample lists).
+SAMPLE_LIMIT = 12_000_000
+# The plain reason a trimmed uncompressed sound track keeps the old order (D-605); a stable sentence other code may show.
+TRIMMED_PCM_REASON = 'its uncompressed sound has been trimmed (cut at the start or end)'
+
+
+# The delay of a track in seconds: a first edit with media time -1 is an empty edit that delays the track. Inputs: the
+# child boxes of the 'trak' as a dict and the movie timescale. Output: seconds (0.0 when there is none).
+def _track_delay(parts, movie_scale):
+    """The delay, in seconds, that a leading empty edit puts in front of a track."""
+    # No delay unless there is an empty first edit.
+    delay = 0.0
+    # The edit list, if any.
+    edits = dict(library.atoms(parts[b'edts'])) if b'edts' in parts else {}
+    # The first entry.
+    if b'elst' in edits and struct.unpack_from('>I', edits[b'elst'], 4)[0]:
+        # Version 1 has 64-bit fields, version 0 32-bit ones.
+        length, media_time = (struct.unpack_from('>Qq', edits[b'elst'], 8) if edits[b'elst'][0] == 1
+                              else struct.unpack_from('>Ii', edits[b'elst'], 8))
+        # Empty edit.
+        if media_time == -1:
+            # Its length in seconds.
+            delay = length / movie_scale
+    # Hand it back.
+    return delay
+
+
+# Whether a track's edit list plays the whole sound from its very start, optionally after one empty (delay) edit. A track with
+# no edit list does. Anything else (a start or end cut off, several pieces, a speed change) is a trimmed track (D-605). Inputs:
+# the child boxes of the 'trak' as a dict, the movie timescale, the media timescale and the media duration in media ticks.
+def _plays_whole_sound(parts, movie_scale, media_scale, media_duration):
+    """True when the edits are none, or one edit from media time 0 covering the whole sound, optionally after a delay."""
+    # No edit list: the whole sound plays.
+    edits = dict(library.atoms(parts[b'edts'])) if b'edts' in parts else {}
+    # An edit box without a list, or an empty list, changes nothing.
+    if b'elst' not in edits or not struct.unpack_from('>I', edits[b'elst'], 4)[0]:
+        # Whole.
+        return True
+    # Version 1 has 64-bit fields (20 bytes an entry), version 0 32-bit ones (12 bytes an entry).
+    form, size = ('>QqI', 20) if edits[b'elst'][0] == 1 else ('>IiI', 12)
+    # Every entry as (length in movie ticks, media time, speed).
+    entries = [struct.unpack_from(form, edits[b'elst'], 8 + size * number)
+               for number in range(struct.unpack_from('>I', edits[b'elst'], 4)[0])]
+    # A leading empty edit is only a delay.
+    if entries[0][1] == -1:
+        # Drop it.
+        entries = entries[1:]
+    # Exactly one edit must remain, starting at the first sample.
+    if len(entries) != 1 or entries[0][1] != 0:
+        # Trimmed or cut in pieces.
+        return False
+    # The speed is a 16.16 number (1.0 is 0x00010000): any other speed plays the sound differently, so it is not the whole sound.
+    if entries[0][2] != 0x00010000:
+        # A speed change.
+        return False
+    # Its length in seconds against the sound's length (a millisecond and a tick of either clock are allowed for rounding).
+    played, whole = entries[0][0] / movie_scale, media_duration / media_scale
+    # The tolerance.
+    slack = 0.001 + 1.0 / movie_scale + 1.0 / media_scale
+    # Not shorter than the sound (a longer edit just ends with the sound).
+    return played >= whole - slack
+
+
+# The first sample at or after a media time, for a time-to-sample table kept as rows. Inputs: the rows as
+# [(first sample, first time, samples, ticks each)], the row to start looking in, the sample to start from and the time.
+# Output: (sample, row), where sample is the sample count when no sample starts that late.
+def _first_sample_from(rows, row, sample, when):
+    """(first sample number >= sample whose decode time is >= when, the row it is in)."""
+    # Rows from the one in force.
+    while row < len(rows):
+        # This row's facts.
+        first, begin, many, length = rows[row]
+        # Samples of the row from 'sample' on.
+        low = max(first, sample)
+        # Rows of zero-length samples all start at 'begin'.
+        if not length:
+            # All of them are late enough, or none are.
+            if begin >= when:
+                # The first wanted one.
+                return low, row
+        # Samples with a length: the first index whose time is at least 'when'.
+        else:
+            # Steps from the row start, rounded up (never before the row's first sample).
+            step = max(0, -((begin - when) // length))
+            # Inside the row: found.
+            if step < many:
+                # Not before the wanted start.
+                return max(low, first + step), row
+        # Next row.
+        row += 1
+    # None starts that late.
+    return (rows[-1][0] + rows[-1][2] if rows else 0), max(0, len(rows) - 1)
+
+
+# Read an uncompressed sound track as units: one unit for each CHUNK_SECONDS of media time (and each change of sound
+# description), made from whole stretches of frames, never frame by frame (D-604). The facts are the same ones the sample
+# by sample reading gives, kept as pieces: where each piece starts in time, how many samples it has, its bytes, its
+# description and the stretches of the file it comes from. Inputs: the track's sample table (a dict), the track number,
+# handler, timescale, delay, the _SameSizes, the sample count, the media data ranges and their starts.
+# Raises ValueError when the tables disagree or a chunk lies outside the media data, as the other reading does.
+def _unit_track(table, number, handler, scale, delay, sizes, count, data_ranges, starts):
+    """The track dict (with 'pieces', 'runs' and 'piece_description') of an uncompressed sound track, read chunk by chunk."""
+    # Bytes of one frame.
+    size = sizes.size
+    # The time-to-sample rows as [(first sample, first time, samples, ticks each)].
+    stts, rows, sample_now, time_now = table[b'stts'], [], 0, 0
+    # Each (how many samples, how long each lasts) row.
+    for item in range(struct.unpack_from('>I', stts, 4)[0]):
+        # Read the row.
+        many, length = struct.unpack_from('>II', stts, 8 + 8 * item)
+        # Keep it, with where it starts.
+        rows.append((sample_now, time_now, many, length))
+        # Move on.
+        sample_now += many
+        time_now += many * length
+    # The tables must agree on the number of samples.
+    if sample_now != count:
+        # Say so.
+        raise ValueError('its sample tables disagree')
+    # Chunk offsets and whether they are 64-bit.
+    wide = b'co64' in table
+    # The offsets table.
+    offsets_box = table[b'co64'] if wide else table[b'stco']
+    # Number of chunks and the offsets themselves.
+    chunk_count = struct.unpack_from('>I', offsets_box, 4)[0]
+    offsets = struct.unpack_from(f'>{chunk_count}{"Q" if wide else "I"}', offsets_box, 8)
+    # Rows of the sample-to-chunk table: (first chunk, samples per chunk, description number).
+    stsc = table[b'stsc']
+    runs = [struct.unpack_from('>III', stsc, 8 + 12 * item) for item in range(struct.unpack_from('>I', stsc, 4)[0])]
+    # The length of one block of media time, in ticks.
+    window = scale * CHUNK_SECONDS
+
+    # The time of a sample, from the row that holds it (the row pointer only moves forward). Returns (time, row).
+    def when(sample, row):
+        # Move to the row holding the sample.
+        while row + 1 < len(rows) and rows[row + 1][0] <= sample:
+            # Next row.
+            row += 1
+        # Its time.
+        first, begin, _, length = rows[row]
+        # The row start plus the samples since it.
+        return begin + (sample - first) * length, row
+
+    # The pieces, the stretches of each and its description, keyed by the piece's first sample.
+    pieces, details, descriptions = [], {}, {}
+    # The piece being built: first sample, block, description.
+    first = block = description = None
+    # Its bytes, stretches and the time it starts at.
+    piece_bytes, piece_runs, piece_time = 0, [], 0
+    # The time row in force, the row of the chunk table in force and the next sample.
+    time_row, row, sample = 0, 0, 0
+    # Each chunk from 1.
+    for chunk, offset in enumerate(offsets, 1):
+        # Advance to the last row that starts at or before this chunk.
+        while row + 1 < len(runs) and runs[row + 1][0] <= chunk:
+            # Next row.
+            row += 1
+        # No row covers the chunk.
+        if not runs or runs[row][0] > chunk:
+            # Say so.
+            raise ValueError('its sample tables disagree')
+        # How many samples this chunk holds, and their description.
+        per, chunk_description = runs[row][1], runs[row][2]
+        # Samples past the last one mean the tables disagree.
+        if sample + per > count:
+            # Say so.
+            raise ValueError('its sample tables disagree')
+        # The chunk's bytes must lie inside one media data range.
+        place = bisect.bisect_right(starts, offset) - 1
+        # Outside every range, or running past the end of its range.
+        if place < 0 or offset + per * size > data_ranges[place][1]:
+            # Not possible here.
+            raise ValueError('a chunk lies outside the media data')
+        # Cut the chunk at the block boundaries of media time.
+        at, end = sample, sample + per
+        # Until the chunk is used up.
+        while at < end:
+            # Time and block of the first sample left.
+            moment, time_row = when(at, time_row)
+            here = moment // window
+            # Its piece ends before the first sample of the next block, or at the end of the chunk.
+            stop = min(_first_sample_from(rows, time_row, at, (here + 1) * window)[0], end)
+            # A new piece starts at the first sample, at a new block or at a new description.
+            if first is None or here != block or chunk_description != description:
+                # Close the one before.
+                if first is not None:
+                    # Record it.
+                    pieces.append((first, at - first, piece_bytes, piece_time))
+                    details[first], descriptions[first] = piece_runs, description
+                # Begin the new one.
+                first, block, description, piece_bytes, piece_runs = at, here, chunk_description, 0, []
+                piece_time = moment / scale + delay
+            # This stretch of the chunk.
+            begin, length = offset + (at - sample) * size, (stop - at) * size
+            # Touching the one before: make that stretch longer.
+            if piece_runs and piece_runs[-1][0] + piece_runs[-1][1] == begin:
+                # Longer.
+                piece_runs[-1] = (piece_runs[-1][0], piece_runs[-1][1] + length)
+            # Otherwise a new stretch.
+            else:
+                # Start it.
+                piece_runs.append((begin, length))
+            # Count the bytes and move on.
+            piece_bytes += length
+            at = stop
+        # Next chunk.
+        sample += per
+    # Every sample must have been placed.
+    if sample != count:
+        # Say so.
+        raise ValueError('its sample tables disagree')
+    # The last piece.
+    if first is not None:
+        # Record it.
+        pieces.append((first, count - first, piece_bytes, piece_time))
+        details[first], descriptions[first] = piece_runs, description
+    # The last decode time, for the density.
+    last = when(count - 1, time_row)[0] if count else 0
+    # The track: units, not samples.
+    return {'number': number, 'handler': handler, 'scale': scale, 'delay': delay, 'sizes': sizes, 'wide': wide,
+            'count': count, 'first': 0, 'last': last, 'used': count * size, 'pieces': pieces, 'runs': details,
+            'piece_description': descriptions}
+
+
+# Read what the time-ordered layout needs from the movie index payload: for every track with samples, its handler type,
+# timescale, delay (seconds, from a leading empty edit), the size, decode time, description number and file offset of
+# every sample. Inputs: the movie index payload (bytes) and the media data ranges [(start, end)] of the file. Output:
+# a list of track dicts, each with 'number' (its place among all 'trak' boxes). Raises
+# ValueError when the tables are unusual, disagree, point outside the media data, or are too big (SAMPLE_LIMIT).
+def _layout_tracks(body, data_ranges):
+    """The per-sample facts of every track that has samples, in the order of the 'trak' boxes (each dict has 'number')."""
+    # The movie timescale (ticks per second) for edit-list delays.
+    movie = dict(library.atoms(body))
+    header = movie[b'mvhd']
+    movie_scale = struct.unpack_from('>I', header, 20 if header[0] == 1 else 12)[0] or 1
+    # Starts of the media data ranges, for a binary search.
+    starts = [item[0] for item in data_ranges]
+    # The tracks, and the number of samples so far.
+    result, total = [], 0
+    # Number of the next 'trak'.
+    number = -1
+    # Visit each child of the movie index.
+    for kind, payload in library.atoms(body):
+        # Tracks only.
+        if kind != b'trak':
+            # Skip the others.
+            continue
+        # This track's number.
+        number += 1
+        # Its boxes, down to the sample table.
+        parts = dict(library.atoms(payload))
+        media = dict(library.atoms(parts[b'mdia']))
+        table = dict(library.atoms(dict(library.atoms(media[b'minf']))[b'stbl']))
+        # A track without chunk offsets has no data to move.
+        if b'stco' not in table and b'co64' not in table:
+            # Leave it as it is.
+            continue
+        # The compact size table is not handled.
+        if b'stz2' in table:
+            # Not possible here.
+            raise ValueError('it uses compact sample sizes')
+        # Timescale of the track's own clock.
+        mdhd = media[b'mdhd']
+        scale = struct.unpack_from('>I', mdhd, 20 if mdhd[0] == 1 else 12)[0] or 1
+        # Handler type (such as vide, soun, sbtl, text).
+        handler = media[b'hdlr'][8:12]
+        # The sample count and the one size every sample shares (0 when the sizes are written out one by one).
+        constant, count = struct.unpack_from('>II', table[b'stsz'], 4)
+        # The delay of the track (an empty first edit), needed by both ways of reading the samples.
+        delay = _track_delay(parts, movie_scale)
+        # D-608: sound compared as one hash (mu-law, A-law and NONE-tagged PCM as well as the fixed-frame formats) that has been
+        # trimmed is never re-ordered either; the fixed-frame formats are judged below, once their sizes are known.
+        if (handler == b'soun' and table.get(b'stsd', b'')[12:16] in PCM_COMPARE_FORMATS and constant
+                and table.get(b'stsd', b'')[12:16] not in PCM_FORMATS
+                and not _plays_whole_sound(parts, movie_scale, scale,
+                                           struct.unpack_from('>Q', mdhd, 24)[0] if mdhd[0] == 1
+                                           else struct.unpack_from('>I', mdhd, 16)[0])):
+            # The same plain reason as for the other PCM formats.
+            raise ValueError(TRIMMED_PCM_REASON)
+        # Uniform uncompressed sound is read chunk by chunk, never sample by sample (D-604): the sizes come first, as two
+        # numbers, so this costs nothing however long the track is.
+        if constant:
+            # The sizes from the shared helper (S1, D-597): the sound description decides for uncompressed sound.
+            sizes, doubt = _sample_sizes(table, handler)
+            # A size that cannot be trusted: the file keeps the old box-by-box move, which changes no sample.
+            if doubt:
+                # Say why.
+                raise ValueError(doubt)
+            # Uncompressed sound with a believed uniform frame size.
+            if isinstance(sizes, _SameSizes):
+                # D-605: a trimmed track (its edit list starts or ends part-way through the sound) is never re-ordered: FFmpeg
+                # drops and cuts its packets by chunk, so a changed chunk layout changes what a comparison sees. The file
+                # keeps the old box-by-box move (index to the front, data in its old order), as build 111 did.
+                if not _plays_whole_sound(parts, movie_scale, scale,
+                                          struct.unpack_from('>Q', mdhd, 24)[0] if mdhd[0] == 1
+                                          else struct.unpack_from('>I', mdhd, 16)[0]):
+                    # The plain reason (also shown for the repair scan).
+                    raise ValueError(TRIMMED_PCM_REASON)
+                # Count the chunks, not the frames, against the limit.
+                total += struct.unpack_from('>I', table[b'co64'] if b'co64' in table else table[b'stco'], 4)[0]
+                # Too many units for this method.
+                if total > SAMPLE_LIMIT:
+                    # Not possible here; the caller says so in the Run Log.
+                    raise ValueError('it has too many samples to re-order')
+                # Build the track from its chunks.
+                result.append(_unit_track(table, number, handler, scale, delay, sizes, count, data_ranges, starts))
+                # Next track.
+                continue
+        # Too many samples for this method.
+        total += count
+        if total > SAMPLE_LIMIT:
+            # Not possible here; the caller says so in the Run Log.
+            raise ValueError('it has too many samples to re-order')
+        # One size per sample, from the shared helper (S1, D-597): the sound description decides for uncompressed sound.
+        sizes, doubt = _sample_sizes(table, handler)
+        # A size that cannot be trusted: the file keeps the old box-by-box move, which changes no sample.
+        if doubt:
+            # Say why.
+            raise ValueError(doubt)
+        # Decode time of each sample, from the time-to-sample table.
+        times, now = [], 0
+        stts = table[b'stts']
+        # Each (how many samples, how long each lasts) row.
+        for row in range(struct.unpack_from('>I', stts, 4)[0]):
+            # Read the row.
+            many, length = struct.unpack_from('>II', stts, 8 + 8 * row)
+            # Each of those samples starts where the last ended.
+            times.extend(range(now, now + many * length, length) if length else [now] * many)
+            # Move on.
+            now += many * length
+        # The tables must agree on the number of samples.
+        if len(times) != count:
+            # Say so.
+            raise ValueError('its sample tables disagree')
+        # Chunk offsets and whether they are 64-bit.
+        wide = b'co64' in table
+        # The offsets table.
+        offsets_box = table[b'co64'] if wide else table[b'stco']
+        # Number of chunks.
+        chunk_count = struct.unpack_from('>I', offsets_box, 4)[0]
+        # The offsets themselves.
+        offsets = struct.unpack_from(f'>{chunk_count}{"Q" if wide else "I"}', offsets_box, 8)
+        # Rows of the sample-to-chunk table: (first chunk, samples per chunk, description number).
+        stsc = table[b'stsc']
+        rows = [struct.unpack_from('>III', stsc, 8 + 12 * item) for item in range(struct.unpack_from('>I', stsc, 4)[0])]
+        # Offsets and description numbers of every sample, found chunk by chunk.
+        sample_offsets, descriptions = [0] * count, [0] * count
+        # The row in force and the next sample.
+        row, sample = 0, 0
+        # Each chunk from 1.
+        for chunk, offset in enumerate(offsets, 1):
+            # Advance to the last row that starts at or before this chunk.
+            while row + 1 < len(rows) and rows[row + 1][0] <= chunk:
+                # Next row.
+                row += 1
+            # No row covers the chunk.
+            if not rows or rows[row][0] > chunk:
+                # Say so.
+                raise ValueError('its sample tables disagree')
+            # How many samples this chunk holds, and their description.
+            per, description = rows[row][1], rows[row][2]
+            # Samples past the last one mean the tables disagree.
+            if sample + per > count:
+                # Say so.
+                raise ValueError('its sample tables disagree')
+            # The chunk's bytes must lie inside one media data range.
+            length = sum(sizes[sample:sample + per])
+            # The range it starts in.
+            place = bisect.bisect_right(starts, offset) - 1
+            # Outside every range, or running past the end of its range.
+            if place < 0 or offset + length > data_ranges[place][1]:
+                # Not possible here.
+                raise ValueError('a chunk lies outside the media data')
+            # Each sample of the chunk follows the one before.
+            for item in range(sample, sample + per):
+                # Its place and description.
+                sample_offsets[item], descriptions[item] = offset, description
+                # The next one starts after it.
+                offset += sizes[item]
+            # Next chunk.
+            sample += per
+        # Every sample must have been placed.
+        if sample != count:
+            # Say so.
+            raise ValueError('its sample tables disagree')
+        # Keep this track.
+        result.append({'number': number, 'handler': handler, 'scale': scale, 'delay': delay, 'sizes': sizes,
+                       'times': times, 'descriptions': descriptions, 'offsets': sample_offsets, 'wide': wide,
+                       'count': count, 'first': times[0] if times else 0, 'last': times[-1] if times else 0,
+                       'used': sum(sizes)})
+    # All the tracks.
+    return result
+
+
+# Cut a track's samples into pieces of CHUNK_SECONDS of media time (a new piece also starts when the sample
+# description changes). Input: a track dict. Output: a list of (first sample, sample count, bytes, start second). The
+# start second includes the track's delay.
+def _pieces(track):
+    """[(first sample, count, bytes, start in seconds)] for a track, one piece for each CHUNK_SECONDS of media time."""
+    # An uncompressed sound track was already cut into pieces when it was read, chunk by chunk (D-604).
+    if 'pieces' in track:
+        # As they were made.
+        return track['pieces']
+    # Short names.
+    times, sizes, descriptions, scale = track['times'], track['sizes'], track['descriptions'], track['scale']
+    # The pieces and the one being built (first sample, window, description, bytes).
+    result, first, window, description, size = [], 0, None, None, 0
+    # Visit each sample.
+    for sample, when in enumerate(times):
+        # Which block of media time it is in.
+        block = when // (scale * CHUNK_SECONDS)
+        # A new piece starts at the first sample, at a new block or at a new description.
+        if window is None or block != window or descriptions[sample] != description:
+            # Close the one before.
+            if window is not None:
+                # Record it.
+                result.append((first, sample - first, size, times[first] / scale + track['delay']))
+            # Begin the new one.
+            first, window, description, size = sample, block, descriptions[sample], 0
+        # Count this sample's bytes.
+        size += sizes[sample]
+    # The last piece.
+    if window is not None:
+        # Record it.
+        result.append((first, len(times) - first, size, times[first] / scale + track['delay']))
+    # All the pieces.
+    return result
+
+
+# The description number of the piece that starts at sample 'first' of a track. Output: the number.
+def _piece_description(track, first):
+    """The sample description number the samples of the piece starting at sample first use."""
+    # Uncompressed sound keeps it with the piece.
+    if 'piece_description' in track:
+        # As recorded.
+        return track['piece_description'][first]
+    # Otherwise every sample has its own number, all equal inside a piece.
+    return track['descriptions'][first]
+
+
+# The stretches of the source file a piece is made of, as [(start, length)], neighbouring samples joined. Inputs: a track
+# dict, the first sample of the piece and its sample count. Output: the list, in sample order.
+def _piece_runs(track, first, count):
+    """[(start, length)] stretches that hold the bytes of the piece, in sample order, touching ones joined."""
+    # Uncompressed sound kept them with the piece.
+    if 'runs' in track:
+        # As recorded.
+        return track['runs'][first]
+    # The stretches and the one being built.
+    result, begin, length = [], None, 0
+    # Each sample, joining neighbours.
+    for sample in range(first, first + count):
+        # Where it lies and how long it is.
+        where, size = track['offsets'][sample], track['sizes'][sample]
+        # Next to the run so far.
+        if begin is not None and begin + length == where:
+            # Longer run.
+            length += size
+            # Next sample.
+            continue
+        # Keep the run so far.
+        if begin is not None:
+            # Keep.
+            result.append((begin, length))
+        # Start a new run.
+        begin, length = where, size
+    # The last run.
+    if begin is not None:
+        # Keep.
+        result.append((begin, length))
+    # All of them.
+    return result
+
+
+# The first byte of a piece's first sample and the end of its last sample, in the source file. Output: (first, end).
+def _piece_span(track, first, count):
+    """(first byte of the piece's first sample, end of its last sample) in the source file."""
+    # Uncompressed sound: from the stretches.
+    if 'runs' in track:
+        # The first and last stretch.
+        runs = track['runs'][first]
+        # From the start of the first to the end of the last.
+        return runs[0][0], runs[-1][0] + runs[-1][1]
+    # Otherwise from the sample tables.
+    return track['offsets'][first], track['offsets'][first + count - 1] + track['sizes'][first + count - 1]
+
+
+# A track with fewer samples than this per minute of its own playing time is "sparse" (a still picture, a chapter picture
+# every ten minutes) and is never the track the others are measured against (S2, D-597).
+DENSE_PER_MINUTE = 30
+
+
+# How many samples a track has for each minute it plays (0 for a track without samples). Input: a track dict.
+def _density(track):
+    """Samples per minute of the track's own playing time; at least one second is assumed so a short track is not huge."""
+    # No samples, no density.
+    if not track['count']:
+        # Zero.
+        return 0.0
+    # The time the samples span, in seconds, but never less than one second.
+    span = max(1.0, (track['last'] - track['first']) / track['scale'])
+    # Samples per minute.
+    return track['count'] * 60.0 / span
+
+
+# The track the others are measured against and ordered after at the same second: the densest picture track, else the
+# densest track of any kind (S2, D-597). A track with few samples a minute (one still picture, a chapter picture every
+# ten minutes) never qualifies while a denser track exists, and an empty track never does. Input: the track dicts.
+# Output: its position in the list. Raises ValueError when no track has a sample.
+def _reference_track(tracks):
+    """Position of the densest video track with at least DENSE_PER_MINUTE samples a minute, else of the densest track."""
+    # Density of each track.
+    density = [_density(track) for track in tracks]
+    # Tracks with samples.
+    filled = [place for place, value in enumerate(density) if value > 0]
+    # Nothing to measure.
+    if not filled:
+        # Say so.
+        raise ValueError('no track has a sample')
+    # Dense picture tracks first.
+    pictures = [place for place in filled if tracks[place]['handler'] == b'vide' and density[place] >= DENSE_PER_MINUTE]
+    # The densest of them (the first on a tie).
+    if pictures:
+        # Found.
+        return max(pictures, key=lambda place: (density[place], -place))
+    # Otherwise the densest track of any kind (the first on a tie).
+    return max(filled, key=lambda place: (density[place], -place))
+
+
+# Every piece of every track in the order the time-ordered writer stores them: by start second, the reference track's piece
+# first at the same second, then by track and piece number. Input: the track dicts and the reference track's position.
+# Output: a sorted list of (start second, 0 for the reference else 1, track position, piece number, first sample, sample
+# count, bytes). Shared by the writer and the layout check so both mean the same order.
+def _ordered_pieces(tracks, reference):
+    """The pieces of all tracks sorted into playing order."""
+    # Every piece.
+    pieces = []
+    # Each track's pieces.
+    for place, track in enumerate(tracks):
+        # Number them in sample order.
+        for number, (first, count, size, when) in enumerate(_pieces(track)):
+            # Add.
+            pieces.append((when, 0 if place == reference else 1, place, number, first, count, size))
+    # The time order.
+    pieces.sort()
+    # Hand back.
+    return pieces
+
+
+# The bytes of media data that no track points at: the total of the media boxes' payloads against the bytes the tracks
+# use. Input: the track dicts and the media data ranges. Output: (unused bytes, total bytes); unused is never negative.
+def _unreferenced(tracks, ranges):
+    """(media bytes no track points at, media bytes in all)."""
+    # Bytes in the media boxes.
+    total = sum(end - start for start, end in ranges)
+    # Bytes the tracks use.
+    used = sum(track['used'] for track in tracks)
+    # Never negative (two tracks may share data).
+    return max(0, total - used), total
+
+
+# True when dropping 'unused' bytes of 'total' needs proof this code does not have: more than SLACK_LIMIT AND more than
+# SLACK_SHARE of the media data (S1, D-597). Such a file is never re-ordered: it is moved box by box, losing nothing.
+def _too_much_unreferenced(unused, total):
+    """True when the unreferenced media bytes are too many to drop without proof."""
+    # Both limits must be passed.
+    return unused > SLACK_LIMIT and unused > total * SLACK_SHARE
+
+
+# Judge the layout of a file for the time-ordered rewrite. Inputs: the top-level boxes and the movie index payload.
+# Output: (problem, refusal). problem is a plain reason the layout is not time-ordered AND the writer can fix it, or None.
+# refusal is a plain reason this code cannot judge or re-order the file (unusual tables, too many samples, a sound size it
+# cannot trust, a large share of the media data that no track points at), or None; the old box-by-box move then decides
+# and loses nothing. A file never has both. Never raises for the contents of the tables.
+def _layout_verdict(boxes, body):
+    """(plain reason the layout is not time-ordered or None, plain reason it cannot be judged or None)."""
+    # Names of the top-level boxes.
+    kinds = [item[0] for item in boxes]
+    # The index's place.
+    index_at = kinds.index(b'moov')
+    # Empty boxes after the first media data (not the reserve right behind the index): what an in-place edit leaves where an
+    # old index was. The ones in front of the media data are dropped by every rewrite anyway and do not count here.
+    first_data = kinds.index(b'mdat')
+    # Their total size.
+    empty = sum(item[2] for number, item in enumerate(boxes) if number > first_data and item[0] in {b'free', b'skip'}
+                and number != index_at + 1)
+    # The media data boxes as (first payload byte, end).
+    ranges = [(start + header, start + size) for kind, start, size, header in boxes if kind == b'mdat']
+    # Read the tracks; unusual files are not judged.
+    try:
+        # The per-sample facts.
+        tracks = _layout_tracks(body, ranges)
+        # Nothing to compare: the index holds no samples.
+        if not tracks or not any(track['count'] for track in tracks):
+            # No opinion.
+            return None, None
+        # Bytes of media data that no track points at.
+        unused, total = _unreferenced(tracks, ranges)
+        # Too many to drop without proof (S1): the writer would refuse, so the file is not judged.
+        if _too_much_unreferenced(unused, total):
+            # No opinion.
+            return None, 'a large part of its media data is not used by any track'
+        # The rewrite can drop empty boxes and a little unused media data.
+        if empty > SLACK_LIMIT:
+            # Say so.
+            return 'the file holds unused space between its boxes', None
+        # Leftover space inside the media data.
+        if unused > SLACK_LIMIT:
+            # Say so.
+            return 'the media data holds unused space that no track points at', None
+        # One track alone cannot be far from itself.
+        if len(tracks) < 2:
+            # Fine.
+            return None, None
+        # The reference track and the order the writer would store everything in.
+        reference = _reference_track(tracks)
+        # Where each piece would lie in that order: (first byte, end byte), counted from the start of the media data.
+        ideal, cursor = {}, 0
+        # Each piece in order.
+        for item in _ordered_pieces(tracks, reference):
+            # Remember where it would lie.
+            ideal[(item[2], item[3])] = (cursor, cursor + item[6])
+            # Move on.
+            cursor += item[6]
+        # Where each piece lies now, and when it starts.
+        actual, starts = {}, {}
+        # Each track.
+        for place, track in enumerate(tracks):
+            # Each piece of it.
+            for number, (first, count, _, when) in enumerate(_pieces(track)):
+                # First byte of the first sample to the end of the last.
+                actual[(place, number)] = _piece_span(track, first, count)
+                # Its start second.
+                starts[(place, number)] = when
+        # The reference track's pieces by start second.
+        anchors = sorted((starts[key], key) for key in actual if key[0] == reference)
+        # Start seconds for the search.
+        seconds = [item[0] for item in anchors]
+        # The space between two (first, end) intervals.
+        def gap(one, other):
+            # Zero when they touch or overlap.
+            return max(0, one[0] - other[1], other[0] - one[1])
+        # Each piece of the other tracks.
+        for key in actual:
+            # Not the reference.
+            if key[0] == reference:
+                # Skip.
+                continue
+            # The reference piece playing then.
+            anchor = anchors[max(0, bisect.bisect_right(seconds, starts[key]) - 1)][1]
+            # Further from it than the order the writer stores them in puts it, by more than the limit (S2, D-597): in
+            # a file with sparse pictures the writer's own order is the best there is, so the measure is the extra distance.
+            if gap(actual[key], actual[anchor]) - gap(ideal[key], ideal[anchor]) > GAP_LIMIT:
+                # Say so.
+                return 'subtitle, caption or chapter data lies far from the picture it belongs to', None
+    # Anything unusual: the file is not judged, and the reason goes to the Run Log.
+    except (ValueError, KeyError, IndexError, struct.error) as error:
+        # A plain reason: our own sentences are used as they are, anything else is named in general words.
+        reason = str(error) if isinstance(error, ValueError) and error.args and str(error)[:1].islower() else \
+            'its tables are unusual'
+        # Not judged.
+        return None, reason
+    # Time-ordered enough.
+    return None, None
+
+
+# Say, in plain words, why the media data of a file is not laid out in time order and the writer can fix it, or None
+# when it is, or when the file cannot be judged (see _layout_verdict). Inputs: the top-level boxes and the movie index
+# payload. The reasons: unused boxes after the media data (over SLACK_LIMIT), media data nothing points at (over SLACK_LIMIT
+# but not a large share), and a track whose data lies far (GAP_LIMIT) further from the picture than the time order puts it.
+def _layout_problem(boxes, body):
+    """A plain-English reason the layout is not time-ordered, or None."""
+    # The first half of the verdict.
+    return _layout_verdict(boxes, body)[0]
+
+
+# Read the top-level boxes and the movie index payload of a plain one-index file with media data and no fragments, for the
+# layout judgement. Output: (boxes, payload), or None for any other file (which is not judged).
+def _layout_input(path):
+    """(top-level boxes, movie index payload) of an ordinary one-index file, else None."""
+    # Open the file.
+    with open(path, 'rb') as file:
+        # Its top-level boxes.
+        boxes = _top_boxes(file)
+        # Names.
+        kinds = [item[0] for item in boxes]
+        # Only a plain one-index file with media data and no fragments is judged.
+        if kinds.count(b'moov') != 1 or b'mdat' not in kinds or b'moof' in kinds:
+            # No opinion.
+            return None
+        # The index payload.
+        _, start, size, header = boxes[kinds.index(b'moov')]
+        # Read it.
+        file.seek(start + header)
+        # Both.
+        return boxes, file.read(size - header)
+
+
+# The same for a file on disk. Output: a plain-English reason, or None (also for a file that is not an ordinary one-index
+# MP4 or MOV, which this code does not judge).
+def layout_problem(path):
+    """Why the file at path is not laid out in time order, or None."""
+    # What to judge.
+    found = _layout_input(path)
+    # No opinion.
+    if found is None:
+        # Not judged.
+        return None
+    # A compressed index is not judged.
+    try:
+        # Judge it.
+        return _layout_problem(*found)
+    # Damaged tables give no opinion.
+    except (ValueError, KeyError, IndexError, struct.error):
+        # Not judged.
+        return None
+
+
+# The start of the words layout_state gives for a file whose data cannot be re-ordered (D-607).
+OLD_ORDER_PREFIX = 'left in its old order: '
+# The reasons _layout_verdict gives when the file itself is damaged (the tables contradict each other or point outside the media
+# data). Such a file is not "left in its old order on purpose"; the state is 'cannot tell' (D-609).
+DAMAGE_REASONS = ('its sample tables disagree', 'a chunk lies outside the media data', 'no track has a sample')
+
+
+# Judge the layout of a file on disk for the "Fix streaming layout" action (D-596). Output: (state, words). State is one of
+# 'fine' (index first and the data of every track in playing order), 'index at end' (a player must fetch the end of the file
+# first), 'spread' (index first but a track's data lies far from the picture it belongs to, or the file holds unused space),
+# 'cannot tell' (the tables could not be read, so nothing is claimed) or 'not supported' (fragmented, compressed or outside
+# index, no media, not one index). 'words' is one plain sentence without a full stop. Reads only; layout_problem is unchanged.
+def layout_state(path):
+    """(state, words) for the file at path: fine, index at end, spread, cannot tell or not supported."""
+    # Read the boxes and the index.
+    try:
+        # Open the file.
+        with open(path, 'rb') as file:
+            # Its top-level boxes.
+            boxes = _top_boxes(file)
+            # Names.
+            kinds = [item[0] for item in boxes]
+            # A fragmented file is rewritten by nothing here.
+            if b'moof' in kinds or b'mfra' in kinds:
+                # Say so.
+                return 'not supported', 'the file is fragmented'
+            # One index and some media data are needed.
+            if kinds.count(b'moov') != 1:
+                # Say so.
+                return 'not supported', 'the file does not have exactly one movie index'
+            # Some media data is needed.
+            if b'mdat' not in kinds:
+                # Say so.
+                return 'not supported', 'the file has no media data'
+            # The index payload.
+            _, start, size, header = boxes[kinds.index(b'moov')]
+            # Read it.
+            file.seek(start + header)
+            body = file.read(size - header)
+            # A compressed index cannot be rewritten.
+            if b'cmov' in dict(library.atoms(body)):
+                # Say so.
+                return 'not supported', 'the movie index is compressed'
+            # Media kept in another file cannot be rewritten.
+            try:
+                # The refusal check of the rewrite itself.
+                _refuse_other_offsets(file, boxes, body)
+            # Its message is plain words.
+            except ValueError as error:
+                # Say so.
+                return 'not supported', str(error).rstrip('. ')
+        # The index's place.
+        at_end = kinds.index(b'moov') > kinds.index(b'mdat')
+        # The media data boxes as (first payload byte, end).
+        ranges = [(begin + head, begin + length) for kind, begin, length, head in boxes if kind == b'mdat']
+        # Whether the sample tables can be read at all (layout_problem gives None for both 'fine' and 'cannot judge').
+        try:
+            # The tracks that have samples.
+            tracks = _layout_tracks(body, ranges)
+            # Judged only when there is something to judge.
+            judged = True
+        # Unusual tables: no opinion.
+        except (ValueError, KeyError, IndexError, struct.error):
+            # Nothing is known about the tracks.
+            tracks, judged = [], False
+        # No samples at all.
+        if judged and not tracks:
+            # Say so.
+            return 'not supported', 'the file has no media samples'
+        # The reason, or None.
+        problem = _layout_problem(boxes, body) if judged else None
+        # Why the data cannot be put in playing order, when it cannot (trimmed uncompressed sound D-605, too many units D-602/D-604,
+        # a large unused part): such a file is left in its old order, so it must not be called "fine" (D-607).
+        old_order = _layout_verdict(boxes, body)[1]
+        # Unusual or damaged tables are the general 'cannot tell', not an old-order file (D-609).
+        if old_order == 'its tables are unusual' or old_order in DAMAGE_REASONS:
+            # Damage is named, but the file is not claimed to be in a good order on purpose.
+            damaged, old_order = old_order, None
+        # Not damaged.
+        else:
+            # Nothing to say.
+            damaged = None
+    # Damaged tables give no opinion.
+    except (ValueError, KeyError, IndexError, struct.error):
+        # Not judged.
+        return 'cannot tell', 'the file could not be read well enough to judge its layout'
+    # The index at the end comes first: a player must fetch the end of the file before it can start.
+    if at_end:
+        # Say so.
+        return 'index at end', 'the index is at the end of the file, so a player must fetch the end before it starts'
+    # Index first but the data is spread.
+    if problem:
+        # The reason as the check words it.
+        return 'spread', problem
+    # The tables contradict themselves or point outside the media data: nothing is claimed (D-609).
+    if damaged and damaged != 'its tables are unusual':
+        # Say why.
+        return 'cannot tell', f'the file could not be read well enough to judge its layout ({damaged})'
+    # Index first, but the data cannot be re-ordered: said plainly, never "fine" (D-607).
+    if old_order:
+        # The file is kept as it is.
+        return 'not supported', OLD_ORDER_PREFIX + old_order
+    # The tables could not be read, so nothing is claimed.
+    if not judged:
+        # Say so.
+        return 'cannot tell', 'the index is first, but the sample tables could not be read to judge the order of the data'
+    # All good.
+    return 'fine', 'the index is first and the data of every track is in playing order'
+
+
+# Why the file at path cannot be judged or re-ordered by the time-ordered layout (a plain reason for the Run Log), or None
+# when it can be, or is not an ordinary one-index file (S2, D-597).
+def layout_refusal(path):
+    """The plain reason the time-ordered layout cannot be used for the file, or None."""
+    # What to judge.
+    found = _layout_input(path)
+    # No opinion.
+    if found is None:
+        # Nothing to say.
+        return None
+    # Judge it.
+    try:
+        # The second half of the verdict.
+        return _layout_verdict(*found)[1]
+    # Damaged tables: the general reason.
+    except (ValueError, KeyError, IndexError, struct.error):
+        # Say so.
+        return 'its tables are unusual'
+
+
+# Build the sample-to-chunk table (stsc) for pieces, given the pieces' (sample count, description) in sample order.
+def _stsc_for(pieces):
+    """The 'stsc' box payload for chunks that hold the given (sample count, description) pairs, runs joined."""
+    # Rows: (first chunk, samples per chunk, description), a new row only when the pair changes.
+    rows = []
+    # Each chunk from 1.
+    for chunk, (count, description) in enumerate(pieces, 1):
+        # Same as the row before: nothing to add.
+        if rows and rows[-1][1:] == (count, description):
+            # Skip.
+            continue
+        # A new row.
+        rows.append((chunk, count, description))
+    # Version and flags 0, the row count, and the rows.
+    return struct.pack('>II', 0, len(rows)) + b''.join(struct.pack('>III', *row) for row in rows)
+
+
+# Put new sample-to-chunk and chunk offset tables into a track payload. Inputs: the payload of one 'trak', the new 'stsc'
+# payload, and the new offsets. Output: the new 'trak' payload.
+def _replace_chunking(payload, stsc, offsets, wide):
+    """payload (one trak) with its stsc and chunk offset boxes replaced; other boxes are kept byte for byte."""
+    # The result.
+    result = b''
+    # Visit each child.
+    for key, value in library.atoms(payload):
+        # Containers on the way to the sample table.
+        if key in CONTAINERS:
+            # Recurse.
+            value = _replace_chunking(value, stsc, offsets, wide)
+        # The sample-to-chunk table.
+        elif key == b'stsc':
+            # New one.
+            value = stsc
+        # The chunk offsets: 32-bit or 64-bit.
+        elif key in {b'stco', b'co64'}:
+            # Wide when asked or when an offset no longer fits.
+            use_wide = wide or any(item > LARGEST_32 for item in offsets)
+            # The new name and entries.
+            key = b'co64' if use_wide else b'stco'
+            # Version/flags, count, entries.
+            value = struct.pack(f'>II{len(offsets)}{"Q" if use_wide else "I"}', 0, len(offsets), *offsets)
+        # Add the child.
+        result += library.box(key, value)
+    # Done.
+    return result
+
+
+# The movie index payload with the new chunking of each track in place. Input: the payload and {track number: (stsc
+# payload, offsets, wide)}. Output: the new payload.
+def _rechunked_index(body, changes):
+    """body (a movie index payload) with the stsc and chunk offsets of the tracks in changes replaced."""
+    # The result and the number of the next 'trak'.
+    result, number = b'', -1
+    # Visit each child.
+    for key, value in library.atoms(body):
+        # Tracks are counted and changed.
+        if key == b'trak':
+            # Count it.
+            number += 1
+            # A track with new tables.
+            if number in changes:
+                # Replace them.
+                value = _replace_chunking(value, *changes[number])
+        # Add the child.
+        result += library.box(key, value)
+    # Done.
+    return result
+
+
+# Remove the chunking tables (stsc and chunk offsets) from a movie index payload, so two indexes can be compared apart
+# from how the samples are grouped into chunks and where the chunks lie.
+def _without_chunking(body):
+    """body with every 'stsc', 'stco' and 'co64' box left out (the other boxes byte for byte)."""
+    # The result.
+    result = b''
+    # Visit each child.
+    for key, value in library.atoms(body):
+        # The chunking tables go.
+        if key in {b'stsc', b'stco', b'co64'}:
+            # Skip.
+            continue
+        # Containers are searched.
+        if key in CONTAINERS:
+            # Recurse.
+            value = _without_chunking(value)
+        # Add the child.
+        result += library.box(key, value)
+    # Done.
+    return result
+
+
+# Write 'target' as 'source' with the index in front and the samples of all tracks in time order (see the heading
+# above). Inputs as make_fast_start, plus the open source file, its boxes, the index payload and the reserve. Output: none.
+# Raises ValueError when this layout cannot be made (the caller then uses the box-by-box move) or the file ends early;
+# removes the half-written target on any failure.
+def _write_time_ordered(file, boxes, body, target, reserve, update_progress):
+    """Write the time-ordered, web-optimised copy of the open source into target (created with mode 'xb')."""
+    # Names of the boxes and the place of the index and the first media data.
+    kinds = [item[0] for item in boxes]
+    first_data = kinds.index(b'mdat')
+    # The media data ranges.
+    ranges = [(start + header, start + size) for kind, start, size, header in boxes if kind == b'mdat']
+    # The per-sample facts (raises ValueError when not possible).
+    tracks = _layout_tracks(body, ranges)
+    # Nothing to order.
+    if not tracks:
+        # Not possible here.
+        raise ValueError('No samples to order.')
+    # Media data no track points at is dropped by this writer: never more than a little of it without proof (S1, D-597).
+    unused, total = _unreferenced(tracks, ranges)
+    # Too much to drop.
+    if _too_much_unreferenced(unused, total):
+        # The caller uses the old box-by-box move, which keeps every byte.
+        raise ValueError('a large part of its media data is not used by any track')
+    # The reference track decides which block comes first at the same second.
+    reference = _reference_track(tracks)
+    # Every piece in the order they play: (start second, 0 for the reference else 1, track position, piece number, first,
+    # count, bytes).
+    pieces = _ordered_pieces(tracks, reference)
+    # Boxes kept in front of the media data: everything but the index and empty boxes.
+    head = [item for number, item in enumerate(boxes[:first_data]) if item[0] not in {b'moov', b'free', b'skip'}]
+    # Boxes kept after the media data (not media data, not empty, not the index).
+    tail = [item for item in boxes[first_data:] if item[0] not in {b'mdat', b'moov', b'free', b'skip'}]
+    # The size of the kept boxes.
+    head_size, tail_size = sum(item[2] for item in head), sum(item[2] for item in tail)
+    # The new reserve box.
+    free_box = library.box(b'free', bytes(reserve - 8)) if reserve else b''
+    # Total media bytes and the header of the one new media box (16 bytes when it needs a 64-bit size).
+    payload = sum(item[6] for item in pieces)
+    header = 8 if payload + 8 <= LARGEST_32 else 16
+    # The new sample-to-chunk table of each track.
+    stscs = {}
+    # Each track's pieces in sample order give its chunk table.
+    for place, track in enumerate(tracks):
+        # (count, description) of each piece in sample order.
+        mine = sorted((item for item in pieces if item[2] == place), key=lambda item: item[3])
+        # The table.
+        stscs[place] = _stsc_for([(item[5], _piece_description(track, item[4])) for item in mine])
+    # First guess of the index size: the old one.
+    index_size = boxes[kinds.index(b'moov')][2]
+    # Repeat until the size settles (widening a table can change it).
+    for _ in range(4):
+        # Where the media data starts.
+        data_start = head_size + index_size + len(free_box) + header
+        # New offset of each piece, per track in piece order.
+        offsets = {place: [] for place in range(len(tracks))}
+        # Walk the pieces in file order.
+        cursor = data_start
+        # The track's pieces are numbered in sample order, so fill by number.
+        placed = {}
+        # Each piece.
+        for item in pieces:
+            # Where it lands.
+            placed[(item[2], item[3])] = cursor
+            # Move on.
+            cursor += item[6]
+        # Offsets per track in sample order.
+        for (place, number), where in sorted(placed.items()):
+            # Add.
+            offsets[place].append(where)
+        # The changes for the index.
+        changes = {tracks[place]['number']: (stscs[place], offsets[place], tracks[place]['wide']) for place in offsets}
+        # The new index.
+        moov = library.box(b'moov', _rechunked_index(body, changes))
+        # Settled.
+        if len(moov) == index_size:
+            # Stop.
+            break
+        # Try again with the new size.
+        index_size = len(moov)
+    # The size never settled.
+    else:
+        # Say so.
+        raise ValueError('The new movie index would not settle in size.')
+    # Expected total, for progress.
+    total = head_size + len(moov) + len(free_box) + header + payload + tail_size
+    # Bytes written so far.
+    written = 0
+    # Create the target; 'xb' never overwrites.
+    with open(target, 'xb') as output:
+        # Remove the half-written file if anything goes wrong.
+        try:
+            # The kept boxes in front.
+            for _, start, size, _ in head:
+                # Copy each.
+                file.seek(start)
+                output.write(file.read(size))
+                written += size
+            # The index and the reserve.
+            output.write(moov + free_box)
+            written += len(moov) + len(free_box)
+            # The header of the new media box.
+            output.write(struct.pack('>I4s', payload + 8, b'mdat') if header == 8
+                         else struct.pack('>I4sQ', 1, b'mdat', payload + 16))
+            written += header
+            # The pieces in time order.
+            for item in pieces:
+                # The track and the samples of this piece.
+                track, first, count = tracks[item[2]], item[4], item[5]
+                # Each stretch of the source this piece is made of (neighbouring samples are joined).
+                for begin, length in _piece_runs(track, first, count):
+                    # Copy it.
+                    written += _copy_run(file, output, begin, length)
+                # Report progress, never quite reaching 1 until the check has passed.
+                if update_progress:
+                    # From 0 to 0.99.
+                    update_progress(min(0.99, written / max(1, total)))
+            # The other boxes that followed the media data.
+            for _, start, size, _ in tail:
+                # Copy each.
+                file.seek(start)
+                output.write(file.read(size))
+                written += size
+        # Everything, including a Stop.
+        except BaseException:
+            # Close first so it can be removed.
+            output.close()
+            # Delete the partial file.
+            os.unlink(target)
+            # Pass the error on.
+            raise
+
+
+# Copy 'length' bytes from 'start' of the source to the output in blocks of at most 8 MiB. Output: bytes copied. Raises
+# ValueError when the source ends early.
+def _copy_run(file, output, start, length):
+    """Copy length bytes from the source at start to the output; returns length."""
+    # Go to the start.
+    file.seek(start)
+    # Bytes left.
+    left = length
+    # Block by block.
+    while left:
+        # Read.
+        block = file.read(min(left, 8 << 20))
+        # The file ended early.
+        if not block:
+            # Say so.
+            raise ValueError('The file ended early.')
+        # Write.
+        output.write(block)
+        # Less left.
+        left -= len(block)
+    # Done.
+    return length
+
+
 # Prove that a web-optimised file is right: movie index in front, reserve present, same samples, same index apart from
 # offsets. Raises ValueError, in plain words, on a difference.
-def _check_fast_start(source, target, reserve):
+def _check_fast_start(source, target, reserve, relayout=False):
     # The layout must report fast start.
     if not library.movie_layout(target)['fast_start']:
         # Message shown to the user.
@@ -3408,8 +4871,19 @@ def _check_fast_start(source, target, reserve):
     if _digest_tracks(source) != _digest_tracks(target):
         # Message shown to the user.
         raise ValueError('The web-optimised file does not hold the same samples.')
-    # The rest of the index must be equal once offsets are ignored.
-    if _plain_index(source) != _plain_index(target):
+    # A check that does not depend on any sample size in the tables (S1, D-597): the media boxes of the new file must hold
+    # the bytes of the old ones, bar the small leftover the writer may drop. A wrong size field can make a writer skip
+    # bytes and the digests above agree with it; the box sizes cannot.
+    if not library.media_bytes_kept(library.media_bytes(source), library.media_bytes(target)):
+        # Message shown to the user.
+        raise ValueError('The web-optimised file holds less media data than the original.')
+    # The time-ordered layout leaves no track far from the picture (D-594).
+    if relayout and layout_problem(target) is not None:
+        # The caller falls back to the old box-by-box move (S2, D-597).
+        raise _LayoutNotReached('a track still lies far from the picture it belongs to')
+    # The rest of the index must be equal once offsets are ignored (and, after a time-ordered rewrite, once the grouping of
+    # samples into chunks is ignored too: the sample bytes were compared above through each file's own tables).
+    if _plain_index(source, not relayout) != _plain_index(target, not relayout):
         # Message shown to the user.
         raise ValueError('The web-optimised file changed the movie index.')
 
@@ -3980,6 +5454,40 @@ def hides(track):
     return bool(track['hidden'] or track['stretches'] > 1 or track['speed_change'] or track['unknown'])
 
 
+# The sound tracks of an MP4 or MOV whose edit list does not play the whole sound from its start: a start or end cut off by an editor
+# (D-611, D-605). Input: the file's path. Output: a set of track numbers (the position among all the file's tracks, as uneven_tracks counts).
+# A file that is not an ISO media file gives an empty set. Raises ValueError, KeyError, IndexError or struct.error for a damaged index.
+@plain_damage('movie index of the file')
+def trimmed_sound_tracks(path):
+    """The numbers of the sound tracks whose edit list plays only part of the sound (a trim), as an editor leaves them."""
+    # The movie index.
+    movie = read_movie(path)
+    # Not an ISO media file.
+    if movie is None:
+        # Nothing to report.
+        return set()
+    # The movie clock.
+    movie_scale = _timed(dict(movie)[b'mvhd'])[0]
+    # The result.
+    found = set()
+    # Visit each track.
+    for number, (_, handler, boxes) in enumerate(_tracks(movie)):
+        # Only sound.
+        if handler != b'soun':
+            # Skip others.
+            continue
+        # The media clock and the media length of the track.
+        mdhd = _children(boxes[b'mdia'])[b'mdhd']
+        scale = struct.unpack_from('>I', mdhd, 20 if mdhd[0] == 1 else 12)[0] or 1
+        length = struct.unpack_from('>Q', mdhd, 24)[0] if mdhd[0] == 1 else struct.unpack_from('>I', mdhd, 16)[0]
+        # A track that plays less than all of its sound.
+        if not _plays_whole_sound(boxes, movie_scale or 1, scale, length):
+            # Remember it.
+            found.add(number)
+    # Hand back the set.
+    return found
+
+
 # What a track other than video holds, by its handler.
 TRACK_KINDS = {b'soun': 'sound', b'sbtl': 'subtitle', b'text': 'subtitle', b'subt': 'subtitle', b'clcp': 'subtitle'}
 
@@ -4306,9 +5814,10 @@ def _stored(ffprobe, path):
     return result
 
 
-# The formats of a sample description for uncompressed sound.
-PCM_FORMATS = {b'sowt', b'twos', b'in24', b'in32', b'fl32', b'fl64', b'lpcm', b'raw ', b'NONE', b'ipcm', b'fpcm',
-               b'ulaw', b'alaw'}
+# The formats of a sample description whose sound is compared as one hash of all its bytes when a copy is verified. A
+# different set from PCM_FORMATS above, which is only for the frame size (D-601: the two shared a name and the later won).
+PCM_COMPARE_FORMATS = {b'sowt', b'twos', b'in24', b'in32', b'fl32', b'fl64', b'lpcm', b'raw ', b'NONE', b'ipcm', b'fpcm',
+                       b'ulaw', b'alaw'}
 
 
 # Hash all the stored bytes of one track with ffmpeg, ignoring edit lists. Output: the hash as text (SHA-256).
@@ -4347,7 +5856,7 @@ def verify_carried(source, destination, sources, ffprobe, ffmpeg):
                     samples.pop()
         # Uncompressed (PCM) sound is compared as one hash of all its bytes, not packet by packet. Reason not recorded.
         if (originals[origin][1] == b'soun'
-                and _table(originals[origin][2]).get(b'stsd', b'')[12:16] in PCM_FORMATS):
+                and _table(originals[origin][2]).get(b'stsd', b'')[12:16] in PCM_COMPARE_FORMATS):
             # Compare a hash of all stored bytes.
             same = bool(held.get(origin)) and (_track_bytes(ffmpeg, source, origin)
                                                == _track_bytes(ffmpeg, destination, number))

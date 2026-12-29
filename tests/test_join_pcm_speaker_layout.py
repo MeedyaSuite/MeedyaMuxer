@@ -150,7 +150,7 @@ class PcmInMovAndMp4Tests(unittest.TestCase):
                  [make_layout_clip(self.folder / f'{name}-flac.mkv', layout, channels, 'flac'),
                   make_layout_clip(self.folder / f'{name}-pcm.mov', layout, channels, 'pcm_s24le')])
         out = self.folder / f'{name}-out{extension}'
-        job = {'sources': [str(c) for c in clips], 'destination': str(out), 'trims': [{}, {}]}
+        job = {'deepPCM': 'keep', 'sources': [str(c) for c in clips], 'destination': str(out), 'trims': [{}, {}]}
         checked = pick(printed_lines(worker.run_join_check, dict(job), self.folder), 'MEEDYA_JOIN_CHECK=')
         option = next((o for o in checked['options'] if o['reference'] == worker.LOSSLESS_AUDIO), None)
         if option is None:
@@ -230,7 +230,7 @@ class UntouchedPcmKeepsItsLabelTests(unittest.TestCase):
     def run_join(self, clips, extension, name, answer=None, extra=None):
         """Check and then run a join of `clips`; (check dict, refusal reason or None, output path). `answer` is the whole-join sound answer."""
         out = self.folder / f'{name}{extension}'
-        job = {'sources': [str(c) for c in clips], 'destination': str(out), 'trims': [{} for _ in clips]}
+        job = {'deepPCM': 'keep', 'sources': [str(c) for c in clips], 'destination': str(out), 'trims': [{} for _ in clips]}
         job.update(extra or {})
         checked = pick(printed_lines(worker.run_join_check, dict(job), self.folder), 'MEEDYA_JOIN_CHECK=')
         option = next((o for o in checked['options'] if o['reference'] == answer), None) if answer is not None else None
@@ -344,7 +344,7 @@ class StatedPcmMeetsUnstatedPcmTests(unittest.TestCase):
     def run_join(self, name, clips, extension, answer=None, layout=None):
         """Join `clips` to `extension`; the (refusal reason, output path). `layout` is a plan for the sound rows, `answer` a conversion choice."""
         out = self.folder / f'{name}{extension}'
-        job = {'sources': [str(c) for c in clips], 'destination': str(out), 'trims': [{} for _ in clips]}
+        job = {'deepPCM': 'keep', 'sources': [str(c) for c in clips], 'destination': str(out), 'trims': [{} for _ in clips]}
         if layout:
             job['layout'] = layout
         checked = pick(printed_lines(worker.run_join_check, dict(job), self.folder), 'MEEDYA_JOIN_CHECK=')
@@ -559,7 +559,7 @@ class TrimmedPcmKeepsItsLabelTests(unittest.TestCase):
                     name = f'trim-{video}-' + layout.replace('(', '_').replace(')', '')
                     clips = [make_video_layout_clip(self.folder / f'{name}-{n}.mov', layout, channels, video) for n in (1, 2)]
                     out = self.folder / f'{name}-out.mov'
-                    job = {'sources': [str(c) for c in clips], 'destination': str(out), 'acceptDetailLoss': True,
+                    job = {'deepPCM': 'keep', 'sources': [str(c) for c in clips], 'destination': str(out), 'acceptDetailLoss': True,
                            'trims': [{'start': '1', 'end': '4'}, {'start': '1', 'end': '4'}]}
                     lines = printed_lines(worker.run_join_job, job, self.folder)
                     self.assertTrue(out.exists(), pick(lines, 'MEEDYA_JOIN_REFUSED='))
@@ -598,7 +598,7 @@ class PcmFilmMeetsDolbyClipTests(unittest.TestCase):
     def run_join(self, name, clips, extension, answer):
         """Check then run; (reason, out)."""
         out = self.folder / f'{name}{extension}'
-        job = {'sources': [str(c) for c in clips], 'destination': str(out), 'trims': [{} for _ in clips], 'acceptDetailLoss': True}
+        job = {'deepPCM': 'keep', 'sources': [str(c) for c in clips], 'destination': str(out), 'trims': [{} for _ in clips], 'acceptDetailLoss': True}
         lines = printed_lines(worker.run_join_check, dict(job), self.folder)
         checked = pick(lines, 'MEEDYA_JOIN_CHECK=')
         if not checked:

@@ -16,6 +16,8 @@ enum QueueJobKind: String, CaseIterable {
     case lookupTag
     /// Save one version and angle (or one chosen path of scenes) of a disc as an ordinary file; made by the Disc sheet and never edited (D-469).
     case discSave
+    /// Repair the streaming layout of many MP4, M4V, M4A and MOV files in place; made by Fix Streaming Layout and never edited (D-596).
+    case layoutFix
 
     /// The words the Run Log banner uses for the job.
     var bannerWord: String {
@@ -26,6 +28,7 @@ enum QueueJobKind: String, CaseIterable {
         case .metadataSave: return "Metadata"
         case .lookupTag: return "Look up & tag"
         case .discSave: return "Disc"
+        case .layoutFix: return "Streaming layout"
         }
     }
 
@@ -38,6 +41,8 @@ enum QueueJobKind: String, CaseIterable {
         case .metadataSave: return "Metadata · \(source) → \(output)"
         case .lookupTag: return "Look up & tag · \(source) → \(output)"
         case .discSave: return "Disc · \(source) → \(output)"
+        // `clips` is the number of files and `output` the folder they share ("Streaming layout · 12 files in Films").
+        case .layoutFix: return "Streaming layout · \(clips == 1 ? "1 file" : "\(clips) files") in \(output.isEmpty ? "this Mac" : output)"
         }
     }
 
@@ -50,6 +55,7 @@ enum QueueJobKind: String, CaseIterable {
         case .metadataSave: return "Saving the tags of"
         case .lookupTag: return "Looking up and tagging"
         case .discSave: return "Saving from the disc"
+        case .layoutFix: return "Fixing the streaming layout of"
         }
     }
 }

@@ -173,43 +173,79 @@ def packet_digest(path, tools, keep_times=False):
     The hidden picture track of chapter pictures (FFmpeg lists it as a picture stream marked timed_thumbnails) is not
     part of the film: it is checked on its own by `verify_pictures`."""
     # Ask ffprobe (the media inspector) for each stream's index and whether it is flagged timed_thumbnails.
-    probe = subprocess.run([tools['ffprobe'], '-v', 'error', '-show_entries', 'stream=index:stream_disposition=timed_thumbnails',
+    probe = subprocess.run([tools['ffprobe'], '-v', 'error', '-show_entries', 'stream=index,codec_name,codec_type:stream_disposition=timed_thumbnails',
                             '-of', 'json', str(path)], capture_output=True)
     # Stream numbers to leave out.
     skip = []
+    # Uncompressed (PCM) sound streams of an MP4 or MOV: compared as one hash of all their bytes (D-601).
+    whole = []
+    # The streams as listed (None when they could not be read).
+    streams = None
     # The JSON may be malformed.
     try:
+        # D-610: a failed ffprobe is not an answer, whatever it printed: the list is then treated as unreadable.
+        if probe.returncode != 0:
+            # Handled as unreadable below.
+            raise ValueError('ffprobe failed')
+        # The streams as listed.
+        streams = json.loads(probe.stdout or b'{}').get('streams', [])
         # Collect streams flagged as timed thumbnails (the hidden chapter picture track).
-        skip = [item['index'] for item in json.loads(probe.stdout or b'{}').get('streams', [])
-                if (item.get('disposition') or {}).get('timed_thumbnails')]
+        skip = [item['index'] for item in streams if (item.get('disposition') or {}).get('timed_thumbnails')]
+        # D-601: the web-optimised re-order may group PCM sound into other chunks, and FFmpeg cuts PCM packets by chunk, so
+        # the packets differ in number while every byte and every sound is the same. Only for MP4 and MOV (keep_times).
+        if keep_times:
+            # Stream numbers of PCM sound.
+            whole = [item['index'] for item in streams if str(item.get('codec_name', '')).startswith('pcm_')
+                     and item['index'] not in skip]
     # Bad JSON or unexpected shape.
     except (ValueError, KeyError, TypeError):
-        # Then nothing is skipped.
-        skip = []
-    # Select all video, audio and subtitle streams ('?' means "if any"), then remove each skipped stream with a negative map
-    # ('-0:N').
-    maps = ['-map', '0:v?', '-map', '0:a?', '-map', '0:s?'] + [part for index in skip for part in ('-map', f'-0:{index}')]
-    # Start ffmpeg in copy mode writing framemd5 lines to standard output ('-' means stdout); '-nostdin' stops it reading the
-    # keyboard and the error stream is discarded. With keep_times (MP4 and MOV) '-copyts' keeps the times as stored: without it FFmpeg
-    # shifts every time by the whole file's start, and a copy that gains a hidden picture track starting at 0 would shift the film's
-    # times although the film's own packets are identical (a B-frame MP4 with no edit list was wrongly refused for this). The other
-    # routes rewrite the file with FFmpeg, which moves a late start to 0, so they must compare without it.
-    process = subprocess.Popen([tools['ffmpeg'], '-v', 'error', '-nostdin', *(['-copyts'] if keep_times else []), '-i', str(path), *maps, '-c', 'copy',
-                                '-f', 'framemd5', '-'], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        # Then nothing is skipped and no stream is hashed whole.
+        skip, whole, streams = [], [], None
+    # PCM streams are left out of the packet lines and hashed whole below.
+    skip = skip + whole
+    # Whether anything is left to list packets for (D-608): a picture, non-PCM sound or subtitle stream. With none left FFmpeg has
+    # nothing to write and fails ("Output file does not contain any stream"), as it did for a file whose only stream is PCM sound.
+    # D-610: when the stream list could not be read, or ffprobe failed, or it listed nothing for a real file, FFmpeg is run (it then
+    # refuses honestly if it cannot read the file either): an empty list must never mean "nothing to check".
+    run = not streams or any(item.get('codec_type') in ('video', 'audio', 'subtitle') and item['index'] not in skip
+                                 for item in streams)
     # The running hash.
     digest = hashlib.sha256()
-    # Read the lines as they arrive, closing the pipe afterwards.
-    with process.stdout:
-        # One packet per line.
-        for line in process.stdout:
-            # Lines starting with '#' are header comments that differ between files (file name, stream list), so they are skipped.
-            if not line.startswith(b'#'):
-                # Feed the packet line into the hash.
-                digest.update(line)
-    # Wait for ffmpeg to finish; a nonzero exit status means it failed.
-    if process.wait():
-        # Refuse: the check could not be done.
-        raise ValueError('The packets of the file could not be read to check the copy.')
+    # Only when there is something to list.
+    if run:
+        # Select all video, audio and subtitle streams ('?' means "if any"), then remove each skipped stream with a negative map
+        # ('-0:N').
+        maps = ['-map', '0:v?', '-map', '0:a?', '-map', '0:s?'] + [part for index in skip for part in ('-map', f'-0:{index}')]
+        # Start ffmpeg in copy mode writing framemd5 lines to standard output ('-' means stdout); '-nostdin' stops it reading the
+        # keyboard and the error stream is discarded. With keep_times (MP4 and MOV) '-copyts' keeps the times as stored: without it FFmpeg
+        # shifts every time by the whole file's start, and a copy that gains a hidden picture track starting at 0 would shift the film's
+        # times although the film's own packets are identical (a B-frame MP4 with no edit list was wrongly refused for this). The other
+        # routes rewrite the file with FFmpeg, which moves a late start to 0, so they must compare without it.
+        process = subprocess.Popen([tools['ffmpeg'], '-v', 'error', '-nostdin', *(['-copyts'] if keep_times else []), '-i', str(path), *maps, '-c', 'copy',
+                                    '-f', 'framemd5', '-'], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        # Read the lines as they arrive, closing the pipe afterwards.
+        with process.stdout:
+            # One packet per line.
+            for line in process.stdout:
+                # Lines starting with '#' are header comments that differ between files (file name, stream list), so they are skipped.
+                if not line.startswith(b'#'):
+                    # Feed the packet line into the hash.
+                    digest.update(line)
+        # Wait for ffmpeg to finish; a nonzero exit status means it failed.
+        if process.wait():
+            # Refuse: the check could not be done.
+            raise ValueError('The packets of the file could not be read to check the copy.')
+    # Each PCM stream: one hash of all its bytes, whatever the packet boundaries (D-601).
+    for index in whole:
+        # Copy the stream's bytes to FFmpeg's hash muxer.
+        done = subprocess.run([tools['ffmpeg'], '-v', 'error', '-nostdin', '-ignore_editlist', '1', '-i', str(path), '-map', f'0:{index}', '-c', 'copy',
+                               '-f', 'hash', '-hash', 'sha256', '-'], capture_output=True)
+        # A failure means the check could not be done.
+        if done.returncode:
+            # Refuse.
+            raise ValueError('The packets of the file could not be read to check the copy.')
+        # Feed the stream number and its hash into the digest.
+        digest.update(f'pcm {index} '.encode() + done.stdout)
     # The hash as hexadecimal text.
     return digest.hexdigest()
 
@@ -660,11 +696,14 @@ def stage_quicktime(source, staged, document, kind, tools, say=None, free_bytes=
     staged = chapter_mp4.write_chapters(staged, rows, languages, say, free_bytes, report, pictures, link_every_track)
     # With the web-optimised setting on and the index not in front, move it to the front (D-122).
     # keep_index_at_end is set when a later step (the library package) puts the index in front once, last (#718).
-    if web_optimised.enabled() and not keep_index_at_end and not library.movie_layout(staged)['fast_start']:
+    # D-594: chapter data and pictures are appended at the end of the file, so a file that had its index in front can now have
+    # its chapter track far from the picture; the pass runs then too (it does nothing when the layout is already right).
+    if web_optimised.enabled() and not keep_index_at_end and (
+            not library.movie_layout(staged)['fast_start'] or mp4_edits.layout_problem(staged) is not None):
         # D-122: with the setting on, a saved edit leaves the file web-optimised. The staged copy is rewritten after
         # the room check; with no room, or if it cannot be done, the layout stays and the Run Log says why.
         # Progress message.
-        say('Putting the index of the copy in front of the media data (the web-optimised setting is on)…')
+        say('Putting the index of the copy in front of the media data and its tracks in time order (the web-optimised setting is on)…')
         # Do the rewrite; with no room or on failure the layout stays and the Run Log says why.
         result = web_optimised.optimise(staged, say=say, setting=True)
         # The caller may not want the report.

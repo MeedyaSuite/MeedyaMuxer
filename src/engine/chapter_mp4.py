@@ -749,7 +749,7 @@ def _without_reference(payload):
     return b''.join(result)
 
 
-# Input: a box payload. Output: the same bytes with the 'tref' boxes and the chunk offsets removed or normalised,
+# Input: a box payload. Output: the same bytes with the 'tref' boxes and the chunk tables (grouping and offsets) removed,
 # recursively. Two tracks that should be unchanged compare equal even though their sample offsets moved.
 def _signature(payload):
     """A track with its chapter reference and chunk offsets left out, to compare tracks that should not have changed."""
@@ -765,10 +765,12 @@ def _signature(payload):
         if kind in mp4_edits.CONTAINERS:
             # Recurse.
             value = _signature(value)
-        # A chunk offset table: keep only the entry count, because the offsets themselves may change.
-        elif kind in (b'stco', b'co64'):
-            # Re-pack the count read at byte 4.
-            value = struct.pack('>I', struct.unpack_from('>I', value, 4)[0])
+        # How the samples are grouped into chunks and where the chunks lie may change (the time-ordered layout, D-594):
+        # the sample sizes and times, which stay in the signature, say what the samples are, and the packets are compared
+        # separately.
+        elif kind in (b'stco', b'co64', b'stsc'):
+            # Left out.
+            continue
         # Add the child.
         result += library.box(kind, value)
     # The comparable bytes.
@@ -991,11 +993,14 @@ def write_chapters(staged, rows, languages, say=None, free_bytes=None, report=No
     # Make sure the temporary file is removed.
     try:
         # Rewrite the whole file into the temporary copy with the index in front and a reserve of free space.
-        mp4_edits.make_fast_start(staged, second, mp4_edits.reserve_for(staged))
-        # Copy the modification time, permissions and similar attributes.
-        library.copy_file_attributes(staged, second)
-        # Replace the staged file with the new one in one step.
-        os.replace(second, staged)
+        # make_fast_start falls back to the old box-by-box move when the time-ordered layout cannot be reached (D-597), so a
+        # file that the old engine could make fast start never fails the chapter save for that reason. False means nothing was
+        # written (the index is already in front with its reserve): there is then nothing to swap.
+        if mp4_edits.make_fast_start(staged, second, mp4_edits.reserve_for(staged), note=say):
+            # Copy the modification time, permissions and similar attributes.
+            library.copy_file_attributes(staged, second)
+            # Replace the staged file with the new one in one step.
+            os.replace(second, staged)
     # Runs on success and on error.
     finally:
         # Delete the temporary file if it is still there.

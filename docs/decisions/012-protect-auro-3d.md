@@ -8,6 +8,7 @@
 **Rules out:** any lossy or lower-precision conversion of a protected track.
 **Where:** `src/remux_helper.py` Joining; being implemented.
 **Supersedes:** nothing.
+**Refined by:** [D-603](603-24-bit-32-bit-and-float-pcm-is-stored-as-alac-in-mp4-and-mov-and-flac-in-mkv.md)
 
 **Superseded in part by:** D-051
 

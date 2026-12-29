@@ -264,7 +264,7 @@ extension MacRemuxHelperApp {
                             // Gap.
                             Spacer()
                             // Back to its tab (locked while a run is active), up and down (the running job stays first).
-                            if job.jobKind != .iamfCopy && job.jobKind != .lookupTag && job.jobKind != .discSave {
+                            if job.jobKind != .iamfCopy && job.jobKind != .lookupTag && job.jobKind != .discSave && job.jobKind != .layoutFix {
                                 Button { workflow.editPendingJob(job.id) } label: { Image(systemName: "pencil") }
                                     .buttonStyle(.borderless)
                                     .help("Take this job back to its tab to change it")

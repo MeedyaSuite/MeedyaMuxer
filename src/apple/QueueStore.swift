@@ -18,7 +18,7 @@ struct SavedFile: Codable, Equatable {
 
 /// One job as it is kept on disk: the answers it was added with (D-350) and the frozen request for the worker.
 struct SavedJob: Codable, Equatable {
-    /// The kind of job: the raw text of `QueueJobKind` ("remux", "iamfCopy", "join", "metadataSave", "lookupTag" or "discSave").
+    /// The kind of job: the raw text of `QueueJobKind` ("remux", "iamfCopy", "join", "metadataSave", "lookupTag", "discSave" or "layoutFix").
     var kind: String
     /// Every file the job reads, in order. The first is the job's own file (a join's first clip).
     var inputs: [SavedFile]
@@ -160,9 +160,11 @@ struct QueueStore {
         // Version 2 whenever a field only this build knows is present (D-400).
         // A queued look-up job (D-401) is also a reason: build 85 would otherwise read it as a remux.
         // A queued disc job (D-469) is one too, for the same reason: an older build would otherwise run it as a remux.
+        // So is a queued Fix Streaming Layout job (D-596): an older build would otherwise read its file list as one remux.
         let everyJob = waiting + [running].compactMap { $0 } + review.map(\.job) + putBack.map(\.job)
         let usesNew = !review.isEmpty || !putBack.isEmpty
-            || everyJob.contains { $0.kind == QueueJobKind.lookupTag.rawValue || $0.kind == QueueJobKind.discSave.rawValue }
+            || everyJob.contains { $0.kind == QueueJobKind.lookupTag.rawValue || $0.kind == QueueJobKind.discSave.rawValue
+                || $0.kind == QueueJobKind.layoutFix.rawValue }
             || (waiting + [running].compactMap { $0 }).contains { $0.opusLevel != nil || $0.aacEncoder != nil || $0.aacLevel != nil }
         // Version 3 when any job holds its frozen Settings (D-518).
         let holdsSettings = (waiting + [running].compactMap { $0 }).contains { $0.frozenEnvironment != nil }
@@ -260,7 +262,9 @@ enum QueueRestore {
 
     /// The first input that is no longer on the disk, or nil.
     private static func missing(_ job: SavedJob, _ facts: FileFacts) -> SavedFile? {
-        job.inputs.first { !facts.exists($0.path) }
+        // A layout fix names many files and the worker says what became of each, so one gone file does not fail the whole job (D-596).
+        if job.kind == QueueJobKind.layoutFix.rawValue { return nil }
+        return job.inputs.first { !facts.exists($0.path) }
     }
 
     /// The name of a saved input for a message: the file's name, or the volume name of a disc in a drive.
@@ -296,6 +300,8 @@ enum QueueRestore {
     /// The files of a saved job for the clash rule.
     static func files(_ job: SavedJob) -> QueueFiles {
         let urls = job.inputs.map { URL(fileURLWithPath: $0.path) }
+        // A layout fix replaces every one of its files, so the clash rules protect all of them (D-596).
+        if job.kind == QueueJobKind.layoutFix.rawValue { return QueueFiles(inputs: urls, removes: urls) }
         return QueueFiles(inputs: urls, removes: job.trashesSource || job.replacesOriginal ? Array(urls.prefix(1)) : [])
     }
 
@@ -367,9 +373,13 @@ enum QueueRestore {
     }
 
     /// The reason a restored job must not run now, or nil when it may. Looked at just before it starts.
+    /// - A layout fix is never refused here: the worker judges each of its files itself.
     /// - The file must be there, with the size and modified time it had when saved.
     /// - The output name must still be free (not for a metadata save, whose name is its own file's).
     static func recheck(_ job: SavedJob, facts: FileFacts) -> String? {
+        // A layout fix judges every file again when it reaches it (a file may have been fixed, moved or changed since), so a change
+        // here is no reason to refuse the job (D-596).
+        if job.kind == QueueJobKind.layoutFix.rawValue { return nil }
         for file in job.inputs {
             guard facts.exists(file.path), let seen = facts.look(file.path) else { return missingSentence(file) }
             if seen.size != file.size || abs(seen.modified - file.modified) > 0.001 {

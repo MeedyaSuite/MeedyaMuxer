@@ -34,6 +34,7 @@ from functools import lru_cache
 # functools.partial binds an argument of a function ahead of the call.
 import functools
 import ctypes
+import errno
 # faulthandler writes a Python traceback to a file if the interpreter itself crashes.
 import faulthandler
 # filecmp compares files byte for byte, used to prove a copy matches its source.
@@ -237,6 +238,10 @@ import properties_read
 # web_optimised: puts the movie index of a new MP4, M4A or MOV in front of its media data when that setting is on
 # (D-116).
 import web_optimised
+# layout_repair: the "Fix streaming layout" action, which repairs existing MP4, M4V, M4A and MOV files in place (D-596).
+import layout_repair
+# damaged_input: the exception classes that mean "the input file is damaged".
+import damaged_input
 # safe_xml: reads XML from a media file without letting the file define its own entities.
 import safe_xml
 # two_view_copy puts back and checks the picture descriptions of 3D video with two views in a whole copy by macOS (D-287, #444).
@@ -4035,7 +4040,7 @@ def match_attachments(expected, actual):
 
 
 # Say, for each track of an MKV made from an MKV, which source track it holds and what changed on purpose.
-def matroska_track_plan(before, planned, written, origins, changed=(), excluded=(), colour_written=(), stereo_written=(), reencoded=None):
+def matroska_track_plan(before, planned, written, origins, changed=(), excluded=(), colour_written=(), stereo_written=(), reencoded=None, stored=None):
     # Position (counted among non-attached tracks) by the source's stream index.
     positions = {stream['index']: position for position, stream in enumerate(
         stream for stream in before['streams'] if not is_attached(stream))}
@@ -4082,10 +4087,14 @@ def matroska_track_plan(before, planned, written, origins, changed=(), excluded=
                                         ({'Colour'} if number in colour_written else set())
                                         | ({'StereoMode'} if number in stereo_written else set())
                                         # A re-encoded track's old size and rate statistics are not put back.
-                                        | ({'Statistics'} if reencoded and number in reencoded else set()),
+                                        | ({'Statistics'} if (reencoded and number in reencoded) or (stored and number in stored) else set()),
                                         # Its name tags say the new format.
                                         functools.partial(reencode.renamed_title, codec=reencoded[number])
-                                        if reencoded and number in reencoded else None))
+                                        if reencoded and number in reencoded
+                                        # Deep PCM stored as ALAC or FLAC: the words PCM and LPCM in its names become the new
+                                        # format's name, the same as the names the job expects (stored_pcm_title).
+                                        else functools.partial(stored_pcm_title, codec=stored[number])
+                                        if stored and number in stored else None))
     # Return the plan and the positions of the source tracks that were left out on purpose.
     return plan, {positions[index] for index in excluded if index in positions}
 
@@ -6469,7 +6478,7 @@ def refuse_later_dvd_piece(source, number, copy):
 # Returns a message. Raises RuntimeError when disk space is short or the parts differ in a way a join cannot span, or
 # the join fails.
 # Side effects: writes parts and copies in a staging folder; the final join is made by run_join_job (nested).
-def copy_spliced(source, destination, report, found, picture_shape=None, data_sidecar=True):
+def copy_spliced(source, destination, report, found, picture_shape=None, data_sidecar=True, deep_pcm='keep', original_leaves=False):
     # Unpack what the detection found; cuts is a list of (position, reason).
     size, _, cuts, _ = found
     # The work needs about four times the source size (parts, copies, join).
@@ -6507,7 +6516,8 @@ def copy_spliced(source, destination, report, found, picture_shape=None, data_si
         # Differing shapes use the other route.
         if shapes_differ:
             # Hand over to the shape-aware copy.
-            return copy_spliced_shapes(source, destination, report, parts, folder, picture_shape, side)
+            return copy_spliced_shapes(source, destination, report, parts, folder, picture_shape, side,
+                                       deep_pcm=deep_pcm, original_leaves=original_leaves)
         # Temporary MKV copies, in order.
         copies = []
         # Number the parts from 1 so messages and file names match what the user sees, and copy each into a temporary
@@ -6527,7 +6537,8 @@ def copy_spliced(source, destination, report, found, picture_shape=None, data_si
             # The job description: the sources and destination as text, and one empty trim for each clip (no trimming);
             # nested=True says it runs inside this job.
             run_join_job({'sources': [str(path) for path in copies], 'destination': str(destination),
-                          'trims': [{} for _ in copies]}, nested=True)
+                          'trims': [{} for _ in copies], 'deepPCM': deep_pcm,
+                          'deepPCMOriginalsLeave': bool(original_leaves)}, nested=True)
         # run_join_job exits with SystemExit when it fails (its reason is already shown).
         except SystemExit:
             # Say what happened; 'from None' hides the exit exception.
@@ -6545,7 +6556,8 @@ def copy_spliced(source, destination, report, found, picture_shape=None, data_si
 # keep_data_sidecar) and join_name (say 'clips' not 'recordings').
 # Returns a message. Raises RuntimeError if the joined stream does not hold every packet once. Side effects: staging
 # files; publishes the sidecar.
-def copy_spliced_shapes(source, destination, report, parts, folder, picture_shape, side=None, join_name=False):
+def copy_spliced_shapes(source, destination, report, parts, folder, picture_shape, side=None, join_name=False,
+                        deep_pcm='keep', original_leaves=False):
     # The parts are renamed first: their names hold the source's name, and a quote or backslash in it would break the
     # concat list's quoting for good (R9).
     # Rename each part to a plain name first (part01.ts, ...); a quote in a long name would break the concat list below.
@@ -6578,7 +6590,7 @@ def copy_spliced_shapes(source, destination, report, parts, folder, picture_shap
     # The channel names and the guide are the original recording's, not the placeholders of the temporary stream.
     # Run the ordinary copy of the joined stream into the destination, keeping each picture shape.
     copy_plain(staged, destination, report, splice=False, picture_shape=picture_shape, data_sidecar=None,
-               tags_from=source)
+               tags_from=source, deep_pcm=deep_pcm, original_leaves=original_leaves)
     # Place the sidecar.
     note = publish_data_sidecar(side)
     # Words for the result: clips or recordings.
@@ -6951,7 +6963,7 @@ def packet_counts(path):
 # Rule references: D-032 (ask before losing anything), D-113 (check after copy), #178 (programmes), #183 (damaged
 # streams and shapes), #195, #215.
 def copy_plain(source, destination, report, update_progress=None, splice=True, programmes=None, only=None,
-               picture_shape=None, data_sidecar=True, tags_from=None):
+               picture_shape=None, data_sidecar=True, tags_from=None, deep_pcm='keep', original_leaves=False):
     # Make the source an absolute path and the destination a Path object.
     source, destination = Path(source).resolve(), Path(destination)
     # The output kind, from the destination's extension.
@@ -6994,7 +7006,8 @@ def copy_plain(source, destination, report, update_progress=None, splice=True, p
                 raise RuntimeError('None of the chosen programmes is in this file.')
             # Save each chosen programme to its own file; this ends the function.
             return copy_programmes(source, destination, report, listing, chosen, update_progress=update_progress,
-                                   picture_shape=picture_shape, data_sidecar=data_sidecar)
+                                   picture_shape=picture_shape, data_sidecar=data_sidecar,
+                                   deep_pcm=deep_pcm, original_leaves=original_leaves)
         # Programmes listed with no tracks do not count: what is left is one programme, or none (#178 S1).
         # Update the working description with the real number of programmes.
         before['format'] = dict(before['format'], nb_programs=len(listing))
@@ -7011,10 +7024,23 @@ def copy_plain(source, destination, report, update_progress=None, splice=True, p
         # If there are cuts (found[2] lists them), copy each recording and join them.
         if found and found[2]:
             # Return that result.
-            return copy_spliced(source, destination, report, found, picture_shape, data_sidecar)
+            return copy_spliced(source, destination, report, found, picture_shape, data_sidecar,
+                                deep_pcm=deep_pcm, original_leaves=original_leaves)
+    # 24-bit, 32-bit and float PCM in the FINAL file is stored as ALAC or FLAC (D-603). Copies made for another step (clips of a join,
+    # recording parts) are called with deep_pcm='keep': the later step converts the finished track once.
+    forms = {}
+    if deep_pcm_choice(deep_pcm) == 'compress' and extension in {'.mkv', '.mp4', '.mov'}:
+        # The deep PCM sound tracks that will be copied.
+        deep_candidates = [t for t in plain_copy.media_tracks(before) if t['codec_type'] == 'audio' and plain_copy.is_deep_pcm(t)]
+        # Edit lists on a picture or on one of these sound tracks are written back only for sound that is left as it is.
+        if deep_candidates and deep_pcm_edit_lists_block(source, deep_candidates):
+            for stream in deep_candidates:
+                report(deep_pcm_kept_line(stream, edit_list_reason(source, 'the file has edit lists (a trimmed or hidden part) that are only kept with the sound left as it is')))
+        elif deep_candidates:
+            forms = plan_deep_pcm(source, before, deep_candidates, extension, 'compress', original_leaves, report)
     # Decide what to copy: tracks (picture and sound), subtitles with how to treat them, and what the output cannot hold
     # (left_out).
-    tracks, subtitles, left_out = plain_copy.plan(before, extension)
+    tracks, subtitles, left_out = plain_copy.plan(before, extension, forms)
     # Transport streams may contain damaged packets, so the copy tolerates them.
     tolerant = plain_copy.is_transport_stream(before)
     # Predict corrections for sound frames that share a time.
@@ -7050,7 +7076,7 @@ def copy_plain(source, destination, report, update_progress=None, splice=True, p
     # Look at each copied track.
     for track in tracks:
         # MKV labels some sound layouts differently; tell the user when it does.
-        if extension == '.mkv' and plain_copy.layout_label_changes(track):
+        if extension == '.mkv' and plain_copy.layout_label_changes(track) and track['index'] not in forms:
             # Message template filled with the track number, its layout and the usual layout.
             report(plain_copy.LABEL_NOTE.format(number=track['index'] + 1, layout=track['channel_layout'],
                                          usual=plain_copy.USUAL_LAYOUTS[track['channel_layout']]))
@@ -7104,7 +7130,7 @@ def copy_plain(source, destination, report, update_progress=None, splice=True, p
         # Look at each track.
         for track in tracks:
             # Some sound (disc PCM) cannot be held as it is by the output.
-            if plain_copy.is_reformatted(track, extension):
+            if plain_copy.is_reformatted(track, extension) and track['index'] not in forms:
                 # Explain what is changed; the samples are checked to decode to the same values.
                 report(f'Track {track["index"] + 1} is disc PCM ({track["codec_name"]}), which {extension[1:].upper()} '
                        f'cannot hold as it is. Its samples are written as plain {plain_copy.disc_pcm_codec(track)} '
@@ -7128,7 +7154,7 @@ def copy_plain(source, destination, report, update_progress=None, splice=True, p
         # Build the FFmpeg command and add the programme and guide tags to it.
         command = recording_details.with_program_tags(
             # plain_copy.command makes a command that copies every wanted track without re-encoding.
-            plain_copy.command(tool('ffmpeg'), origin, partial, working, extension, tolerant, set(repairs)),
+            plain_copy.command(tool('ffmpeg'), origin, partial, working, extension, tolerant, set(repairs), forms),
             source, extension, {**programme_tags, **guide})
         # When edit lists are carried across the times must not be altered by FFmpeg.
         if carry:
@@ -7178,7 +7204,7 @@ def copy_plain(source, destination, report, update_progress=None, splice=True, p
             keep_matroska_details(source, partial, matroska_plan, before, stage, report)
         # Carry over recording details and report any role that is lost.
         keep_recording_details(source, partial, report,
-                               plain_copy.lost_roles(working, probe(partial), extension))
+                               plain_copy.lost_roles(working, probe(partial), extension, forms))
         tag_headphone_processed(before, [t for t in tracks if t.get('codec_type') == 'audio'], partial, report)
         # Rewrite the layout so playback can start before the whole file is read.
         optimise_layout(partial, report)
@@ -7196,9 +7222,9 @@ def copy_plain(source, destination, report, update_progress=None, splice=True, p
             # kept.
             report('The broadcast guide gave ' + ', '.join(missing) + ', which this format could not hold.')
         # The tracks that were copied, in the order of the written file.
-        kept = plain_copy.plan(working, extension)[0]
+        kept = plain_copy.plan(working, extension, forms)[0]
         # Indexes of tracks whose sound is reformatted rather than copied byte for byte.
-        reformatted = {track['index'] for track in tracks if plain_copy.is_reformatted(track, extension)}
+        reformatted = {track['index'] for track in tracks if plain_copy.is_reformatted(track, extension) and track['index'] not in forms}
         # Digests of the source tracks (decoded digests for the reformatted ones).
         original = track_digests(source, tracks, reformatted)
         # The digests of a raw source are compared with the output directly, so the timing step is checked too.
@@ -7206,10 +7232,27 @@ def copy_plain(source, destination, report, update_progress=None, splice=True, p
         digests = {new['index']: original[old['index']] for old, new in zip(tracks, kept)} if origin != source else original
         # Written tracks whose decoded sound is compared.
         decoded = {new['index'] for old, new in zip(kept, plain_copy.media_tracks(written)) if old['index'] in reformatted}
+        # Digests of what was written.
+        written_digests = track_digests(partial, plain_copy.media_tracks(written), decoded)
+        # Deep PCM stored as ALAC or FLAC is compared by its decoded 24-bit sound, the source through the same filter (D-603).
+        for old, new in zip(kept, plain_copy.media_tracks(written)):
+            if old['index'] in forms:
+                form = forms[old['index']]
+                # The same depth as _remux compares at: 24 bits when the copy was rounded, else 32.
+                pcm_codec = 'pcm_s24le' if form['depth_reduced'] else 'pcm_s32le'
+                digests[old['index']] = decoded_pcm_hash(source, old['index'], pcm_codec, form['filter'] or None)
+                written_digests[new['index']] = decoded_pcm_hash(partial, new['index'], pcm_codec,
+                                                                 ignore_editlist=extension in QUICKTIME_EXTENSIONS)
         # Compare every track's data and times between the source and the written file; raises if anything differs.
-        plain_copy.verify(working, written, extension, digests,
-                          track_digests(partial, plain_copy.media_tracks(written), decoded),
-                          track_times(origin, generate=True), track_times(partial))
+        plain_copy.verify(working, written, extension, digests, written_digests,
+                          track_times(origin, generate=True), track_times(partial), forms)
+        # Say what was stored and that the decoded samples were compared (D-603).
+        for old, new in zip(kept, plain_copy.media_tracks(written)):
+            if old['index'] in forms:
+                form = forms[old['index']]
+                report(f'Track {old["index"] + 1}: {old.get("codec_name", "PCM").upper()} sound stored as {form["codec"].upper()}, {form["layout"]}, '
+                       f'{form["rate"] / 1000:g} kHz, {form["depth"]}-bit{"" if form.get("exact", True) else ", rounded to 24 bits"}. '
+                       f'Decoded samples match the source{"" if form.get("exact", True) else " rounded the same way"}.')
         # Check any timing repairs were written as predicted.
         check_timing_repairs(partial, list(zip(kept, plain_copy.media_tracks(written))), repairs)
         # A raw source is read through the timed file made above, which is what the copy came from.
@@ -7583,7 +7626,8 @@ def reencode_formats(movie, stream, settings):
             # A re-encode never changes the speakers or the sample rate.
             if reason or target['channels'] != channels or target['rate'] != sample_rate:
                 continue
-            target = {key: target[key] for key in ('layout', 'channels', 'rate', 'sample_format', 'filter')}
+            target = {key: target[key] for key in ('layout', 'channels', 'rate', 'sample_format', 'filter', 'aac_encoder')
+                      if key in target}
             wanted, refused = {}, []
         else:
             try:
@@ -7756,6 +7800,45 @@ def remux(*arguments, **named):
                     'Making the file again with the original track kept.')
 
 
+# Why a chosen path is not a usable MKV, MP4, M4V or MOV source, in plain words naming the file, or None when it is one.
+# Input: the path as the person gave it (a link is judged before it is followed). Output: a sentence or None.
+# Only the file's own record is looked at (lstat and stat): a file held in the cloud is never opened, so nothing is downloaded.
+def source_problem(path):
+    # The path as an object, and the name the sentence uses.
+    given = Path(path)
+    name = given.name or str(given)
+    # The file's own record, without following a link.
+    try:
+        info = os.lstat(given)
+    # Nothing there: moved, renamed or deleted.
+    except OSError:
+        # Say so, with the likely cause.
+        return f'{name} was not found. It may have been moved or renamed.'
+    # A link: say so when it leads nowhere, otherwise judge what it leads to.
+    if stat.S_ISLNK(info.st_mode):
+        # The target's record.
+        try:
+            info = os.stat(given)
+        # The target is gone.
+        except OSError:
+            # Say so.
+            return f'{name} is a link that points nowhere.'
+    # The stand-in a cloud service leaves for a file that is not on this Mac (".Film.mkv.icloud"), or data held in the cloud only.
+    if (name.startswith('.') and name.lower().endswith('.icloud')) or getattr(info, 'st_flags', 0) & stereo_video.DATALESS_FLAG:
+        # Say so, and what to do.
+        return f'{name} is only in the cloud, not on this Mac. Download it first.'
+    # A folder is not a video file.
+    if stat.S_ISDIR(info.st_mode):
+        # Say so.
+        return f'{name} is a folder, not a video file.'
+    # Anything else that is not a file of a supported kind.
+    if not stat.S_ISREG(info.st_mode) or given.suffix.lower() not in VIDEO_INPUTS:
+        # Say so.
+        return f'{name} is not an MKV, MP4, M4V or MOV file.'
+    # A usable source.
+    return None
+
+
 # The remux itself; see remux above.
 def _remux(source, destination, report, aac_actions=None, alac_tracks=None, approved_audio_changes=None,
           auto_titles=False, confirm_fallbacks=None, replace_revision=None, pgs_sidecars=False,
@@ -7768,7 +7851,8 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
           edited_chapters=None, replace_stereo_hints=False, stereoscopic=None, package_follows=False,
           audio_reencode=None, iamf_in_movie=None, make_chapter_pictures=True, picture_source=None,
           hide_bars_record=None, afd_record=None, afd_wanted=False, hide_bars_skipped=False, held_pictures=None, held_pictures_sidecar=False,
-          subtitles_stay_in_folder=False, subtitle_destination=None, package_publishes=False, approved_layouts=None):
+          subtitles_stay_in_folder=False, subtitle_destination=None, package_publishes=False, approved_layouts=None,
+          deep_pcm='compress', original_leaves=False):
     # Replacing the source in place: check it is still the same file.
     if replace_revision is not None:
         # Make the source a Path so the checks below can use its methods.
@@ -7783,12 +7867,14 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
             raise RuntimeError('Replacement requires the original path.')
         # The destination is the source's real path.
         destination = source.resolve()
+    # The path as it was given, so a link that points nowhere can be named as one.
+    given_source = source
     # Absolute source, Path destination.
     source, destination = Path(source).resolve(), Path(destination)
     # Source must be a file of a supported kind.
     if not source.is_file() or source.suffix.lower() not in VIDEO_INPUTS:
-        # Stop with plain words: only MKV, MP4, M4V and MOV sources are accepted.
-        raise RuntimeError('Choose an MKV, MP4, M4V or MOV source file.')
+        # Stop with plain words that name the file and the real reason (not found, a folder, a link, only in the cloud, or the wrong kind).
+        raise RuntimeError(source_problem(given_source) or 'Choose an MKV, MP4, M4V or MOV source file.')
     # The output kind from the extension.
     extension = destination.suffix.lower()
     # Look up the muxer name for it.
@@ -8146,6 +8232,29 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
     if any(aac_actions.values()) or any(item['codec'] == 'aac' for item in audio_reencode.values()):
         # Index 2 of the selected encoder is its layout table.
         layouts['aac'] = selected_aac_encoder()[2]
+    # 24-bit, 32-bit and float PCM is stored as ALAC or FLAC (D-603), unless the setting says keep it, the track is already
+    # being replaced or re-encoded, or the file has edit lists (the edit lists are carried only with the sound left as it is).
+    deep_forms = {}
+    # The job's own choice (a missing choice is the default; an unknown word is refused).
+    deep_choice = deep_pcm_choice(deep_pcm)
+    if deep_choice == 'compress':
+        # Sound tracks this plan may convert: not excluded, not a chapter track, not already replaced or re-encoded.
+        deep_candidates = [stream for stream in before['streams']
+                           if stream['codec_type'] == 'audio' and plain_copy.is_deep_pcm(stream)
+                           and stream['index'] not in excluded | chapter_indices | cover_indices
+                           and stream['index'] not in audio_reencode and stream['index'] not in alac_replacements]
+        # Edit lists on this file's pictures or on a sound track are written back only for sound left as it is.
+        if deep_candidates and (hiding or any(track['kind'] == 'sound' and track['track'] in {s['index'] for s in deep_candidates}
+                                              for track in uneven)
+                                or trimmed_sound(source) is None
+                                or trimmed_sound(source) & {s['index'] for s in deep_candidates}):
+            # The words differ when the edit lists could not be read at all.
+            why = edit_list_reason(source, 'the file has edit lists (a trimmed or hidden part) that are only kept with the sound left as it is')
+            for stream in deep_candidates:
+                report(deep_pcm_kept_line(stream, why))
+        elif deep_candidates:
+            deep_forms = plan_deep_pcm(source, before, deep_candidates, extension, deep_choice,
+                                       original_leaves or replace_revision is not None, report)
     # The output plan: (stream, new codec or None, replaces the original) in output order.
     planned = []
     # Encoding parameters for planned entries, by position in the plan.
@@ -8226,8 +8335,14 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
             raise ValueError('This spatial audio needs a rendered mix before a companion can be created.')
         # Keep the original track unless the AAC action replaces it.
         if action != 'replace':
-            # Add it to the plan.
-            planned.append((stream, None, False))
+            # Deep PCM is stored as ALAC or FLAC in the original's place (D-603); everything else is kept as it is.
+            if stream_index in deep_forms:
+                # The plan position's parameters, then the replacing entry.
+                targets[len(planned)] = deep_forms[stream_index]
+                planned.append((stream, deep_forms[stream_index]['codec'], True))
+            else:
+                # Add it to the plan.
+                planned.append((stream, None, False))
         # FLAC goes before ALAC, so a track's exact copy sits before its relabelled one (D-109).
         # Go through the companion kinds in output order.
         for codec, selected in (('aac', action), ('flac', add_flac), ('alac', add_alac)):
@@ -8241,6 +8356,14 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
             if reason:
                 # Refuse and name the track as the user counts it.
                 raise ValueError(f'Track {stream_index + 1}: {reason}')
+            # The original is already stored in this very format and layout (D-603): a second copy would be the same sound twice.
+            held = deep_forms.get(stream_index)
+            # It is the same sound only when the depth is the same too and the stored copy lost nothing (a 32-bit track stored at 24 bits is not).
+            if (held and codec == held['codec'] and target['layout'] == held['layout'] and target['rate'] == held['rate']
+                    and target.get('depth') == held.get('depth') and held.get('exact', True)):
+                # Say so, and go to the next kind.
+                report(f'Track {stream_index + 1} is already stored as {codec.upper()}, so no second {codec.upper()} copy is made.')
+                continue
             # Auro-3D sound needs a check before a copy.
             if holds_auro(stream) and (blocker := auro_copy_blocker(stream, codec, target)):
                 # Refuse with the blocker.
@@ -8275,7 +8398,7 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
                 # Refuse: the AAC encoder cannot encode this stereo mix at the source's own sample rate.
                 raise ValueError('The selected AAC encoder cannot encode this stereo matrix at the source sample rate.')
             # Both an AC-3 and an AAC matrix companion are made.
-            for codec, sample_format in (('ac3', 'fltp'), ('aac', 's16')):
+            for codec, sample_format in (('ac3', 'fltp'), ('aac', aac_sample_format(selected_aac_encoder()[1], 's16'))):
                 # Its encoding parameters: stereo, two channels, the rate, the sample format and the FFmpeg filter that
                 # makes a Dolby Pro Logic II style downmix.
                 targets[len(planned)] = {'layout': 'stereo', 'channels': 2, 'rate': rate,
@@ -8530,6 +8653,8 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
                          for index, (_, codec, _) in enumerate(planned))
         # The FFmpeg program path; tool() raises a plain error when it is missing.
         ffmpeg = tool('ffmpeg')
+        # The selected AAC encoder; stays None when no AAC is made.
+        aac_encoder = None
         # If AAC is needed.
         if encode_aac:
             # Use the selected encoder's own FFmpeg.
@@ -8540,11 +8665,20 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
             if aac_encoder != preference:
                 # ...say which is used instead.
                 report(f'{AAC_ENCODER_NAMES[preference]} is unavailable. Using {AAC_ENCODER_NAMES[aac_encoder]}.')
-            # libfdk_aac has a quality mode 1 to 5.
-            mode = f' mode {fdk_vbr_mode()} of 5' if aac_encoder == 'libfdk_aac' else ''
             # Tell the user the encoder and mode.
-            report(f'{aac_copy_log_line(aac_encoder, fdk_vbr_mode())}.' if copies_aac
-                   else f'Encoding AAC-LC with {AAC_ENCODER_NAMES[aac_encoder]}.')
+            # The encoders really used: the selected one, plus the built-in one for tracks whose layout Apple's encoder empties.
+            used_encoders = [aac_encoder] + sorted({targets[i]['aac_encoder'] for i, (_, c, _) in enumerate(planned)
+                                                    if c == 'aac' and targets[i].get('aac_encoder')} - {aac_encoder})
+            # The selected encoder is named only when some AAC track really uses it.
+            if not any(c == 'aac' and (targets[i].get('aac_encoder') or aac_encoder) == aac_encoder
+                       for i, (_, c, _) in enumerate(planned)):
+                # Only the built-in encoder is used.
+                used_encoders = used_encoders[1:]
+            # One line per encoder that is really used.
+            for used in used_encoders:
+                # Copies get the level line; replacements name the encoder.
+                report(f'{aac_copy_log_line(used, fdk_vbr_mode())}.' if copies_aac
+                       else f'Encoding AAC-LC with {AAC_ENCODER_NAMES[used]}.')
         # Start the FFmpeg command: quiet, no keyboard, keep original times, optionally ignore edit lists, input 0 is
         # the source.
         command = [ffmpeg, '-v', 'error', '-nostdin', '-copyts',
@@ -8871,6 +9005,12 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
         ambient_dropped_noted = False
         # Go through the plan.
         for index, (stream, codec, replace) in enumerate(planned):
+            # The AAC encoder for this track: the selected one, unless its layout is one Apple's encoder empties (D-595).
+            track_encoder = targets.get(index, {}).get('aac_encoder') or aac_encoder
+            # Say so plainly in the Run Log, once per such track.
+            if codec == 'aac' and track_encoder != aac_encoder:
+                report(f"AAC {'track' if targets[index].get('reencode') else 'copy of track'} {stream['index'] + 1} ({targets[index]['layout']}): FFmpeg's built-in encoder was used, "
+                       f"because Apple's encoder loses speakers in this layout.")
             # An Apple ALAC input.
             if index in apple_inputs:
                 # Map its audio track.
@@ -9018,7 +9158,7 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
                 # delayed track would start early by that much (measured: 256 for Dolby, 2112 for Apple AAC).
                 delay = Fraction(stream.get('start_time') or '0')
                 if delay > 0:
-                    samples = 256 if codec != 'aac' else 2048 if aac_encoder == 'libfdk_aac' else 2112
+                    samples = 256 if codec != 'aac' else aac_priming_samples(track_encoder)
                     audio_start_edits[index] = delay, Fraction(samples, int(targets[index]['rate']))
             elif codec == 'aac' and extension in QUICKTIME_EXTENSIONS and not carry:
                 # Its start offset as an exact fraction.
@@ -9027,13 +9167,18 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
                 if delay > 0:
                     # The new encoder adds its own start-up samples (2048 for Fraunhofer, 2112 for Apple), as in the
                     # re-encode branch above; without that value the repair step cannot tell the lead-in was lost (#522).
-                    samples = 2048 if aac_encoder == 'libfdk_aac' else 2112
+                    samples = aac_priming_samples(track_encoder)
                     # Remember the delay together with the start-up samples counted at this track's own rate.
                     audio_start_edits[index] = delay, Fraction(samples, int(targets[index]['rate']))
             # The track's tags as the user set them.
             source_tags = user_tags(stream)
             # A re-encoded track's name must not go on saying the old format or rate.
             reencoding = bool(codec) and targets[index].get('reencode', False)
+            # Deep PCM stored as ALAC or FLAC: the name keeps everything but the words PCM or LPCM (D-603).
+            if codec and targets[index].get('deep_pcm'):
+                for key in ('title', 'handler_name', 'name'):
+                    if key in source_tags:
+                        source_tags[key] = stored_pcm_title(source_tags[key], codec)
             if reencoding:
                 for key in ('title', 'handler_name', 'name'):
                     if key in source_tags:
@@ -9079,16 +9224,18 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
                 # The sound being copied: for a replacement, the donor's.
                 encoded_from = source_streams[alac_replacements.get(stream['index'], stream['index'])]
                 # The track has no title yet, so one may be worked out below.
-                # A re-encoded track with no name stays without one.
-                if not title and not reencoding:
+                # A re-encoded track with no name stays without one; so does deep PCM stored as ALAC or FLAC (D-611): the source's own
+                # name is kept, and a handler name is never turned into a visible name.
+                unnamed_stays = reencoding or bool(target.get('deep_pcm'))
+                if not title and not unnamed_stays:
                     # Make one from the codec and layout.
                     label = f'{codec.upper()} ({layout})' if layout else codec.upper()
                     # Use the handler name when there is one, else a title-cased label.
                     title = handler_name or title_case_track_label(label)
                 # Auro-3D tracks keep their name label.
-                if not reencoding and keeps_auro_name(encoded_from, codec) and not AURO_NAME.search(title):
+                if not reencoding and keeps_auro_name(encoded_from, codec) and not AURO_NAME.search(title or ''):
                     # Add the Auro-3D label to the title, so a converted copy still says it holds Auro-3D sound.
-                    title = f'{title} · {AURO_LABEL}'
+                    title = f'{title} · {AURO_LABEL}' if title else AURO_LABEL
                 # A stereo matrix track.
                 if target.get('matrix'):
                     # Title it by its codec.
@@ -9124,8 +9271,9 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
                     if target.get('reencode') and codec == 'aac':
                         # A chosen rate: Apple's encoder takes it as a target (constrained variable rate), FDK as a
                         # constant rate.
-                        command.extend((f'-c:{index}', aac_encoder,
-                                        *((f'-profile:{index}', 'aac_low') if aac_encoder == 'libfdk_aac'
+                        command.extend((f'-c:{index}', track_encoder,
+                                        *((f'-profile:{index}', 'aac_low') if track_encoder == 'libfdk_aac'
+                                          else (f'-aac_coder:{index}', 'twoloop') if track_encoder == 'aac'
                                           else (f'-aac_at_mode:{index}', 'cvbr')),
                                         f'-b:{index}', f'{target["bit_rate"]}k'))
                     elif target.get('reencode'):
@@ -9133,7 +9281,7 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
                         command.extend(reencode.option_arguments(index, codec, target['bit_rate'], target['wanted']))
                     elif codec == 'aac':
                         # Build them for this track.
-                        command.extend(aac_encoder_args(aac_encoder, str(index), fdk_vbr_mode()))
+                        command.extend(aac_encoder_args(track_encoder, str(index), fdk_vbr_mode(), target['channels']))
                     else:
                         # Choose the codec for this output track.
                         command.extend((f'-c:{index}', codec))
@@ -9154,7 +9302,7 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
             # Flags (default, forced, ...) joined with '+', in FFmpeg's own notation.
             flags = '+'.join(k for k, v in predicted.get('disposition', {}).items() if v)
             # A re-encoded track must not keep the original's size and bit rate statistics.
-            if codec and targets[index].get('reencode'):
+            if codec and (targets[index].get('reencode') or targets[index].get('deep_pcm')):
                 command.extend(option for key in stream.get('tags', {}) if STATISTIC_TAG.fullmatch(key)
                                for option in (f'-metadata:s:{index}', f'{key}='))
             # Set the disposition; '0' means no flag.
@@ -9176,10 +9324,17 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
                 # Write the title for the converted track.
                 if title:
                     command.extend((f'-metadata:s:{index}', f'title={title}'))
-                # The other names FFmpeg copies from the source are written again in their new form.
-                if reencoding:
-                    command.extend(option for key in ('handler_name', 'name') if source_tags.get(key)
-                                   for option in (f'-metadata:s:{index}', f'{key}={source_tags[key]}'))
+                # The other names FFmpeg copies from the source are written again in their new form (a re-encoded track, or
+                # deep PCM stored as ALAC or FLAC, whose expected names were renamed above: written and expected must agree).
+                if reencoding or targets[index].get('deep_pcm'):
+                    # An MKV source spells these keys in capitals (NAME, HANDLER_NAME) and FFmpeg copies that spelling, so the new
+                    # value is written under the source's own spelling (the plain lower-case one when there is none); written
+                    # under both, the old one could win.
+                    for key in ('handler_name', 'name'):
+                        if source_tags.get(key):
+                            spelled = [found for found in stream.get('tags', {}) if found.lower() == key] or [key]
+                            for found in spelled:
+                                command.extend((f'-metadata:s:{index}', f'{found}={source_tags[key]}'))
                 # A companion has no handler name in MKV.
                 if not replace:
                     # Write an empty handler name, so the companion does not inherit the source track's.
@@ -9663,8 +9818,35 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
             # 75 percent: the copy is done.
             update_progress(0.75)
 
-        # Run the FFmpeg command that makes the staged file.
-        mux(command)
+        # Run the FFmpeg command that makes the staged file. When Apple's AAC encoder fails, the same run is repeated once
+        # with FFmpeg's built-in AAC encoder, and the Run Log says so (D-593). Any other failure is raised as before.
+        try:
+            mux(command)
+        # Only a failure of the encode can be retried; others are raised unchanged below.
+        except RuntimeError as failure:
+            # The command with the built-in encoder in place of Apple's, or None when Apple's encoder was not the cause.
+            retry = native_aac_retry(command, str(failure), {index: targets[index]['channels'] for index in targets
+                                                             if 'channels' in targets[index]})
+            # Not an Apple AAC failure: raise the original error.
+            if retry is None:
+                raise
+            # Unpack the new command and the output tracks that changed encoder.
+            command, swapped = retry
+            # Say it plainly; never silent (D-593).
+            report(APPLE_AAC_FAILED_LINE)
+            # LOG keeps the tool's own words for support.
+            LOG.warning('Apple AAC encoder failed: %s', failure)
+            # Remove the half-made staged file so the second run can write it (a missing file is fine).
+            partial.unlink(missing_ok=True)
+            # The built-in encoder has fewer start-up samples, so the start edits made for Apple's value are scaled to it.
+            for index in swapped:
+                # Only tracks that carry a start edit.
+                if index in audio_start_edits:
+                    # Keep the delay; scale the lead-in to the built-in encoder's count.
+                    delay, lead = audio_start_edits[index]
+                    audio_start_edits[index] = delay, lead * Fraction(aac_priming_samples('aac'), aac_priming_samples('aac_at'))
+            # Run it again; a second failure is raised as it is.
+            mux(command)
         # What follows the copy is seven named steps that share 75 to 95 percent of this function's own 0..1 scale, so the bar
         # moves through the finishing and the checks instead of parking (#405). Each step names itself in the app and in the
         # Run Log.
@@ -9737,6 +9919,9 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
                 excluded=excluded, colour_written=set(hdr_writes),
                 reencoded={position: planned[position][1] for position, target in targets.items()
                            if target.get('reencode')},
+                # Deep PCM stored as ALAC or FLAC (D-603): its name tags are renamed too, so written and expected agree.
+                stored={position: planned[position][1] for position, target in targets.items()
+                        if target.get('deep_pcm') and not target.get('reencode')},
                 # A Stereoscopic choice states the StereoMode itself, so it is not put back from the source.
                 stereo_written={number for number, stream in enumerate(expected['streams'])
                                 if choice != 'auto' and is_motion_video(stream)})
@@ -10213,8 +10398,8 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
                     raise ValueError('The AC-3 stereo matrix flag could not be verified.')
             # ALAC or FLAC companions are proved lossless by comparing decoded PCM (raw sound samples).
             elif codec in {'alac', 'flac'}:
-                # Tell the user which companion is being compared; decoding can take a while on a long track.
-                report(f'Comparing decoded PCM for the {codec.upper()} companion to track {original["index"] + 1}…')
+                # Tell the user which track is being compared; decoding can take a while on a long track.
+                report(f'Comparing decoded PCM for the {codec.upper()} {"track" if targets[index].get("deep_pcm") else "companion"} to track {original["index"] + 1}…')
                 # The target parameters of this companion.
                 target = targets[index]
                 # PCM codec to compare in: reduced depth if the bit depth was reduced, else 32-bit.
@@ -10236,10 +10421,20 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
                     ' through the same mix' if target['filter'] else '')
                 # The layout name for the message.
                 shown = '7.1 wide' if target['layout'] == '7.1(wide)' else target['layout']
-                # Tell the user the result of the comparison.
-                report(f'Track {original["index"] + 1} → {codec.upper()} companion, {shown}, '
-                       f'{target["rate"] / 1000:g} kHz, {target["depth"]}-bit. Encoder: '
-                       f'{companion_encoder(codec, target)}. Decoded samples match the source{how}.')
+                # Stored (not added): say what was stored and whether it is exact (D-603).
+                if target.get('deep_pcm'):
+                    # Name the source format in words and whether 24 bits hold it exactly.
+                    # Only a relabelling is worth naming; the 24-bit rounding is said by its own words.
+                    said = ' through the same relabelling' if target['layout'] != original.get('channel_layout') and original.get('channel_layout') else ''
+                    report(f'Track {original["index"] + 1}: {original.get("codec_name", "PCM").upper()} sound stored as {codec.upper()}, '
+                           f'{shown}, {target["rate"] / 1000:g} kHz, {target["depth"]}-bit'
+                           f'{"" if target.get("exact", True) else ", rounded to 24 bits"}. Encoder: {companion_encoder(codec, target)}. '
+                           f'Decoded samples match the source{said}{"" if target.get("exact", True) else " rounded the same way"}.')
+                else:
+                    # Tell the user the result of the comparison.
+                    report(f'Track {original["index"] + 1} → {codec.upper()} companion, {shown}, '
+                           f'{target["rate"] / 1000:g} kHz, {target["depth"]}-bit. Encoder: '
+                           f'{companion_encoder(codec, target)}. Decoded samples match the source{how}.')
             # H.264 with setup data removed: both sides go through the same filter and are compared.
             elif remove_added_setup and original.get('codec_name') == 'h264':
                 # The same for H.264: both sides go through the filter, and the output holds none of the units.
@@ -14278,7 +14473,7 @@ def plan_mp4_fallbacks(source, before, planned, streams, confirm, languages=None
     audio = {i: stream for i, stream in enumerate(streams) if stream['codec_type'] == 'audio'}
     # Original tracks that stay (not re-encoded, or an ALAC being replaced), by source stream index -> output number.
     originals = {track['index']: i for i, (track, codec, replace) in enumerate(planned)
-                 if i in audio and (not codec or (codec == 'alac' and replace))}
+                 if i in audio and (not codec or (codec == 'alac' and replace) or (codec == 'flac' and replace))}
     # Language and role of each audio track, so only equal roles are linked.
     roles = {i: audio_language_and_role(planned[i][0]) for i in audio}
     # Which kind each kind falls back to: lossless or spatial to a more widely playable one, down to AAC.
@@ -14938,11 +15133,18 @@ def sort_planned_audio(planned, targets):
         codec = encoded or track['codec_name']
         # Companions are lossless only when ALAC or FLAC; copies are judged by their source codec.
         lossless = codec in {'alac', 'flac'} if encoded else is_lossless_source(track)
+        # Deep PCM (24-bit, 32-bit and float) is lossless whether it is stored as ALAC or FLAC or kept as PCM, so a stored track and a
+        # kept one rank alike and neither moves past the other (D-613).
+        if not encoded and plain_copy.is_deep_pcm(track):
+            # Float PCM is not in the codec list above, so it is said here.
+            lossless = True
         # Channel count of the output: from the target description if there is one, else from the track.
         channels = targets.get(index, track).get('channels') or 0
         # Companions (a new codec, ALAC or AAC) sort after copies of the original.
         # A re-encoded track takes the original's place, so it sorts as an original.
-        companion = (bool(encoded) or codec == 'alac' or codec == 'aac') and not targets.get(index, {}).get('reencode')
+        # Deep PCM stored as ALAC or FLAC (D-603) is the original's own sound in another form, not an added copy: it keeps its place.
+        companion = ((bool(encoded) or codec == 'alac' or codec == 'aac') and not targets.get(index, {}).get('reencode')
+                     and not targets.get(index, {}).get('deep_pcm'))
         # The key: lossless first (False sorts before True), more channels first (negative), group order, originals before companions.
         return (not lossless, -channels, groups[audio_language_and_role(track)], companion)
 
@@ -14994,8 +15196,32 @@ def possible_audio_matches(track, streams, codec):
             and audio_language_and_role(stream) == language_role]
 
 
-# Display names of the two AAC encoders the program can use, keyed by the ffmpeg encoder name; used in messages.
-AAC_ENCODER_NAMES = {'libfdk_aac': 'Fraunhofer FDK AAC', 'aac_at': 'Apple AudioToolbox AAC'}
+# Display names of the AAC encoders the program can use, keyed by the ffmpeg encoder name; used in messages. The ORDER is
+# the order they are tried: FDK, then Apple's, then FFmpeg's own built-in encoder as the last resort only (D-593).
+AAC_ENCODER_NAMES = {'libfdk_aac': 'Fraunhofer FDK AAC', 'aac_at': 'Apple AudioToolbox AAC', 'aac': 'FFmpeg built-in AAC'}
+# The channel layouts FFmpeg's built-in AAC encoder is trusted with. Its help text lists none, so this set stands in; every
+# one was test-encoded (D-593). 7.1(wide) also encodes there without any switch; it is left out only because nothing needs it,
+# which is harmless (a source in that layout is simply mixed to a listed one).
+# 7.0 and hexagonal (a 6.0 labelled with back speakers) were test-encoded and read back with every speaker (D-595).
+NATIVE_AAC_LAYOUTS = {'mono', 'stereo', '3.0', '4.0', 'quad', 'quad(side)', '5.0', '5.0(side)', '5.1', '5.1(side)', '6.0', 'hexagonal', '6.1', '6.1(back)',
+                      '7.0', '7.1', 'octagonal'}
+# The layouts Apple's AAC encoder (aac_at) must NOT encode, because it silently turns one or more speakers into total silence
+# (-inf dB) while the job reports success (D-595, measured on FFmpeg 9.1: the back pair of quad, the back-centre speaker of
+# 4.0, 6.0 and 6.1). FFmpeg's built-in AAC encoder keeps every speaker in all of them. Both spellings of each layout are
+# listed because FFmpeg names the same speakers differently on different tracks.
+# Octagonal (eight speakers, no bass channel) was added after a third review found Apple empties its back-centre speaker (D-599).
+APPLE_AAC_LOSSY_LAYOUTS = frozenset({'quad', 'quad(side)', '4.0', '6.0', 'hexagonal', '6.1', '6.1(back)', 'octagonal'})
+# Channels in each layout name the encoders use, so the built-in encoder's fixed bit rate can be sized per channel.
+LAYOUT_CHANNELS = {'mono': 1, 'stereo': 2, '3.0': 3, '4.0': 4, 'quad': 4, '5.0': 5, '5.0(side)': 5, '5.1': 6,
+                   '5.1(side)': 6, '6.0': 6, 'hexagonal': 6, '6.1': 7, '6.1(back)': 7, '7.1': 8, '7.1(wide)': 8, 'octagonal': 8}
+
+
+# The sample format an AAC encoder is sent. FFmpeg's built-in encoder accepts only 32-bit float planar ('fltp') and refuses
+# 's16' or 'u8' ("Specified sample format s16 is not supported by the aac encoder"); the others take what the plan asks for.
+# Inputs: ffmpeg encoder name and the wanted format. Returns the format name. Pure.
+def aac_sample_format(encoder, wanted):
+    # Only the built-in encoder changes the format.
+    return 'fltp' if encoder == 'aac' else wanted
 
 
 # Read the selected AAC backend from the app’s worker environment.
@@ -15026,8 +15252,8 @@ def available_aac_encoder(preferred, mode):
         try:
             # libfdk_aac needs the FDK-enabled ffmpeg; Apple's encoder works with the ordinary one.
             ffmpeg = fdk_ffmpeg() if encoder == 'libfdk_aac' else tool('ffmpeg')
-            # The channel layouts this encoder accepts.
-            layouts = encoder_layouts(encoder, ffmpeg)
+            # The channel layouts this encoder accepts; FFmpeg's built-in encoder lists none, so its tested set is used.
+            layouts = encoder_layouts(encoder, ffmpeg) or (set(NATIVE_AAC_LAYOUTS) if encoder == 'aac' else set())
             # Stereo support and a real test encode at 48 kHz, 16 bit must both succeed.
             if 'stereo' in layouts and highest_aac_rate(ffmpeg, encoder, 48000, 'stereo', 's16', mode):
                 # Return the working combination (a tuple).
@@ -15062,25 +15288,123 @@ FDK_RATE_PER_CHANNEL = {'1': 26, '2': 36, '3': 52, '4': 68, '5': 104}
 APPLE_Q_FOR_FDK_LEVEL = {'1': 10, '2': 8, '3': 4, '4': 3, '5': 1}
 
 
+# The start-up samples each AAC encoder puts before the sound (its initial padding), measured with ffprobe on real encodes
+# (D-593): 2048 FDK, 2112 Apple, 1024 FFmpeg's built-in encoder. Input: ffmpeg encoder name. Returns the count; pure.
+def aac_priming_samples(encoder):
+    # Unknown names read as Apple's value, which was the only other one before the built-in encoder was added.
+    return {'libfdk_aac': 2048, 'aac_at': 2112, 'aac': 1024}.get(encoder, 2112)
+
+
+# The Run Log sentence written when Apple's AAC encoder failed and FFmpeg's built-in encoder made the track instead (D-593).
+APPLE_AAC_FAILED_LINE = 'Apple\'s AAC encoder failed, FFmpeg\'s built-in encoder was used instead.'
+
+
+# Phrases of failures that are not the encoder's fault: a full disk, other write or muxer errors, and unreadable input. They
+# are never retried, so the original reason reaches the user (D-593).
+NOT_AN_ENCODER_FAULT = ('no space left', 'error submitting a packet to the muxer', 'error writing', 'input/output error',
+                        'permission denied', 'error while decoding', 'invalid data found', 'error opening input',
+                        'error during demuxing', 'error while opening decoder')
+
+
+# Turns an FFmpeg command that failed with Apple's AAC encoder (aac_at) into the same command using FFmpeg's built-in AAC
+# encoder, so the encode can be repeated once (D-593). Inputs: command is the argument list that failed; message is the
+# error text; channels maps an output track number to its channel count. Returns (new command list, set of output track
+# numbers changed) or None when the command has no aac_at track or the error is not an encoder failure (for example a full
+# disk), so such failures are never retried. Pure: nothing is run.
+def native_aac_retry(command, message, channels):
+    # Output tracks that use Apple's encoder: '-c:<n> aac_at' pairs, numbered tracks only.
+    swapped = {token[3:] for token, value in zip(command, command[1:])
+               if re.fullmatch(r'-c:\d+', token) and value == 'aac_at'}
+    # Nothing to swap.
+    if not swapped:
+        # No retry.
+        return None
+    # Only an encoder fault is worth a retry: a log line OWNED by Apple's encoder ('[aac_at @ ...]' or '[enc:aac_at'), not the
+    # stream label 'aost#0:2/aac_at' that also appears in a full-disk message.
+    lowered = message.lower()
+    # Write and muxer errors, and input errors, would fail the same way with any encoder; the real reason must be kept.
+    if any(text in lowered for text in NOT_AN_ENCODER_FAULT):
+        # No retry.
+        return None
+    # An encoder-owned message, or an 'error while opening encoder' line that itself names Apple's encoder.
+    owned = re.search(r'\[(?:enc:)?aac_at\b|\[audiotoolbox\b', lowered)
+    # The opening failure must name Apple's encoder on the same line (an E-AC-3 opening failure must not blame Apple).
+    opening = any('error while opening encoder' in line and ('aac_at' in line or 'audiotoolbox' in line)
+                  for line in lowered.splitlines())
+    # Not an Apple encoder fault.
+    if not (owned or opening):
+        # No retry.
+        return None
+    # The level the fixed rate is sized from (same setting as the other encoders).
+    mode = fdk_vbr_mode()
+    # The new command, built token by token.
+    result = []
+    # Position in the old command.
+    position = 0
+    while position < len(command):
+        # The token and the value after it ('' at the end).
+        token = command[position]
+        value = command[position + 1] if position + 1 < len(command) else ''
+        # Track number when the token is a per-track option, else None.
+        found = re.fullmatch(r'-(?:c|aac_at_mode|q):(\d+)', token)
+        number = found.group(1) if found else None
+        # The built-in encoder takes only 'fltp', so the track's sample format is changed to it.
+        if re.fullmatch(r'-sample_fmt:\d+', token) and token.split(':')[1] in swapped:
+            # Keep the option, replace the value.
+            result.extend((token, 'fltp'))
+            position += 2
+            continue
+        # Apple-only options of a swapped track are dropped with their value.
+        if number in swapped and token.startswith(('-aac_at_mode', '-q:')):
+            # Skip the option and its value.
+            position += 2
+            continue
+        # The encoder name is swapped, and the built-in encoder's own options follow it.
+        if number in swapped and token.startswith('-c:'):
+            # Same track, built-in encoder, two-loop coder.
+            result.extend((token, 'aac', f'-aac_coder:{number}', 'twoloop'))
+            # A track with no chosen rate (true VBR before) gets the fixed rate sized to the level.
+            if f'-b:{number}' not in command:
+                # Rate per channel times the channels; two channels when unknown.
+                result.extend((f'-b:{number}', f'{FDK_RATE_PER_CHANNEL.get(mode, FDK_RATE_PER_CHANNEL["3"]) * max(1, channels.get(int(number), 2))}k'))
+            # Skip the old pair.
+            position += 2
+            continue
+        # Everything else is kept as it was.
+        result.append(token)
+        position += 1
+    # The new command and the tracks that changed.
+    return result, {int(number) for number in swapped}
+
+
 # The Run Log line that says which AAC encoder and level made the copies (D-384).
 def aac_copy_log_line(encoder, mode):
     # FDK is used at its own level.
     if encoder == 'libfdk_aac':
         return f'AAC copy: FDK AAC-LC VBR level {mode}'
+    # FFmpeg's built-in encoder has no quality mode worth using, so it makes a fixed rate sized to the same level (D-593).
+    if encoder == 'aac':
+        return f'AAC copy: FFmpeg built-in AAC at a fixed rate of {FDK_RATE_PER_CHANNEL.get(mode, FDK_RATE_PER_CHANNEL["3"])} kbit/s per channel, matching FDK level {mode}'
     # Apple's encoder is used at the level that matches the chosen FDK level.
     return f'AAC copy: Apple AAC at its level {APPLE_Q_FOR_FDK_LEVEL.get(mode, APPLE_Q_FOR_FDK_LEVEL["3"])}, matching FDK level {mode}'
 
 
 # Build arguments for the chosen AAC backend and quality mode.
 # Builds the ffmpeg option tuple that selects one AAC encoder for one output stream.
-# Inputs: encoder is the ffmpeg encoder name ('libfdk_aac' or 'aac_at'); stream is the stream specifier letter used in
+# Inputs: encoder is the ffmpeg encoder name ('libfdk_aac', 'aac_at' or 'aac'); stream is the stream specifier letter used in
 # the option suffix (for example 'a'); mode is the fdk VBR quality level as text. Returns a tuple of ffmpeg arguments.
 # Why two shapes: libfdk_aac takes a profile and a VBR level; Apple's AudioToolbox encoder takes a mode and a quality
 # number looked up from the table above, so one setting drives both. No side effects.
 # See https://ffmpeg.org/ffmpeg-codecs.html for the encoder options.
-def aac_encoder_args(encoder, stream, mode):
+# channels sizes the built-in encoder's fixed rate; the other two ignore it.
+def aac_encoder_args(encoder, stream, mode, channels=2):
     # Common start: '-c:<stream> <encoder>' picks the codec; the f-string builds the per-stream option name.
     args = (f'-c:{stream}', encoder)
+    # FFmpeg's built-in encoder (D-593): its variable-quality mode is experimental, so a constant rate sized per channel to
+    # the chosen FDK level is used, with the two-loop coder and the LC profile (its only one).
+    if encoder == 'aac':
+        return args + (f'-aac_coder:{stream}', 'twoloop',
+                       f'-b:{stream}', f'{FDK_RATE_PER_CHANNEL.get(mode, FDK_RATE_PER_CHANNEL["3"]) * max(1, channels)}k')
     # libfdk_aac is the Fraunhofer encoder and needs different options from Apple's encoder.
     if encoder == 'libfdk_aac':
         # AAC-LC profile plus constant-quality VBR mode; tuple concatenation with + builds the final option tuple.
@@ -15131,9 +15455,9 @@ def highest_aac_rate(ffmpeg, encoder, maximum, layout, sample_format, mode):
                                  # anullsrc makes silence at this rate and layout; -t 0.08 limits it to 80 ms so each trial is fast.
                                  '-i', f'anullsrc=r={rate}:cl={layout}', '-t', '0.08',
                                  # Add the encoder options built above; the star unpacks the tuple into separate arguments.
-                                 *aac_encoder_args(encoder, 'a', mode),
+                                 *aac_encoder_args(encoder, 'a', mode, LAYOUT_CHANNELS.get(layout, 2)),
                                  # Force the sample format and rate, and send the result to the 'null' muxer, which discards it (only success matters).
-                                 '-sample_fmt', sample_format, '-ar', str(rate), '-f', 'null', '-'),
+                                 '-sample_fmt', aac_sample_format(encoder, sample_format), '-ar', str(rate), '-f', 'null', '-'),
                                 # Throw away both output streams; only the exit status is used.
                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         # Exit status 0 means the encoder accepted this combination.
@@ -15160,9 +15484,11 @@ def has_ffmpeg_decoder(codec):
 # Picks the AAC sample rate for a companion using the currently selected encoder.
 # Inputs: the highest rate allowed (the source rate), the channel layout name and the sample format.
 # Returns a rate in Hz or None (see highest_aac_rate). No side effects beyond its ffmpeg trial runs.
-def aac_rate(maximum, layout, sample_format):
+def aac_rate(maximum, layout, sample_format, encoder=None):
     # Ask which AAC encoder is in use; the first value is the ffmpeg path, the second the encoder name.
-    ffmpeg, encoder, _ = selected_aac_encoder()
+    ffmpeg, selected, _ = selected_aac_encoder()
+    # A track may use another encoder than the selected one (D-595); it runs in the same ffmpeg (only FDK has its own).
+    encoder = encoder or selected
     # Delegate to the cached search, passing the configured fdk VBR quality level.
     return highest_aac_rate(ffmpeg, encoder, maximum, layout, sample_format, fdk_vbr_mode())
 
@@ -15266,6 +15592,17 @@ def companion_parameters(track, codec, layouts, speaker_fallback=None):
     original_layout, original_channels = layout, channels
     # True when the AAC encoder in use is Apple's AudioToolbox (aac_at).
     audio_toolbox = codec == 'aac' and selected_aac_encoder()[1] == 'aac_at'
+    # The AAC encoder this one track uses; None for other codecs. Apple's loses speakers in some layouts, so those tracks
+    # use FFmpeg's built-in encoder instead and its own layout list (D-595).
+    track_encoder = selected_aac_encoder()[1] if codec == 'aac' else None
+    # True when Apple's encoder was the choice but this layout is one it empties.
+    builtin_instead = audio_toolbox and layout in APPLE_AAC_LOSSY_LAYOUTS
+    # Switch this track to the built-in encoder.
+    if builtin_instead:
+        # No longer Apple's: its special handling below is skipped.
+        audio_toolbox, track_encoder = False, 'aac'
+        # The layouts the built-in encoder is trusted with replace Apple's list.
+        layouts = set(NATIVE_AAC_LAYOUTS)
     # AudioToolbox needs special handling of the wide layout.
     if audio_toolbox:
         # AudioToolbox can label the wide front pair as rear speakers.
@@ -15283,26 +15620,13 @@ def companion_parameters(track, codec, layouts, speaker_fallback=None):
     # Otherwise, if the encoder lists layouts and does not accept the source layout, a substitute is needed.
     elif layouts and layout not in layouts:
         # These pairs differ only in where the two surround channels are labelled.
-        # Equivalent layouts that differ only by the surround label (side or back); each maps to its twin.
-        aliases = {'5.1(side)': '5.1', '5.1': '5.1(side)', '5.0(side)': '5.0', '5.0': '5.0(side)'}
-        # Look up the twin layout; None when there is none.
-        alias = aliases.get(layout)
+        # Equivalent layouts that differ only by the surround label (side or back); each maps to its twin (one shared table and
+        # filter builder in plain_copy, also used for stored PCM, D-603).
+        alias = plain_copy.LAYOUT_ALIASES.get(layout)
         # When the encoder supports the twin layout, a pure relabel keeps every channel.
         if alias in layouts:
-            # Pick source and destination names for the left surround channel depending on which direction the relabel goes.
-            src_left, dst_left = ('SL', 'BL') if '(side)' in layout else ('BL', 'SL')
-            # The same for the right surround channel.
-            src_right, dst_right = ('SR', 'BR') if '(side)' in layout else ('BR', 'SR')
-            # Front channels are identical in both layouts.
-            mapping = ['FL-FL', 'FR-FR', 'FC-FC']
-            # A 6-channel layout also has a low-frequency (subwoofer) channel.
-            if channels == 6:
-                # Add the LFE channel to the map.
-                mapping.append('LFE-LFE')
-            # Add the two surround mappings, written 'source-destination'.
-            mapping.extend((f'{src_left}-{dst_left}', f'{src_right}-{dst_right}'))
-            # Join the mapping with '|' (the filter's separator) into one channelmap filter.
-            filters.append(f'channelmap=map={"|".join(mapping)}:channel_layout={alias}')
+            # The channelmap filter that swaps the two surround labels and keeps every channel.
+            filters.append(plain_copy.layout_alias_filter(layout, channels)[0])
             # Report the twin layout from now on.
             layout = alias
         # No twin is available, so the audio has to be mixed down.
@@ -15323,25 +15647,31 @@ def companion_parameters(track, codec, layouts, speaker_fallback=None):
             filters.append(f'aresample=out_chlayout={target_layout}:osf=s32p')
             # Record the new layout and channel count.
             layout, channels = target_layout, target_channels
+    # The layout can change in the steps above (a mix-down, for example 4.1 to 4.0), so Apple's list is checked again against the
+    # FINAL layout: a mix-down must not hand Apple's encoder a layout it empties (D-599).
+    if audio_toolbox and layout in APPLE_AAC_LOSSY_LAYOUTS:
+        # Switch this track to the built-in encoder for the final layout.
+        audio_toolbox, track_encoder, builtin_instead = False, 'aac', True
     # AAC branch (lossy).
     if codec == 'aac':
         # AudioToolbox with a low-depth source uses 8-bit input; otherwise 16-bit.
         depth = 8 if audio_toolbox and 0 < source_depth < 16 else 16
         # Matching ffmpeg sample format name: u8 is unsigned 8-bit, s16 is signed 16-bit.
-        sample_format = 'u8' if depth == 8 else 's16'
+        sample_format = aac_sample_format(track_encoder, 'u8' if depth == 8 else 's16')
         # Ask for the highest rate the encoder accepts at or below the source rate.
-        supported_rate = aac_rate(rate, layout, sample_format)
+        supported_rate = aac_rate(rate, layout, sample_format, *((track_encoder,) if builtin_instead else ()))
         # Friendly encoder name for messages.
-        encoder_name = AAC_ENCODER_NAMES[selected_aac_encoder()[1]]
+        encoder_name = AAC_ENCODER_NAMES[track_encoder]
         # The encoder accepted no rate.
         if supported_rate is None:
             # Return a reason naming the encoder, layout and rate.
             return None, f'{encoder_name} could not encode {layout} at a supported rate at or below {rate} Hz.'
-        # AudioToolbox spells a few layouts differently, so translate them before the command is built.
-        if audio_toolbox:
+        # AudioToolbox and FFmpeg's built-in encoder both write a few layouts under other names (the file reads back as the
+        # plain one), so translate them before the command is built; the layout check then agrees with what is read back.
+        if audio_toolbox or track_encoder == 'aac':
             # Translation table: side layouts become plain ones, 6.0 becomes hexagonal, 6.1 becomes 6.1(back); the get call keeps unknown names unchanged.
             layout = {'5.0(side)': '5.0', '5.1(side)': '5.1', '6.0': 'hexagonal',
-                      '6.1': '6.1(back)'}.get(layout, layout)
+                      '6.1': '6.1(back)', 'quad(side)': 'quad'}.get(layout, layout)
         # The rate had to drop.
         if supported_rate != rate:
             # List the rate change for approval.
@@ -15415,7 +15745,204 @@ def companion_parameters(track, codec, layouts, speaker_fallback=None):
     return {'layout': layout, 'channels': channels, 'rate': rate, 'depth': depth, 'sample_format': sample_format,
             # The filter chain is the filters joined with commas; depth_reduced says whether precision was lost; changes is frozen as a tuple.
             'filter': ','.join(filters), 'depth_reduced': bool(source_depth > depth), 'changes': tuple(changes),
-            'apple_encoder': apple_encoder}, None
+            'apple_encoder': apple_encoder, **({'aac_encoder': 'aac'} if builtin_instead else {})}, None
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# D-603: 24-bit, 32-bit and float PCM is stored as ALAC (MP4, M4V, MOV) or FLAC (MKV). The checks below decide, track by
+# track, whether that can be done without losing anything, and say why in the Run Log when a track stays uncompressed.
+# ---------------------------------------------------------------------------------------------------------------------
+
+# The two choices of the setting "Large uncompressed sound (24-bit and above)": the owner's rule, or leave PCM as it is.
+DEEP_PCM_CHOICES = ('compress', 'keep')
+# The default when a job names nothing (D-518: per-file choice, then Settings, then this).
+DEFAULT_DEEP_PCM = 'compress'
+
+
+def deep_pcm_choice(value):
+    """The job's choice of what to do with 24-bit and deeper PCM. None means the default; an unknown word is refused."""
+    # A missing key means the default.
+    if value is None:
+        return DEFAULT_DEEP_PCM
+    # Only the two known words are valid.
+    if value not in DEEP_PCM_CHOICES:
+        raise ValueError(f'Unknown choice for large uncompressed sound: {value!r}.')
+    return value
+
+
+# The words PCM or LPCM in a track name (a name that says the old format must not go on saying it).
+PCM_WORD = re.compile(r'(?<![A-Za-z0-9])L?PCM(?![A-Za-z])', re.I)
+
+
+def stored_pcm_title(text, codec):
+    """A track name after deep PCM was stored as ALAC or FLAC: the words PCM and LPCM become the new format's name; a name
+    that does not say PCM is returned unchanged."""
+    # Nothing to change.
+    if not text or not PCM_WORD.search(text):
+        return text
+    # ALAC or FLAC in capitals, as the app names them elsewhere.
+    return PCM_WORD.sub(codec.upper(), text)
+
+
+def peak_above_full_scale(path, index):
+    """True when float sound of this track reaches or goes above full scale (0 dB), which a whole-number format would clip for good.
+    Reads the whole track once with FFmpeg's astats. Raises ValueError when the level cannot be read."""
+    # astats prints its overall figures to the log (level info); the program's own banner is hidden.
+    result = subprocess.run([tool('ffmpeg'), '-hide_banner', '-nostdin', '-v', 'info', '-i', str(path), '-map', f'0:{index}',
+                             '-af', 'astats=measure_perchannel=none:measure_overall=Peak_level', '-f', 'null', '-'],
+                            capture_output=True, text=True)
+    # The overall peak line reads "Peak level dB: -3.2" (or "-inf" for silence).
+    found = re.findall(r'Peak level dB: (-?[\d.]+|-inf|inf)', result.stderr)
+    # No figure: the level could not be read, so the track is kept as it is.
+    if result.returncode or not found:
+        raise ValueError('the sound level could not be read')
+    # The last figure is the overall one. A peak of exactly full scale (+1.0) is one 24-bit step above what a whole-number format
+    # can hold, so it counts too (D-612): the sound then stays as it is.
+    return float(found[-1]) >= 0.0
+
+
+def exact_at_24_bits(path, index):
+    """True when the 32-bit or float sound of this track holds nothing finer than 24 bits, so storing it at 24 bits loses
+    nothing. Compares the decoded sound with the same sound rounded down to 24 bits (the same cut ALAC and FLAC make)."""
+    # The sound as it is, decoded to 64-bit float (which holds every 32-bit sample exactly).
+    whole = decoded_pcm_hash(path, index, 'pcm_f64le')
+    # The sound after rounding each sample down to a multiple of 2^-23: multiply, floor, divide back.
+    rounded = decoded_pcm_hash(path, index, 'pcm_f64le', 'aeval=exprs=floor(val(ch)*8388608)/8388608:channel_layout=same')
+    # Equal hashes mean the rounding changed nothing.
+    return whole == rounded
+
+
+# The sentence the Run Log gives for a track that stays uncompressed.
+def deep_pcm_kept_line(stream, reason):
+    # Plain words, the track counted from 1.
+    return f'Track {stream["index"] + 1}: the {stream.get("codec_name", "PCM").upper()} sound is kept uncompressed, because {reason}.'
+
+
+def deep_pcm_edit_lists_block(path, candidates):
+    """True when the file at `path` has edit lists (a trimmed or hidden part) on a picture or on one of the deep PCM sound
+    `candidates`: they are written back only for sound left as it is, so those tracks stay PCM for now (D-603)."""
+    # The candidates' stream numbers.
+    numbers = {track['index'] for track in candidates}
+    # The trimmed sound tracks (None when the edit lists could not be read: unsure, so the sound stays as it is).
+    trimmed = trimmed_sound(path)
+    # A hidden picture, or an uneven edit list on one of the sound tracks.
+    return (any(mp4_edits.hides(track) for track in picture_edits(path) or ())
+            or any(track['kind'] == 'sound' and track['track'] in numbers for track in uneven_edits(path))
+            or trimmed is None or bool(numbers & trimmed))
+
+
+def edit_list_reason(path, generic):
+    """The Run Log reason for keeping sound uncompressed because of edit lists: the plain one when the lists were read,
+    or UNREADABLE_EDIT_LISTS when they could not be (D-612)."""
+    # Unreadable lists get their own words.
+    return UNREADABLE_EDIT_LISTS if trimmed_sound(path) is None else generic
+
+
+def trimmed_sound(path):
+    """mp4_edits.trimmed_sound_tracks: the sound tracks that an editor trimmed at the start or end (D-611). Returns None when the
+    file's edit lists cannot be read: nobody knows then whether sound is hidden, so the caller keeps the sound uncompressed (D-612)."""
+    try:
+        # Ask mp4_edits for the sound tracks that play only part of their sound.
+        return mp4_edits.trimmed_sound_tracks(path)
+    # The file's movie index could not be read.
+    except (OSError, ValueError, KeyError, IndexError, struct.error):
+        # Record that in the Run Log with its stack trace.
+        LOG.warning('The sound edit lists of %s could not be read, so the sound is kept uncompressed.', path, exc_info=True)
+        # Unsure: not an empty set, which would say that nothing was found.
+        return None
+
+
+# The reason the Run Log gives when the sound's edit lists could not be read (D-612).
+UNREADABLE_EDIT_LISTS = 'its edit lists (which may hide part of the sound) could not be read, so nothing is converted that might lose sound'
+
+
+def plan_deep_pcm(source, movie, tracks, extension, setting, original_leaves, report, protected=None):
+    """Decide how each deep PCM sound track of `tracks` is stored. Returns {stream index: form} for the tracks that become
+    ALAC or FLAC (the form is plain_copy.deep_pcm_form's, plus 'exact' and 'unstated'); every other track stays PCM and
+    its reason goes to the Run Log. `setting` is 'compress' or 'keep'; `original_leaves` is True when the job replaces the
+    original or moves it to the Trash (a rounded copy is then not allowed). `protected(track)` says whether a track is
+    protected Auro-3D (defaults to the app's own check). Reads the source with FFmpeg only for the tracks concerned."""
+    # Keep: nothing is converted, nothing is said.
+    if deep_pcm_choice(setting) == 'keep':
+        return {}
+    # Other outputs than these three cannot hold the new formats.
+    if extension not in {'.mkv', '.mp4', '.m4v', '.mov'}:
+        return {}
+    # The result.
+    forms = {}
+    # Only deep PCM sound tracks.
+    for stream in tracks:
+        # Skip everything that is not deep PCM sound.
+        if stream.get('codec_type') != 'audio' or not plain_copy.is_deep_pcm(stream):
+            continue
+        # A copy of the track's facts that this function may complete (the original stays untouched).
+        track = dict(stream)
+        # The channel count.
+        channels = int(track.get('channels') or 0)
+        # A track that states no speakers gets the usual layout for its channel count (mono, stereo, 5.0, 5.1, 7.1: as a
+        # player would guess today).
+        unstated = not track.get('channel_layout') or track.get('channel_layout') == 'unknown'
+        if unstated:
+            # The usual layout for the channel count; none for 3, 4, 7 or more than 8 channels.
+            usual = {1: 'mono', 2: 'stereo', **PCM_UNSTATED_MEANS}.get(channels)
+            track['channel_layout'] = usual
+        # A track already protected as Auro-3D is not renamed (D-012).
+        shield = protected or holds_auro
+        # The way to store it, first without any rename of a protected track.
+        form, reason = plain_copy.deep_pcm_form(track, extension, FLAC_MP4_LAYOUTS)
+        # A rename of the speakers: only now ask whether the track is protected Auro-3D (the examination takes time).
+        if form and (form['changes'] or unstated):
+            # Examine this track for Auro-3D, then ask again with the answer.
+            detect_auro(Path(source).name, source, movie, [stream], lambda text: None)
+            if shield(stream):
+                form, reason = plain_copy.deep_pcm_form(track, extension, FLAC_MP4_LAYOUTS, protected=True)
+                # Protected Auro-3D sound is never given a speaker label it did not have (D-611): it stays PCM.
+                if form and unstated:
+                    form, reason = None, 'it states no speaker layout, and protected Auro-3D sound is not given a label it did not have'
+        # Cannot be stored: say why and keep it.
+        if form is None:
+            report(deep_pcm_kept_line(stream, reason))
+            continue
+        try:
+            # Sound with a gap or an overlap would be pulled together by an encoder: keep it (the join steps place sound later).
+            verify_contiguous_audio(source, stream)
+            # Float sound above full scale would be clipped for good.
+            if str(stream.get('codec_name', '')).startswith('pcm_f') and peak_above_full_scale(source, stream['index']):
+                report(deep_pcm_kept_line(stream, 'it reaches full scale or goes above full scale, and ALAC and FLAC would cut off the loud parts for good'))
+                continue
+            # 32-bit and float sound that is not exact at 24 bits.
+            if form['depth_reduced']:
+                exact = exact_at_24_bits(source, stream['index'])
+                # Never lose the only good copy.
+                if not exact and original_leaves:
+                    report(deep_pcm_kept_line(stream, 'storing it at 24 bits would round it, and this job replaces the original or moves it to the Trash'))
+                    continue
+                # Not exact: round both sides by the same cut, so the copy can be compared with the source (D-603).
+                if not exact:
+                    cut = 'aeval=exprs=floor(val(ch)*8388608)/8388608:channel_layout=same'
+                    form['filter'] = ','.join(part for part in (form['filter'], cut) if part)
+                form['exact'] = exact
+            else:
+                form['exact'] = True
+        except ValueError as problem:
+            # A gap (or an unreadable level): keep the track and say why.
+            # The gap check's own sentence speaks of Apple's tool; here the plain words are given (D-611).
+            words = ('it has a gap or jump in its sound, which storing it as ALAC or FLAC would close up'
+                     if str(problem).startswith('Apple ALAC staging') else f'its sound cannot be stored this way safely ({str(problem).rstrip(".")})')
+            report(deep_pcm_kept_line(stream, words))
+            continue
+        # A rename of the speakers, or a label filled in, is always said in the Run Log (D-611).
+        for change in form['changes']:
+            report(f'Track {stream["index"] + 1}: {change}')
+        if unstated:
+            report(f'Track {stream["index"] + 1}: the file states no speaker layout, so the usual one for {channels} channels ({form["layout"]}) is written.')
+        # A track that states no layout: tell FFmpeg its usual layout by position, so the label written is honest.
+        form['unstated'] = unstated
+        if unstated:
+            positions = '|'.join(str(number) for number in range(channels))
+            form['filter'] = ','.join(part for part in (f'channelmap=map={positions}:channel_layout={form["layout"]}', form['filter']) if part)
+        forms[stream['index']] = form
+    return forms
 
 
 # Offer ALAC companions with explicit approval for any playback parameter change.
@@ -19358,8 +19885,8 @@ def main(source_path=None):
         source = Path(source)
         # Only the supported video extensions are allowed (set VIDEO_INPUTS).
         if source.suffix.lower() not in VIDEO_INPUTS:
-            # Raising RuntimeError sends a plain message to the failure handler.
-            raise RuntimeError('Choose an MKV, MP4, M4V or MOV source file.')
+            # Raising RuntimeError sends a plain message to the failure handler: the file's name and the real reason.
+            raise RuntimeError(source_problem(source) or 'Choose an MKV, MP4, M4V or MOV source file.')
         # Record the file's identity (device, inode, size, times, link count) now, so a later in-place replace can detect that the source changed meanwhile.
         revision = file_revision(source)
         # probe runs ffprobe and returns its JSON description of the file (streams, chapters, format).
@@ -22717,6 +23244,10 @@ def queue_inspection(movie, path=None):
                and not needs_spatial_render(track, spatial) for track in streams):
             # Add "companion-alac" or "companion-flac".
             capabilities.add(f'companion-{codec}')
+    # The file has uncompressed sound of more than 16 bits, which the new file stores as ALAC or FLAC (D-603): the app shows the choice.
+    if any(plain_copy.is_deep_pcm(track) for track in streams if track.get('codec_type') == 'audio'):
+        # Capability word read by the app's option rules.
+        capabilities.add('deep-pcm')
     # HDR summaries for each video track.
     hdr_streams = []
     # HDR analysis reads the file, so it is skipped when only the probe result is known.
@@ -23898,6 +24429,12 @@ def check_trimmed_audio(job, original, movie, staged, staged_movie, final, repor
         # Candidate tracks in the new file: not yet matched, same codec, channels and sample rate.
         candidates = [s for s in finals if s['index'] not in taken and s.get('codec_name') == name
                       and s.get('channels') == old.get('channels') and s.get('sample_rate') == old.get('sample_rate')]
+        # Deep PCM may have been stored as ALAC or FLAC by the remux (D-603), which proved its decoded sound against the cut itself.
+        stored = False
+        if not candidates and plain_copy.is_deep_pcm(old) and deep_pcm_choice(job.get('deep_pcm')) == 'compress':
+            candidates = [s for s in finals if s['index'] not in taken and s.get('codec_name') in {'alac', 'flac'}
+                          and s.get('channels') == old.get('channels') and s.get('sample_rate') == old.get('sample_rate')]
+            stored = bool(candidates)
         # No match means the track is missing.
         if not candidates:
             # Record the problem.
@@ -23912,15 +24449,15 @@ def check_trimmed_audio(job, original, movie, staged, staged_movie, final, repor
         cut = cut_tracks[ordinal]
         # Remember the group for the MP4 box check below.
         pairs.append((ordinal, old, cut, new))
-        # Properties that may be absent or "unknown" in a probe.
-        for field in ('profile', 'bits_per_raw_sample'):
+        # Properties that may be absent or "unknown" in a probe (a stored track has another codec, so they differ by design).
+        for field in (() if stored else ('profile', 'bits_per_raw_sample')):
             # Compare only when both sides really state a value.
             if old.get(field) not in (None, 'unknown') and new.get(field) not in (None, 'unknown') \
                     and old[field] != new[field]:
                 # Record the difference in plain words.
                 problems.append(f'sound track {number}: {field.replace("_", " ")} is {new[field]}, it was {old[field]}')
         # The speaker layout is compared the same way...
-        if old.get('channel_layout') not in (None, 'unknown') and new.get('channel_layout') not in (None, 'unknown') \
+        if not stored and old.get('channel_layout') not in (None, 'unknown') and new.get('channel_layout') not in (None, 'unknown') \
                 and plain_layout(old['channel_layout']) != plain_layout(new['channel_layout']):
             # Record the difference.
             problems.append(f'sound track {number}: speaker layout is {new["channel_layout"]}, it was {old["channel_layout"]}')
@@ -23938,8 +24475,13 @@ def check_trimmed_audio(job, original, movie, staged, staged_movie, final, repor
             before = after = None
         # Add one problem for each difference the comparison finds.
         problems += [f'sound track {number}: {line}' for line in audio_flags.compare(before, after)]
+        # Deep PCM stored as ALAC or FLAC was not copied as it was: say what was done (a 32-bit or float original is rounded to 24 bits).
+        if stored:
+            # The track was converted, and its decoded sound was compared with the cut section's.
+            report(f'Sound track {number} ({name}): stored as {new.get("codec_name", "").upper()} at {new.get("bits_per_raw_sample") or "24"} bits; '
+                   'its decoded sound was compared with the cut section (a 32-bit or float original is rounded to 24 bits).')
         # Flags were read.
-        if after:
+        elif after:
             # Report that the track was copied exactly, with its flags.
             report(f'Sound track {number} ({name}, {new.get("profile") or "no profile"}): copied exactly. Flags: '
                    + '; '.join(audio_flags.describe(key) for key in after) + '.')
@@ -23954,7 +24496,7 @@ def check_trimmed_audio(job, original, movie, staged, staged_movie, final, repor
             # Record the difference.
             problems.append(f'sound track {number}: it is {"no longer" if is_ambisonic(cut) else "now"} marked ambisonic')
         # Lossless tracks must decode to the identical sound (MD5 of the decoded audio).
-        if is_lossless_source(old) and decoded_md5(staged, cut['index']) != decoded_md5(final, new['index']):
+        if is_lossless_source(old) and not stored and decoded_md5(staged, cut['index']) != decoded_md5(final, new['index']):
             # Record the problem.
             problems.append(f'sound track {number}: the lossless sound of the new file does not decode to the same '
                             'sound as the cut section')
@@ -24064,7 +24606,9 @@ def cut_for_trim(job, source, movie, destination, extension, conversion):
     # Build a one-clip join job: source, staged destination, the trim, exact start setting and Auro detection results.
     cut_job = {'sources': [str(source_for_cut)], 'destination': str(staged), 'trims': [dict(job['trim'])],
                'exactStarts': job.get('exactStarts'), 'auroDetected': [job.get('auro_detected')],
-               'auroUnchecked': [job.get('auro_unchecked')], 'auroUnexamined': [job.get('auro_unexamined')]}
+               'auroUnchecked': [job.get('auro_unchecked')], 'auroUnexamined': [job.get('auro_unexamined')],
+               # The cut keeps the sound as it is; the remux that follows converts deep PCM once (D-611).
+               'deepPCM': 'keep'}
     # Carry over the user's agreed losses and similar settings that apply to the trim.
     cut_job.update({key: job[key] for key in remux_trim.CARRIED_AGREEMENTS if key in job})
     # Further agreement keys may sit inside the trim.
@@ -24457,7 +25001,9 @@ def run_native_job(job, batch=False, nested=False):
                 progress(copy_plain(source, destination, progress,
                                     job_progress.report,
                                     programmes=job.get('programmes'), picture_shape=job.get('pictureShape'),
-                                    data_sidecar=job.get('dataSidecar', True)))
+                                    data_sidecar=job.get('dataSidecar', True),
+                                    # 24-bit, 32-bit and float PCM becomes ALAC or FLAC unless the job says keep it (D-603).
+                                    deep_pcm=deep_pcm_choice(job.get('deep_pcm')), original_leaves=bool(trash_after_export)))
             # Progress 100 percent.
             print('MEEDYA_PROGRESS=1.000', flush=True)
             # Job complete.
@@ -24595,6 +25141,9 @@ def run_native_job(job, batch=False, nested=False):
         if speaker_fallback not in SPEAKER_FALLBACKS:
             # Message.
             raise ValueError('The setting for when ALAC cannot hold the speakers is not one this app knows.')
+        # What happens to 24-bit, 32-bit and float PCM sound (D-603): stored as ALAC or FLAC, or kept as it is. A job from an older
+        # app names none and gets the default; an unknown word is refused here, before any work.
+        deep_pcm = deep_pcm_choice(job.get('deep_pcm'))
         # Language per stream, only when needed.
         languages = source_title_languages(source, movie) if job['aac'] or 'alac' in lossless_codecs else {}
         # What may be copied from a track depends on whether it is protected as Auro-3D.
@@ -24892,6 +25441,8 @@ def run_native_job(job, batch=False, nested=False):
                                 None if batch else confirm_standard_subtitle_placement),
                             hdr_conversions=hdr_ops or None, report_statistics=statistics,
                             speaker_fallback=speaker_fallback, edited_chapters=edited_chapters,
+                            # Deep PCM is stored as ALAC or FLAC (D-603); a rounded copy is never made when the original goes away.
+                            deep_pcm=deep_pcm, original_leaves=bool(overwrite or trash_after_export),
                             replace_stereo_hints=job.get('replace_stereo_dolby') is True, stereoscopic=choice,
                             # With a package the working copy goes to the package and is never published itself (B81-b).
                             package_follows=bool(package and quicktime), audio_reencode=chosen_reencodes,
@@ -30377,12 +30928,33 @@ def plan_join_tracks(sources, movies, staged, tracks, speakers, container, limit
     return plans, blocked
 
 
+# What the finished join's large PCM sound is stored as, in words for the join choice (D-611): the one format when the speaker layouts
+# all take it, 'ALAC or FLAC' when they differ, and 'PCM' for a layout the container cannot hold as ALAC or FLAC (those stay PCM).
+# Input: the join's conversion plans and the output extension. Output: 'FLAC', 'ALAC', 'uncompressed PCM' or a list such as 'ALAC or PCM'.
+def join_stored_words(plans, container):
+    """The word(s) for how the deep PCM tracks of a join are stored: MKV is FLAC; MP4 and MOV follow each layout's own rule."""
+    # MKV holds every layout as FLAC.
+    if container == '.mkv':
+        return 'FLAC'
+    # What each deep PCM target would become in this container (None means it stays uncompressed).
+    fillable = {1: 'mono', 2: 'stereo', **PCM_UNSTATED_MEANS}
+    forms = [plain_copy.deep_pcm_form(dict(target, channel_layout=target.get('channel_layout') or target.get('layout')
+                                           or fillable.get(target.get('channels'))), container, FLAC_MP4_LAYOUTS)[0]
+             for conversions in plans for _, target in conversions if plain_copy.is_deep_pcm(target)]
+    words = sorted({form['codec'].upper() if form else 'PCM' for form in forms})
+    # One answer for all: say it; PCM alone is the plain kept case.
+    if len(words) == 1:
+        return 'uncompressed PCM' if words == ['PCM'] else words[0]
+    # Several: list them in plain words.
+    return ', '.join(words[:-1]) + f' or {words[-1]}'
+
+
 # Describe the differences and the safe choices before anything is written.
 # check_join_clips: inputs: sources, probe dicts, durations, speaker mode. Output: dict with 'ready' (True when the
 # clips already match), 'differences' (plain-English lines), 'options' (conversion choices) and 'askSpeakers'. `container` is
 # the output's extension, because FLAC can only be offered where that container holds it (#661).
 # Does not write anything; it only compares.
-def check_join_clips(sources, movies, durations, speakers='keep', container='.mkv', only=None, limit=0, trims=None):
+def check_join_clips(sources, movies, durations, speakers='keep', container='.mkv', only=None, limit=0, trims=None, deep_pcm='compress'):
     # `only` is None for the whole join, or an output track number (the per-track menu's key, D-494): then just that track is judged
     # and the clips are known to differ there, so the 'already ready' answer is skipped.
     peers = join_audio_peers(movies, only) if only is not None else None
@@ -30672,6 +31244,10 @@ def check_join_clips(sources, movies, durations, speakers='keep', container='.mk
             # Drift above the person's limit that this answer would leave, shown with its figure (D-497).
             'drift': (forecast or {}).get('items', []),
             'title': ('Convert to lossless audio (ALAC)' if alac else 'Convert to lossless audio (FLAC)' if flac
+                      # PCM above 16 bits is stored as ALAC (MP4, MOV) or FLAC (MKV) when the join is finished, unless the setting says keep it (D-603).
+                      else f'Convert to lossless audio (stored as {join_stored_words(plans, container)})'
+                      if deep_pcm_choice(deep_pcm) == 'compress' and container in {'.mkv', '.mp4', '.m4v', '.mov'}
+                      and any(plain_copy.is_deep_pcm(target) for conversions in plans for _, target in conversions)
                       else 'Convert to uncompressed audio (PCM)'),
             'button': f'Convert to {name}',
             'summary': reencoded_summary({i for i, found in enumerate(plans) if found}, durations)
@@ -37969,7 +38545,8 @@ def run_join_check(job):
                 movies = [planned_clip(movies, rows, i) for i in range(len(movies))]
             # Describe the differences and safe choices, with the user's speaker-layout choice (default 'keep').
             result = check_join_clips(sources, movies, durations, job.get('speakers') or 'keep',
-                                      Path(job.get('destination') or 'x.mkv').suffix.lower(), limit=limit, trims=trims)
+                                      Path(job.get('destination') or 'x.mkv').suffix.lower(), limit=limit, trims=trims,
+                                      deep_pcm=job.get('deepPCM'))
             # A join that needs no conversion is forecast as it stands (D-496): more drift than the limit stops it now, less is said.
             if limit > 0 and result.get('ready') and (forecast := predict_join_drift(
                     sources, movies, trims, None, Path(job.get('destination') or 'x.mkv').suffix.lower(), limit)):
@@ -39300,6 +39877,9 @@ def run_join_job(job, nested=False, staged=False, batch=False):
                     # Refuse, since they cannot be merged with chapter sets in other clips.
                     raise ValueError(f'{source.name} has chapters that cannot be combined with chapter sets.')
         # The speaker-layout choice, 'keep' when the job names none.
+        # What happens to 24-bit, 32-bit and float PCM in the finished join (D-603): stored as ALAC or FLAC in a last step, or kept.
+        # An unknown word is refused here, before any work. 'deepPCMOriginalsLeave' says the clips are moved to the Trash afterwards.
+        deep_choice = deep_pcm_choice(job.get('deepPCM'))
         speakers = job.get('speakers') or 'keep'
         # Mark the Auro-3D tracks the user chose.
         mark_auro_clips(job, sources, movies)
@@ -39541,7 +40121,10 @@ def run_join_job(job, nested=False, staged=False, batch=False):
                         # Kept for the last step of the join.
                         picture_places[:] = places
                         # Write the MP4 or MOV, with Apple-compatible HEVC and the options worked out above.
+                        # The sound stays PCM here: the join lines it up to the exact sample, which ALAC and FLAC cannot do in MP4 and
+                        # MOV. The finished sound is stored as ALAC or FLAC in the last step below (D-603).
                         remux(output, exported, progress, apple_hevc=True, make_chapter_pictures=False, remove_added_setup=remove_setup,
+                              deep_pcm='keep',
                               remove_added_sei=remove_setup and not own_sei, sound_placed_later=sound_led,
                               stream_hdr=False if hdr_skip else None, approved_layouts=join_stated_layouts(movies[0], extension),
                               update_progress=lambda fraction: job_progress.inner(fraction) or print(
@@ -39586,6 +40169,9 @@ def run_join_job(job, nested=False, staged=False, batch=False):
                         # The laid-out file has been checked against the plain export.
                         # Delete the old staged file to free space.
                         join_space.release_staged(unlaid, folder, sources)
+                # The finished sound: 24-bit, 32-bit and float PCM is stored as ALAC or FLAC (D-603).
+                output = store_joined_deep_pcm(output, folder, destination, extension, deep_choice, job.get('deepPCMOriginalsLeave') is True,
+                                               sources, progress, at)
                 # Shape join: every clip keeps its own picture shape description.
                 if SHAPE_JOIN:
                     # Record the step name, so a failure message can say where the join stopped.
@@ -39788,6 +40374,81 @@ def run_join_job(job, nested=False, staged=False, batch=False):
             close_run_log(handler)
 
 
+# Plain words for why storing a finished join's sound as ALAC or FLAC did not work: never a command line or an error code (D-612).
+# Input: the exception. Output: a short phrase that fits "kept uncompressed, because ...".
+def stored_failure_words(problem):
+    # No room on the drive, either from the app's own check or from the system.
+    if isinstance(problem, NoRoom) or (isinstance(problem, OSError) and problem.errno == errno.ENOSPC):
+        return 'there is not enough free space on the drive to store it as ALAC or FLAC'
+    # Memory ran out.
+    if isinstance(problem, MemoryError):
+        return 'there is not enough memory to store it as ALAC or FLAC'
+    # The app's own messages are plain words: one short line that holds no command or code.
+    if isinstance(problem, (RuntimeError, ValueError)) and not isinstance(problem, subprocess.SubprocessError):
+        # One line of text.
+        text = ' '.join(str(problem).split()).rstrip('.')
+        # Python's own words (a failed number or data read), command lines and codes are never shown.
+        if (text and len(text) <= 200 and not re.search(
+                r'invalid literal|Expecting |line \d+ column|Traceback|Errno|\bffmpeg\b|\bffprobe\b|\bmkvmerge\b| -[a-z]\b|[{}\[\]]', text)):
+            return text
+    # A tool that failed, a drive error or a file that could not be read: no command lines or codes for the person.
+    return 'the check of the stored sound could not be completed (see the technical details in the Run Log)'
+
+
+# The last step of a join (D-603): the finished file's 24-bit, 32-bit and float PCM sound is stored as ALAC or FLAC. The join itself works
+# in PCM, which lines up to the exact sample; this runs once, on the finished file. If it cannot be done the finished PCM join is kept and
+# the Run Log says why: a good join is never lost over this.
+# Inputs: the finished file, the attempt folder, the destination (its name), the extension, the job's choice, whether the clips go to the
+# Trash afterwards, the clips, the progress function and the step-naming function. Returns the file to carry on with.
+def store_joined_deep_pcm(output, folder, destination, extension, choice, leaves, sources, progress, at):
+    # Only where the setting says so, and only for outputs that can hold ALAC or FLAC.
+    if choice != 'compress' or extension not in {'.mkv', '.mp4', '.m4v', '.mov'}:
+        return output
+    # The deep PCM sound tracks of the finished file.
+    held = [track for track in probe(output)['streams'] if track['codec_type'] == 'audio' and plain_copy.is_deep_pcm(track)]
+    # Nothing to store.
+    if not held:
+        return output
+    # The speaker names ALAC and FLAC could use, decided without decoding: nothing can be stored when no track has a form.
+    fillable = {1: 'mono', 2: 'stereo', **PCM_UNSTATED_MEANS}
+    if not any(plain_copy.deep_pcm_form(dict(track, channel_layout=track.get('channel_layout') or fillable.get(track.get('channels'))),
+                                        extension, FLAC_MP4_LAYOUTS)[0] for track in held):
+        # Say why for each, and keep the PCM.
+        for track in held:
+            progress(deep_pcm_kept_line(track, plain_copy.deep_pcm_form(dict(
+                track, channel_layout=track.get('channel_layout') or fillable.get(track.get('channels'))), extension, FLAC_MP4_LAYOUTS)[1]))
+        return output
+    # Edit lists (a hidden lead-in picture, or sound placed by an edit) are written back only for sound left as it is.
+    if extension in QUICKTIME_EXTENSIONS and deep_pcm_edit_lists_block(output, held):
+        for track in held:
+            progress(deep_pcm_kept_line(track, edit_list_reason(output, 'the joined file has edit lists (a hidden or trimmed part) that are only kept with the sound left as it is')))
+        return output
+    # Record the step name, so a failure message can say where the join stopped.
+    at('Storing the finished sound as ALAC or FLAC')
+    # The new file, with a name of its own.
+    stored = folder / f'stored-{destination.name}'
+    try:
+        # Stop with a clear message if the drive cannot hold a second copy (inside the try: the finished join is then kept, D-611).
+        require_room(folder, file_bytes(output), 'storing the sound as ALAC or FLAC')
+        progress('Storing the joined 24-bit sound as ALAC or FLAC and checking it…')
+        # The same remux every file gets, on the finished join.
+        remux(output, stored, progress, make_chapter_pictures=False, deep_pcm='compress', original_leaves=leaves)
+    # Not possible (no room, a full or failing drive, a tool that failed): keep the finished join, as it is.
+    except Exception as problem:  # noqa: BLE001 - any ordinary failure keeps the join; Ctrl-C and exit requests are not caught (D-613)
+        # Remove any half-made file (a missing file is fine).
+        if stored.exists():
+            stored.unlink()
+        # The no-room message speaks of a stopped join, which is not so here: the join is finished and kept.
+        # The technical details go to the log, not to the person.
+        LOG.warning('Storing the joined sound as ALAC or FLAC failed; the PCM join is kept.', exc_info=True)
+        why = stored_failure_words(problem)
+        progress(f'The joined sound is kept uncompressed, because {why}.')
+        return output
+    # The old file has been checked against the new one, which nothing else reads.
+    join_space.release_staged(output, folder, sources)
+    return stored
+
+
 # ---------------------------------------------------------------------------------------------------------------------
 # Saving a version and angle of a disc (docs/plans/disc-angles-and-seamless-branching.md stage 4, D-480).
 # Our own reader (disc_save) copies the chosen pieces off the disc into this job's working folder; only then do FFmpeg and
@@ -39900,7 +40561,7 @@ def scene_picture(kind, root, pool, disc, wanted, number, folder, width):
         if not checked['ok']:
             raise ValueError(checked['problems'][0])
         pick = checked['resolved'][0]
-        name = 'scene-' + hashlib.sha1(f"{wanted['id']}|{wanted['angle']}|{wanted['expect']}".encode('utf-8')).hexdigest()[:16] + '.jpg'
+        name = 'scene-' + hashlib.sha1(f"{wanted['id']}|{wanted['angle']}|{wanted['expect']}".encode('utf-8'), usedforsecurity=False).hexdigest()[:16] + '.jpg'  # nosem: python.lang.security.insecure-hash-algorithms.insecure-hash-algorithm-sha1 (only makes a file name, not security)
         target = os.path.join(folder, name)
         disc_custom_path.copy_scene_head(kind, root, pick, head, disc)
         # The time of the picture: a second in, or the middle of a short scene.
@@ -40118,6 +40779,12 @@ def put_disc_palette(path, folder, palette, languages, say):
             command = [mkvmerge, '-o', made, '--no-subtitles', str(path)]
             for number, part in enumerate(parts):
                 pair = languages[number] if number < len(languages) else None
+                props = subs[number].get('properties') or {}
+                # mkvmerge marks every new track "default" unless told: the flags the track had are given back as they were.
+                command += ['--default-track-flag', '0:' + ('yes' if props.get('default_track') else 'no'),
+                            '--forced-display-flag', '0:' + ('yes' if props.get('forced_track') else 'no')]
+                if props.get('track_name'):
+                    command += ['--track-name', '0:' + props['track_name']]
                 command += (['--language', f'0:{pair[0]}'] if pair else []) + [part]
             # mkvmerge ends with status 1 for a warning (it warns that the old subtitle track had no index, which is why it is being replaced).
             chapter_save.run_tool(command, allowed=(0, 1))
@@ -40159,7 +40826,7 @@ def free_name_beside(path):
 # Inputs: the disc job, the staged MKV, the destination the person chose, the job's staging folder, the DVD choice ('text', 'keep' or
 # 'both'), batch, progress. Output: (the path that was saved, a note or None). Side effects: runs a nested job; may raise SystemExit
 # (that job reports its own failure); moves the new files into place.
-def finish_disc_save_with_pictures(job, joined, destination, stage, dvd_mode, batch, say):
+def finish_disc_save_with_pictures(job, joined, destination, stage, dvd_mode, batch, say, deep_pcm='compress'):
     # One more copy of the film is made here, so the room for it is checked first.
     require_room(destination.parent, os.path.getsize(joined), 'making the file from the joined copy')
     made_in = stage / 'final'
@@ -40167,7 +40834,8 @@ def finish_disc_save_with_pictures(job, joined, destination, stage, dvd_mode, ba
     final = made_in / destination.name
     native = {'source': str(joined), 'destination': str(final), 'subtitles': True, 'aac': False, 'titles': '', 'package': False,
               'overwrite': False, 'audio_changes': True, 'lookup': False, 'trickplay': False, 'catalog_artwork': False,
-              'cea_formats': [], 'hdr_streams': [], 'chapterPictures': False, 'dvdSubtitlesMP4': dvd_mode}
+              'cea_formats': [], 'hdr_streams': [], 'chapterPictures': False, 'dvdSubtitlesMP4': dvd_mode,
+              'deep_pcm': deep_pcm_choice(deep_pcm)}
     # The agreed losses of the disc job carry across under the Remuxing names.
     if 'acceptedLosses' in job:
         native['accept_metadata_loss'] = job['acceptedLosses']
@@ -40355,8 +41023,12 @@ def run_disc_save_job(job, batch=False):
                 if subtitle_files.exists_beside(destination):
                     raise ValueError('Subtitle files of that name already exist beside the chosen name. Choose a new name.')
                 joined = stage / 'joined.mkv'
+            # Large uncompressed sound (D-611): the user's choice (per-file 'deepPCM' or 'deep_pcm', else the default). A joined MKV that
+            # the MP4 or MOV is made from keeps the sound as it is; the last step converts it once, as the choice says.
+            disc_deep_pcm = deep_pcm_choice(job.get('deepPCM', job.get('deep_pcm')))
             join_job = {'sources': [str(path) for path in files], 'destination': str(joined), 'chapterPictures': False,
-                        'trims': [dict(trim) for trim in plan['trims']]}
+                        'trims': [dict(trim) for trim in plan['trims']],
+                        'deepPCM': 'keep' if via_mkv else disc_deep_pcm}
             join_job.update({key: job[key] for key in ('acceptDetailLoss', 'acceptedLosses', 'acceptedLossItems', 'allowPlainChapters')
                              if key in job})
             # The pieces do not all hold the same tracks: the layout is given here, because nobody can be asked.
@@ -40393,7 +41065,8 @@ def run_disc_save_job(job, batch=False):
             saved_note = None
             if via_mkv:
                 at('Making the picture subtitles into text for the ' + extension[1:].upper())
-                destination, saved_note = finish_disc_save_with_pictures(job, joined, destination, stage, dvd_mode, batch, progress)
+                destination, saved_note = finish_disc_save_with_pictures(job, joined, destination, stage, dvd_mode, batch, progress,
+                                                                            deep_pcm=disc_deep_pcm)
             else:
                 # A request to stop waits while the file is put under its name.
                 with job_control.unstoppable():
@@ -42381,6 +43054,188 @@ def save_chapters(job, tools):
     return {'saved': str(source), 'revision': chapter_save.revision(source)}
 
 
+# ---- Fix streaming layout (D-596): --layout-scan and --fix-layout ----
+# What the current --fix-layout run has done so far, for the Stop sentence: files fixed, and whether the file in progress had
+# already been swapped in when the stop took effect.
+LAYOUT_RUN = {'fixed': 0, 'swapped': False}
+
+
+# Read the list of files the app sent for the two layout commands: {"files": [path, ...]} in the settings' metadataEdits text
+# (never on the command line, so a long list cannot overflow it). Input: the settings dict. Output: a list of paths (text).
+# A request that cannot be read prints one plain "Layout: ..." line on standard error and exits 1.
+def layout_files(settings):
+    # The request must be JSON holding a list of non-empty texts.
+    try:
+        request = json.loads(settings['metadataEdits'])
+        files = request['files']
+        if not isinstance(files, list) or not all(isinstance(item, str) and item for item in files):
+            raise ValueError('files')
+    except (KeyError, TypeError, ValueError):
+        print('Layout: the list of files could not be read.', file=sys.stderr, flush=True)
+        raise SystemExit(1)
+    return files
+
+
+# One file's size in bytes, 0 when it cannot be looked at (the file itself is not followed and never opened).
+def layout_size(path):
+    try:
+        return os.lstat(path).st_size
+    except OSError:
+        return 0
+
+
+# --layout-scan: judge every file the app sent and say what a fix would do. Input: the list of paths. Output: one
+# MEEDYA_LAYOUT_SCAN=<run token>:<json> line {files: [{path, state, code, words, bytes}], fine, needsFix, cannotTell, notSupported,
+# skipped, hardLinked, cloudOnly: {count, bytes}, inCloudFolder: {count, bytes}, largestNeeded, free: [{path, free, needed,
+# largest}]}. State is fine, index at end, spread, cannot tell, not supported or skipped. Writes nothing, starts no Run Log, and
+# never opens a cloud placeholder, so nothing is downloaded.
+def run_layout_scan(files):
+    # The per-file facts and the totals.
+    items = []
+    facts = {'fine': 0, 'needsFix': 0, 'cannotTell': 0, 'notSupported': 0, 'skipped': 0, 'hardLinked': 0,
+             'cloudOnly': {'count': 0, 'bytes': 0}, 'inCloudFolder': {'count': 0, 'bytes': 0}, 'largestNeeded': 0}
+    # What each disk would need: {device: {path, needed, largest}}.
+    disks = {}
+    for name in files:
+        size = layout_size(name)
+        item = {'path': name, 'bytes': size}
+        refused = layout_repair.refusal(name)
+        if refused:
+            code, words = refused
+            item.update(state='skipped', code=code, words=words)
+            if code == 'cloud only':
+                facts['cloudOnly']['count'] += 1
+                facts['cloudOnly']['bytes'] += size
+            elif code == 'cloud folder':
+                facts['inCloudFolder']['count'] += 1
+                facts['inCloudFolder']['bytes'] += size
+            elif code == 'hard link':
+                facts['hardLinked'] += 1
+            else:
+                facts['skipped'] += 1
+        else:
+            try:
+                state, words = mp4_edits.layout_state(name)
+            except (ValueError, OSError, *damaged_input.DAMAGE):
+                state, words = 'cannot tell', 'the file could not be read'
+            item.update(state=state, words=words)
+            if state == 'fine':
+                facts['fine'] += 1
+            elif state in ('index at end', 'spread'):
+                facts['needsFix'] += 1
+                facts['largestNeeded'] = max(facts['largestNeeded'], size)
+                try:
+                    disk = disks.setdefault(os.stat(Path(name).parent).st_dev, {'path': str(Path(name).parent), 'needed': 0, 'largest': 0})
+                    disk['needed'] += size
+                    disk['largest'] = max(disk['largest'], size)
+                except OSError:
+                    pass
+            elif state == 'cannot tell':
+                facts['cannotTell'] += 1
+            else:
+                facts['notSupported'] += 1
+        items.append(item)
+    # Free space of each disk that holds a file that needs fixing.
+    free = []
+    for disk in disks.values():
+        try:
+            usage = shutil.disk_usage(disk['path'])
+            disk['free'] = usage.free
+            # A drive that reports a total of 0 (some WebDAV drives) does not know its room: no figure is given (D-609).
+            if usage.total == 0:
+                continue
+        except OSError:
+            disk['free'] = 0
+        free.append(disk)
+    print('MEEDYA_LAYOUT_SCAN=' + (f'{RUN_TOKEN}:' if RUN_TOKEN else '') + json.dumps(dict(facts, files=items, free=free)), flush=True)
+
+
+# --fix-layout: repair each file the app sent, one at a time, in the order given (D-596). Input: the list of paths. Output: one
+# Run Log line per file, MEEDYA_PROGRESS lines weighted by file size, one MEEDYA_LAYOUT_RESULT=<run token>:<json> line {fixed, fine,
+# skipped, failed, notReached, stopped, reasons: [{path, state, reason, code}]} and a MEEDYA_RUN_SUMMARY line. One bad file never ends
+# the run; the exit status is 1 only when nothing was fixed and at least one file failed. A Stop discards the copy of the file in
+# progress, keeps the finished files, prints the result line and lets the Stop go on (Cancelled).
+def run_layout_job(files):
+    # The Run Log (a layout run has its own kind of file name).
+    log_path, handler = start_run_log('layout')
+    started = time.monotonic()
+    counts = {'fixed': 0, 'fine': 0, 'skipped': 0, 'failed': 0}
+    reasons, fixed_paths = [], []
+    LAYOUT_RUN.update(fixed=0, swapped=False)
+    layout_repair.SWAPPED['path'] = None
+    # The sizes weigh the progress; a file that cannot be looked at counts as one byte so the bar still moves.
+    weights = [max(1, layout_size(name)) for name in files]
+    total = sum(weights) or 1
+    reached = [0.0]
+    number = 0
+
+    # Print the overall progress when it moved by a thousandth.
+    def emit(value):
+        value = min(1.0, max(value, reached[0]))
+        if value - reached[0] >= 0.001 or value >= 1.0 and reached[0] < 1.0:
+            reached[0] = value
+            print(f'MEEDYA_PROGRESS={value:.3f}', flush=True)
+
+    # Print the result line.
+    def finish(stopped):
+        data = dict(counts, notReached=len(files) - number if stopped else 0, stopped=stopped, reasons=reasons)
+        print('MEEDYA_LAYOUT_RESULT=' + (f'{RUN_TOKEN}:' if RUN_TOKEN else '') + json.dumps(data), flush=True)
+    try:
+        progress(f'Run log: {log_path}')
+        progress(f'Fix streaming layout: {len(files)} file{"" if len(files) == 1 else "s"}. Files that are only in the cloud, '
+                 'and files in a synced cloud folder, are skipped in this version. A file on a network drive is repaired more slowly, '
+                 'and the connection must stay up.')
+        done = 0
+        for number, name in enumerate(files):
+            path = Path(name)
+            result = layout_repair.repair(path, progress, lambda fraction, before=done, weight=weights[number]: emit((before + fraction * weight) / total))
+            if result.state == 'fixed':
+                counts['fixed'] += 1
+                LAYOUT_RUN['fixed'] += 1
+                fixed_paths.append(path)
+                # Counted now: a Stop that lands before the next file starts must not count this file a second time.
+                layout_repair.SWAPPED['path'] = None
+                progress(f'{path.name}: fixed ({result.reason}).')
+            elif result.state == 'fine':
+                counts['fine'] += 1
+                progress(f'{path.name}: already fine, not changed')
+            elif result.state == 'skipped':
+                counts['skipped'] += 1
+                reasons.append({'path': name, 'state': 'skipped', 'reason': result.reason, 'code': result.code})
+                progress(f'{path.name}: {result.reason}')
+            else:
+                counts['failed'] += 1
+                reasons.append({'path': name, 'state': 'failed', 'reason': result.reason, 'code': result.code})
+                # "The file was not changed." only when the reason does not already say where the original is: after an error
+                # from a network drive the original may be hidden under another name, and the reason then says so (D-609).
+                progress(f'{path.name}: could not fix: {result.reason}.'
+                         + ('' if layout_repair.says_where_original_is(result.reason) else ' The file was not changed.'))
+            done += weights[number]
+            emit(done / total)
+        number = len(files)
+        nothing = counts['fixed'] == 0 and counts['failed'] > 0
+        progress(f'Finished: {counts["fixed"]} fixed, {counts["fine"]} already fine, {counts["skipped"]} skipped, {counts["failed"]} could not be fixed.')
+        emit(1.0)
+        finish(False)
+        print(run_summary_line('layout', time.monotonic() - started,
+                               RuntimeError('No file could be fixed.') if nothing else None, fixed_paths), flush=True)
+        if nothing:
+            raise SystemExit(1)
+    # A Stop: the copy in progress was discarded by repair (its working folder is removed); finished files stay fixed.
+    except job_control.Cancelled:
+        # The Stop may have arrived just after the swap, which a Stop never interrupts: that file is fixed.
+        if number < len(files) and layout_repair.SWAPPED['path'] == str(files[number]):
+            layout_repair.SWAPPED['path'] = None
+            counts['fixed'] += 1
+            LAYOUT_RUN['fixed'] += 1
+            LAYOUT_RUN['swapped'] = True
+            number += 1
+        finish(True)
+        raise
+    finally:
+        close_run_log(handler)
+
+
 # The commands the user can stop. dispatch() switches stop handling on for them and the end of the program winds it down.
 # One list for both places, so a command can never be switched on and then not wound down.
 # --list-disc and --check-disc-path are here too: a stop must let the disc image go (the finally in
@@ -42388,7 +43243,7 @@ def save_chapters(job, tools):
 STOPPABLE_COMMANDS = (['--job'], ['--join'], ['--save-disc'], ['--join-check'], ['--auro-detect'], ['--save-chapters'],
                       ['--metadata-edit'], ['--metadata-lookup'], ['--disc-scene-pictures'],
                       ['--list-disc'], ['--check-disc-path'], ['--queue-inspect'], ['--catalog-search'], ['--catalog-detail'],
-                      ['--catalog-picture'], ['--catalog-save'], ['--cover-read'])
+                      ['--catalog-picture'], ['--catalog-save'], ['--cover-read'], ['--layout-scan'], ['--fix-layout'])
 
 
 # Hold this command's claims (D-326) while it runs. wanted is a list of (path, role) pairs; a path that is missing or not
@@ -42687,6 +43542,15 @@ def dispatch():
         info = queue_inspection(listed_in_time(sys.argv[2]), sys.argv[2])
         # --queue-inspect prints everything; --inspect prints only the capabilities part.
         print(json.dumps(info if sys.argv[1] == '--queue-inspect' else info['capabilities']))
+    # --layout-scan and --fix-layout: Fix streaming layout (D-596). The files come in the settings' metadataEdits, never on the command line.
+    elif sys.argv[1:] in (['--layout-scan'], ['--fix-layout']):
+        # The list, or a plain refusal.
+        layout_list = layout_files(settings)
+        # Looking claims nothing and writes nothing; the fix claims each file as it reaches it (layout_repair.repair).
+        if sys.argv[1] == '--layout-scan':
+            run_layout_scan(layout_list)
+        else:
+            run_layout_job(layout_list)
     else:
         # No known command: start the interactive remux (main), with the file path if one was given.
         path = sys.argv[1] if len(sys.argv) > 1 else None
@@ -42698,6 +43562,20 @@ def dispatch():
 # The sentence printed when a stop has been carried out (no input). A finished package that was already in place when a waiting
 # stop was carried out stays, so the sentence names it; otherwise nothing was written and it says so. Output: the text.
 def stopped_message():
+    # A Fix streaming layout run keeps the files it finished and discards the copy in progress.
+    if sys.argv[1:2] == ['--fix-layout']:
+        # Files already fixed.
+        fixed = LAYOUT_RUN['fixed']
+        # What stays fixed.
+        kept = (f'{fixed} file{" was" if fixed == 1 else "s were"} already fixed and stay{"s" if fixed == 1 else ""} fixed.'
+                if fixed else 'No file had been fixed yet.')
+        # The file in progress.
+        return f'Stopped at your request. {kept} ' + ('The file in progress was fixed before the stop took effect.'
+                                                      if LAYOUT_RUN['swapped'] else 'The file in progress was not changed.')
+    # A scan writes nothing.
+    if sys.argv[1:2] == ['--layout-scan']:
+        # Say so.
+        return 'Stopped at your request. Nothing was changed.'
     # The path a finished save recorded, or None.
     saved = job_control.saved_path()
     # Something finished exists: say what, so the person is not told it is missing.

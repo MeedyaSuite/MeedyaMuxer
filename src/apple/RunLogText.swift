@@ -101,9 +101,15 @@ enum RunLogText {
         var rest = Substring(text)
         while let found = rest.range(of: home) {
             out += rest[rest.startIndex..<found.lowerBound]
-            let next = rest[found.upperBound...].first
-            // Part of a longer name: keep it as it was.
-            if let next, next.isLetter || next.isNumber || next == "_" || next == "-" {
+            let after = rest[found.upperBound...]
+            let next = after.first
+            // A dot followed by a letter or digit continues the name ("/Users/lance.manasse"); a dot ending a sentence does not.
+            let dotName = next == "." && (after.dropFirst().first.map { $0.isLetter || $0.isNumber } ?? false)
+            // The folder must start a path: a letter, digit, "/" or similar just before it ("/Volumes/Backup/Users/lance/x") means it is not the home folder.
+            let before = out.last
+            let startsPath = before.map { !($0.isLetter || $0.isNumber || $0 == "/" || $0 == "_" || $0 == "-" || $0 == "." || $0 == "~") } ?? true
+            // Part of a longer name, or not the start of a path: keep it as it was.
+            if !startsPath || dotName || (next.map { $0.isLetter || $0.isNumber || $0 == "_" || $0 == "-" } ?? false) {
                 out += home
             } else {
                 out += "~"

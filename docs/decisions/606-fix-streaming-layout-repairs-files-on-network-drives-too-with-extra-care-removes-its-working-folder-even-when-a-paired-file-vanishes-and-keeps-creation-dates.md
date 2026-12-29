@@ -1,0 +1,16 @@
+# D-606 · Fix Streaming Layout repairs files on network drives too, with extra care, removes its working folder even when a paired file vanishes, and keeps creation dates
+
+**Date:** 2026-12-28
+**Status:** in force
+
+**Question:** D-596 skipped every file that is not on a disk inside this Mac, and called a network drive (a NAS or other shared drive reached over the network) "a synced cloud folder". Many Plex users keep their films on a network drive. Should those films be repaired?
+**Answer:** Yes, repair them too (owner, 28 December 2026). Network drives (SMB, NFS, AFP, WebDAV) are repaired with extra care: the free-space check uses the drive the copy is written to, the original is renamed aside (never deleted) until the new file has been read back from its final place and matches the checked copy (size, first and last megabyte, modified time within two seconds, and a fresh judgement of the layout), and if any step fails the original is put back, or its hidden name is shown. Cloud-sync folders and cloud placeholders stay skipped, with their own true wording. A disk of a kind the action does not know is skipped, saying "on a disk of a kind this action doesn't know (<type>); skipped". Reviewer fixes made with it: the working folder is removed even when ExFAT/FAT32 delete a paired `._name` file under it (a missing file counts as "gone" only when the folder itself is gone, up to five attempts); an edit that puts the modified time back is still noticed (the change time is compared too); the creation date is carried over to the new file; the sheet's free-space warning uses the worker's rule (size, plus 2 percent, plus 256 MB); system error text and a file with no read permission get plain words; one-file wording; a Stop on a "fixed" line counts the file once; the result says when the track order was not checked.
+**Rules out:** skipping a network drive as a "cloud folder"; deleting the original before the new file is checked on a network drive; treating any FileNotFoundError as "folder removed"; a sheet that compares free space with the bare file size.
+**Not done (listed, not decided):** detecting iCloud Desktop and Documents folders (reviewer M3); the memory use of a hostile time table; the `source_problem` nit. A real NAS was NOT tried: network behaviour is proved only with the file-system name patched (SMB, NFS, AFP, WebDAV) and with a drive that refuses or alters the swap.
+**Where:** `src/engine/layout_repair.py` (`refusal`, `is_network`, `_swap_on_network`, `_edges`, `copy_creation_date`, `_words`, `_marks`), `src/engine/job_control.py` (`remove_folder`), `src/engine/remux_helper.py` (`run_layout_job`), `src/apple/LayoutFix.swift`, `src/apple/DroppedFiles.swift`, `docs/USER_GUIDE.md`; tests `tests/test_layout_repair.py`, `tests/test_layout_worker.py`, `tests/test_remove_folder_paired_file.py`, `tests/layout_fix_check.swift`.
+**Refines:** D-596 and D-600.
+**Supersedes:** none. It refines the network-drive part of the skip rule only; the rest of it stands.
+
+**Refined by:** D-609 (what the swap does when the drive reports an error after the step happened).
+
+**Issue:** [#749](https://github.com/MeedyaSuite/MeedyaMuxer/issues/749) (cause: [#747](https://github.com/MeedyaSuite/MeedyaMuxer/issues/747))

@@ -112,6 +112,8 @@ private struct AudioSettings: View {
     @AppStorage(Self.protectUncheckedKey) var protectUnchecked = true
     // What to do when a speaker layout does not fit ALAC (Apple Lossless); see SpeakerFallback.
     @AppStorage(SpeakerFallback.key) private var speakerFallback = SpeakerFallback.standard
+    // What to do with uncompressed sound of 24 bits or more (D-603); see DeepPCMChoice.
+    @AppStorage(DeepPCMChoice.key) private var deepPCM = DeepPCMChoice.standard
     // Stereo Dolby Digital replacement: off until switched on (#434, D-276).
     @AppStorage(Self.replaceStereoDolbyKey) private var replaceStereoDolby = false
     // The hint about sound tracks that may be larger than needed: on until switched off (#512).
@@ -168,7 +170,7 @@ private struct AudioSettings: View {
                 Text("Apple AudioToolbox AAC").tag("aac_at")
             }
             // Tells the user the app falls back to the other encoder when the preferred one is missing.
-            SettingNote(summary: "The app uses the other encoder if your preferred encoder is unavailable.")
+            SettingNote(summary: "The app uses the other encoder if your preferred encoder is unavailable. FFmpeg's own built-in AAC encoder is the last resort, used only when neither is available or Apple's fails while encoding, and for the four-speaker, 6.0 and 6.1 layouts, where Apple's encoder loses speakers.")
             // One AAC quality for both encoders (D-384).
             Picker("AAC quality", selection: $vbrMode) {
                 // One entry per VBR mode 1 to 5; id: \.self uses the number itself as the identity.
@@ -206,6 +208,22 @@ private struct AudioSettings: View {
                         + "FLAC copy with exactly the same speakers and an ALAC copy marked 7.1 wide, whose side surrounds "
                         + "play from the front on Apple players. MOV cannot hold FLAC, so it gets the ALAC copy only. Nothing "
                         + "is mixed down unless you choose that. Each file can override this in Edit Options.")
+            // What a new file does with uncompressed sound of 24 bits or more (D-603). The Binding guards against a stored value that is no longer offered.
+            Picker("Large uncompressed sound (24-bit and above)", selection: Binding(
+                // Read: show the stored choice only if it is still a known option, otherwise show the standard one.
+                get: { DeepPCMChoice.all.contains(deepPCM) ? deepPCM : DeepPCMChoice.standard },
+                // Write: store whatever the user picked.
+                set: { deepPCM = $0 })) {
+                // One menu entry per known choice, titled by DeepPCMChoice.title.
+                ForEach(DeepPCMChoice.all, id: \.self) { Text(DeepPCMChoice.title($0)).tag($0) }
+            }
+            // Says the rule, what it never changes, and where each file can override it.
+            SettingNote(summary: "24-bit, 32-bit and float PCM is stored as ALAC (MP4, MOV) or FLAC (MKV).",
+                        detail: "Uncompressed sound (PCM) of 24 bits or more makes very large files. ALAC (Apple's lossless format) and FLAC hold "
+                        + "exactly the same sound in less space, and the app compares the decoded sound with the original before saving. 32-bit and float "
+                        + "sound is stored at 24 bits, and the Run Log says \"rounded to 24 bits\" when that changes anything. 16-bit PCM is not changed. "
+                        + "A track whose speakers neither format can name, or whose sound would be damaged, stays uncompressed, and the Run Log says why. "
+                        + "Choose Keep uncompressed if you edit the file in software that needs PCM. Each file can override this in Edit Options.")
             // Opt-in automatic replacement of plain stereo Dolby Digital by its AAC copy (#434).
             Toggle("Replace stereo Dolby Digital with AAC automatically", isOn: $replaceStereoDolby)
             // Describes exactly which tracks qualify and that the original file is never changed.
@@ -1218,6 +1236,8 @@ private struct RemuxJob: Encodable {
     let accept_losses: [LossItem]
     /// What to do for a track whose speakers ALAC cannot hold (D-109). A worker without this field ignores it.
     let speaker_fallback: String
+    /// What to do with uncompressed sound of 24 bits or more: "compress" (ALAC or FLAC) or "keep" (D-603). A worker without this field uses "compress".
+    let deep_pcm: String
     // Look up catalog metadata for this file.
     let lookup: Bool
     // Create trickplay (seek preview) images; the exact format is defined in the worker.
@@ -2101,6 +2121,8 @@ struct QueuedRemux: Identifiable {
     /// For a job read back from the saved queue (D-315): the record it came from, with the file facts it was saved with. The
     /// job is checked against them again just before it runs, and it cannot be edited, because the screens it was set up on are gone.
     var savedRecord: SavedJob? = nil
+    /// For a Fix Streaming Layout job (D-596): every file it repairs, read once from the request text in `savedEdits`. Empty for every other kind.
+    var layoutFiles: [URL] = []
     /// Whether the job was read back from the saved queue.
     var restored: Bool { savedRecord != nil }
     /// The metadata edits the worker is given, from the set-up or from the saved queue.
@@ -2110,16 +2132,21 @@ struct QueuedRemux: Identifiable {
     /// The word for the kind in the Run Log banner.
     var kind: String { jobKind.bannerWord }
     /// Every file the job reads.
-    var inputs: [URL] { jobKind == .join ? joinInputs : [source] }
+    var inputs: [URL] { jobKind == .join ? joinInputs : jobKind == .layoutFix ? layoutFiles : [source] }
     /// What the job reads, and what it moves to the Trash or replaces, for the clash and order rules.
+    /// A layout fix replaces every one of its files, so they are listed as both read and replaced and the clash rules protect them.
     var files: QueueFiles {
-        QueueFiles(inputs: inputs, removes: trashesSourceAfterExport || replacesOriginal ? [source] : [])
+        if jobKind == .layoutFix { return QueueFiles(inputs: layoutFiles, removes: layoutFiles) }
+        return QueueFiles(inputs: inputs, removes: trashesSourceAfterExport || replacesOriginal ? [source] : [])
     }
     /// The row's first line, and the same in words for VoiceOver.
-    var rowTitle: String { jobKind.rowTitle(source: DiscRules.shownName(ofInput: source.path), clips: joinInputs.count, output: outputName) }
+    var rowTitle: String { jobKind.rowTitle(source: DiscRules.shownName(ofInput: source.path), clips: jobKind == .layoutFix ? layoutFiles.count : joinInputs.count, output: outputName) }
     var spokenTitle: String { rowTitle.replacingOccurrences(of: " → ", with: ", saved as ") }
     // Name shown in the queue: the file the job works on, or the new file's name for a join.
-    var name: String { jobKind == .join || jobKind == .discSave ? outputName : source.lastPathComponent }
+    var name: String {
+        if jobKind == .layoutFix { return LayoutFix.files(layoutFiles.count) + " in " + (outputName.isEmpty ? "this Mac" : outputName) }
+        return jobKind == .join || jobKind == .discSave ? outputName : source.lastPathComponent
+    }
 }
 
 /// A waiting job as it is kept on disk and read back (D-315, D-387). Only what the worker needs to run it is kept; the screens
@@ -2158,6 +2185,8 @@ extension QueuedRemux {
                   timeMachineAnswer: record.timeMachineAnswer.flatMap(TimeMachineAnswer.init(rawValue:)),
                   jobKind: kind, joinInputs: kind == .join ? urls : [], protectsUncheckedFrozen: record.protectsUnchecked,
                   frozenAudio: FrozenAudio(record), frozenSettings: record.frozenEnvironment, savedEdits: record.metadataEdits, savedRecord: record)
+        // A layout fix keeps its file list in the request text; it is read once here (D-596).
+        if kind == .layoutFix { layoutFiles = LayoutFix.files(inRequest: record.metadataEdits) }
         // The pictures its chapters use must survive: keep the folder on the job and tell the sweep it is in use.
         if let path = QueueRestore.pictureFolder(of: record) {
             restoredPictureFolder = URL(fileURLWithPath: path, isDirectory: true)
@@ -2784,6 +2813,8 @@ final class Workflow: ObservableObject, ListUndoSource {
     /// Where a disc save really put its file, and the one-line note it gave (for example why the save became an MKV), from the
     /// worker's MEEDYA_DISC_SAVED line with this run's token.
     private var discSavedByWorker: (path: String, note: String?)?
+    /// What a Fix Streaming Layout run said when it ended (the worker's result line, with this run's token), or nil (D-596).
+    private var layoutResultByWorker: LayoutFix.Result?
     // True while files are being inspected; its didSet updates the keep-awake hold (refreshAwake) first.
     @Published private(set) var inspecting = false {
         didSet {
@@ -3934,6 +3965,7 @@ final class Workflow: ObservableObject, ListUndoSource {
         // Title names the formats allowed for the calling tab.
         picker.title = types == MediaTypes.video ? "Choose MKV, MP4, M4V or MOV files"
             : types == MediaTypes.fileTabs ? "Choose MKV, MP4, M4V, MOV or television recording files"
+            : types == LayoutFix.typeList ? "Choose MP4, M4V, M4A or MOV files, or folders of them"
             : types == MediaTypes.joinTypes ? "Choose MKV, MP4, M4V, MOV, television recording or DVD and camcorder (VOB, MPG, MOD, TOD) files"
             : "Choose video or audio files"
         // Files, and folders where several things may be chosen (a folder adds the media in it).
@@ -4852,7 +4884,7 @@ final class Workflow: ObservableObject, ListUndoSource {
     /// True when a window or sheet is open over the lists, so a restore would change them under it.
     private var anySheetOpen: Bool {
         editor != nil || trimming != nil || trimmingRemux != nil || chapterTarget != nil || blackBarsShowing || discOpening != nil
-            || metadataDraft.editing || catalogAsk.question != nil
+            || metadataDraft.editing || catalogAsk.question != nil || layoutSession != nil
     }
 
     /// Command-Z outside the chapter editor: bring back the newest step. Says in one line why when it cannot (D-534).
@@ -4975,6 +5007,8 @@ final class Workflow: ObservableObject, ListUndoSource {
         case .lookupTag: what = "a look-up and tag"
         // The engine's own word for a disc save (D-469).
         case .discSave: what = "a disc save"
+        // The worker claims each file as it reaches it; claiming a whole library here would hold one open file for each (D-596).
+        case .layoutFix: return []
         }
         var wants = job.inputs.map { FileClaims.Want(path: FileFacts.resolved($0.path), role: .source, what: what) }
         if !job.outputName.isEmpty {
@@ -5182,6 +5216,119 @@ final class Workflow: ObservableObject, ListUndoSource {
         NSWorkspace.shared.open(URL(fileURLWithPath: path))
     }
 
+    // MARK: Fix Streaming Layout (D-596)
+
+    /// The sheet of a Fix Streaming Layout in progress; nil while none is open.
+    @Published fileprivate var layoutSession: LayoutFixSession?
+
+    /// True when Fix Streaming Layout may be started now: a job may join the queue, nothing is being read, and no such sheet is open.
+    var canFixLayout: Bool { canChangeWaitingJobs && !inspecting && !loadingDrop && layoutSession == nil && engine != nil }
+
+    /// The Jobs menu's Fix Streaming Layout…: choose files and folders, then check them (see `fixLayout`).
+    func chooseLayoutFix() {
+        guard canFixLayout else { return }
+        // Files and folders; a folder is walked for the files inside it.
+        let chosen = pickMedia(multiple: true, types: LayoutFix.typeList)
+        guard !chosen.isEmpty else { return }
+        fixLayout(of: chosen)
+    }
+
+    /// Looks for the MP4, M4V, M4A and MOV files in `urls` (folders are walked off the main thread and stay on one disk), checks them with
+    /// the worker a few at a time ("Checking 30 of 52…", Cancel works between and during), and shows the sheet that asks what to do.
+    /// Nothing is changed here; the repair itself is a queue job (`addLayoutJob`).
+    func fixLayout(of urls: [URL]) {
+        guard canFixLayout, let script = engine else { return }
+        let session = LayoutFixSession()
+        layoutSession = session
+        // The disk is read away from the main thread, so a big folder never freezes the window.
+        DispatchQueue.global(qos: .userInitiated).async {
+            let walked = DroppedFiles.scan(urls, accepts: LayoutFix.accepts, isDisc: { DiscRules.classify(url: $0) != nil },
+                                           layout: DroppedFiles.LayoutWalk())
+            DispatchQueue.main.async {
+                // Cancel was pressed while the folders were read.
+                guard self.layoutSession === session, !session.stop.requested else { return }
+                // One entry per file, even when a file and its folder were both chosen.
+                var seen = Set<String>()
+                let files = walked.files.filter { seen.insert(QueueJobRules.key($0)).inserted }
+                session.skippedNote = DroppedFiles.note(walked.skipped, accepted: "an MP4, M4V, M4A or MOV file")
+                guard !files.isEmpty else {
+                    session.phase = .message("No MP4, M4V, M4A or MOV files were found.")
+                    return
+                }
+                session.phase = .checking(done: 0, total: files.count)
+                Task {
+                    var parts: [LayoutFix.Scan] = []
+                    var done = 0
+                    var start = 0
+                    // A few files at a time, so the count moves and Cancel is quick.
+                    while start < files.count {
+                        let chunk = Array(files[start..<min(start + LayoutFix.batch, files.count)])
+                        let token = EngineCall.newToken()
+                        let reply = await EngineCall.run(script: script, arguments: ["--layout-scan"], name: "Layout scan", token: token,
+                                                         withCatalogs: false, stop: session.stop, payload: LayoutFix.request(chunk))
+                        // Cancelled: the sheet has already gone and nothing was changed.
+                        if reply.stopped || session.stop.requested || self.layoutSession !== session { return }
+                        guard reply.status == 0, let part = LayoutFix.decodeScan(reply.lines, token: token) else {
+                            session.phase = .message((EngineCall.failureReason(in: reply.lines) ?? "The files could not be checked.") + " Nothing was changed.")
+                            return
+                        }
+                        parts.append(part)
+                        done += chunk.count
+                        start += LayoutFix.batch
+                        session.phase = .checking(done: done, total: files.count)
+                    }
+                    let scan = LayoutFix.merged(parts)
+                    session.toFix = LayoutFix.filesToFix(scan)
+                    session.folderName = LayoutFix.folderName(of: session.toFix)
+                    session.phase = .ready(LayoutFix.sheet(scan))
+                }
+            }
+        }
+    }
+
+    /// Cancel on the sheet: ends the check if it runs, and closes the sheet. Nothing was changed.
+    func cancelLayout() {
+        layoutSession?.stop.request()
+        layoutSession = nil
+    }
+
+    /// Add to Queue or Fix Now on the sheet: adds the job, closes the sheet and, for Fix Now, starts the queue (jobs already waiting run too).
+    /// A refusal is shown in the sheet in one plain sentence and nothing is added.
+    func finishLayout(start: Bool) {
+        guard let session = layoutSession, case .ready = session.phase else { return }
+        if let words = addLayoutJob(session.toFix, folderName: session.folderName) {
+            session.phase = .message(words)
+            return
+        }
+        let count = session.toFix.count
+        layoutSession = nil
+        showDroppedNote("Streaming layout: \(LayoutFix.files(count)) added to the queue.")
+        if start { runQueue() }
+    }
+
+    /// Adds one Fix Streaming Layout job holding all of `files` to the waiting queue (D-596). Returns nil when it was added, otherwise one
+    /// plain sentence saying why not (a file open in the chapter or metadata editor, a clash with a job in the queue); nothing is added then.
+    /// The worker claims each file as it reaches it, so no claim is taken here for the whole list.
+    /// - Parameters: files the files to repair, in order; folderName the folder they share, for the row ("Streaming layout · 12 files in Films").
+    fileprivate func addLayoutJob(_ files: [URL], folderName: String) -> String? {
+        guard canChangeWaitingJobs else { return "Jobs cannot be added while a job runs from a tab. Wait for it to finish." }
+        guard let first = files.first else { return "There are no files to fix." }
+        // A file open in an editor would be replaced under it, so it is refused with the shared sentence.
+        let open = [chapterTarget?.source, trimmingRemux?.clip.url, metadataDraft.editing ? metadataSource : nil].compactMap { $0 }
+        let openKeys = Set(open.map(QueueJobRules.key))
+        if let held = files.first(where: { openKeys.contains(QueueJobRules.key($0)) }) { return FileUseRules.goneWords(held) }
+        let job = QueuedRemux(source: first, folder: first.deletingLastPathComponent(), destinationKey: "layoutFix:" + UUID().uuidString,
+                              trashesSourceAfterExport: false, settingsSummary: LayoutFix.settingsSummary(files.count),
+                              arguments: ["--fix-layout"], replacesOriginal: false, outputName: folderName, jobKind: .layoutFix,
+                              savedEdits: LayoutFix.request(files), layoutFiles: files)
+        // The same rule as every kind of job: no file may be read by one job and replaced by another.
+        if let file = QueueJobRules.clash(new: job.files, existing: queuedFiles) { return QueueJobRules.clashMessage(file) }
+        pendingJobs.append(job)
+        askTimeMachineSoon(for: [job])
+        if queueRunning { updateQueueProgress() }
+        return nil
+    }
+
     /// Takes a waiting job back to the tab it was set up on and lets go of its name. Adding it again asks every question
     /// again, so what is shown stays what is approved (D-315).
     func editPendingJob(_ id: UUID) {
@@ -5203,6 +5350,9 @@ final class Workflow: ObservableObject, ListUndoSource {
         // A disc job has no screen to go back to either (D-469).
         case .discSave:
             status = "\(job.name) is a disc job and cannot be edited. Remove it and open the disc again to change it."
+        // A layout job is only a list of files; to change the list, remove it and choose the files again (D-596).
+        case .layoutFix:
+            status = "The streaming layout job for \(job.name) cannot be edited. Remove it and choose the files again to change it."
         }
     }
 
@@ -6408,7 +6558,9 @@ final class Workflow: ObservableObject, ListUndoSource {
         let queued = queueProgress?.includesWaitingJobs == true
         let isTags = activeJob?.jobKind == .metadataSave || activeJob?.jobKind == .lookupTag
         let isDisc = activeJob?.jobKind == .discSave
-        alert.messageText = isJoin ? "Stop joining?" : isTags ? "Stop saving the tags?" : isDisc ? "Stop saving from the disc?" : "Stop this remux?"
+        let isLayout = activeJob?.jobKind == .layoutFix
+        alert.messageText = isJoin ? "Stop joining?" : isTags ? "Stop saving the tags?" : isDisc ? "Stop saving from the disc?"
+            : isLayout ? "Stop fixing the streaming layout?" : "Stop this remux?"
         // Body: what is removed and what is kept; a stopped remux puts a waiting job back at the front and stops the queue.
         alert.informativeText = isJoin
             // Text for a join.
@@ -6417,6 +6569,10 @@ final class Workflow: ObservableObject, ListUndoSource {
             : isTags
             ? "The unfinished copy is removed and your file is not changed. The job goes back to the front of the queue, "
                 + "and the queue stops."
+            : isLayout
+            // Files already fixed stay fixed; the file being worked on is not changed (D-596).
+            ? "Files already fixed stay fixed. The unfinished copy of the file in progress is removed and that file is not changed. "
+                + "The job goes back to the front of the queue, and the queue stops."
             : isDisc
             ? "The unfinished file is removed. The disc is not changed."
                 + (queued ? " The job goes back to the front of the queue, and the queue stops." : "")
@@ -7448,6 +7604,8 @@ final class Workflow: ObservableObject, ListUndoSource {
                                accept_losses: agreed,
                                // Speaker layout to fall back on when a channel layout is not known.
                                speaker_fallback: selected.effectiveSpeakerFallback,
+                               // Uncompressed sound of 24 bits or more: stored as ALAC or FLAC unless this file or the setting says keep it (D-603).
+                               deep_pcm: selected.effectiveDeepPCM,
                                // Catalog lookup for video, or the music lookup for audio exports (#391).
                                lookup: selected.isAudio ? selected.musicLookup && CatalogChoices.musicBrainzOn(in: UserDefaults.standard) : selected.lookup, trickplay: selected.trickplay, catalog_artwork: selected.catalogArtwork,
                                // Whether a stereo Dolby track is replaced (Settings).
@@ -8577,6 +8735,8 @@ final class Workflow: ObservableObject, ListUndoSource {
                                       "lookup": JoinLookup.isOn(in: UserDefaults.standard),
                                       // Whether the joined file is only partly checked (D-330); off unless turned on.
                                       "quickCheck": UserDefaults.standard.bool(forKey: JoinQuickCheck.key),
+                                      // What to do with the finished join's uncompressed sound of 24 bits or more (D-603): the Settings choice.
+                                      "deepPCM": DeepPCMChoice.setting(),
                                       // How far the sound of an MP4 or MOV join may drift from its pictures, in ms (D-496); older saved jobs lack it and read as 0.
                                       "mp4SoundDriftLimitMs": JoinSoundDrift.limit,
                                       // What to do when the sound would drift more than that (D-497); older saved jobs lack it and read as "refuse".
@@ -9345,15 +9505,18 @@ final class Workflow: ObservableObject, ListUndoSource {
                     // Only add a folder that is not already there.
                     if !lastOutputFolders.contains(job.folder) { lastOutputFolders.append(job.folder) }
                     // Record the finished job with the name it was saved as.
+                    // A layout fix saves no new file: the note says what became of the files, and Show in Finder has nothing to open (D-596).
+                    let layoutNote = job.jobKind == .layoutFix ? LayoutFix.note(layoutResultByWorker ?? LayoutFix.Result()) : nil
                     // A disc save may have become an MKV: the worker's own destination and note are what happened (D-543, D-547).
                     let discSaved = job.jobKind == .discSave ? discSavedByWorker : nil
                     let savedPath = discSaved?.path ?? job.folder.appendingPathComponent(job.outputName).path
-                    savedPathForSummary = savedPath
+                    savedPathForSummary = layoutNote == nil ? savedPath : nil
                     let savedName = discSaved.map { URL(fileURLWithPath: $0.path).lastPathComponent } ?? job.outputName
-                    finishedJobs.append(FinishedJob(name: job.name, state: .done, note: "Saved as " + savedName
+                    finishedJobs.append(FinishedJob(name: job.name, state: .done, note: layoutNote ?? ("Saved as " + savedName
                         + (job.jobKind == .join && joinWarned ? ". A start is not exact; see the Run Log." : "")
-                        + (discSaved?.note.map { ". " + $0 } ?? ""),
-                        savedPath: savedPath, logPath: workerLogPath, agreedItems: LossNotice.agreedItems(inArguments: job.arguments)))
+                        + (discSaved?.note.map { ". " + $0 } ?? "")),
+                        savedPath: layoutNote == nil ? savedPath : nil, logPath: workerLogPath, agreedItems: LossNotice.agreedItems(inArguments: job.arguments)))
+                    if let layoutNote { appendToTranscript(layoutNote + "\n") }
                     // The Joining tab offers its own result.
                     if aloneJoin {
                         joinedFile = job.folder.appendingPathComponent(job.outputName)
@@ -9374,7 +9537,10 @@ final class Workflow: ObservableObject, ListUndoSource {
                     stopped = true
                     outcome = .stopped
                     // Record it as stopped, with a note that nothing was saved.
-                    finishedJobs.append(FinishedJob(name: job.name, state: .stopped, note: aloneJoin
+                    finishedJobs.append(FinishedJob(name: job.name, state: .stopped, note: job.jobKind == .layoutFix
+                        // Files already fixed stay fixed, so "nothing was saved" would be untrue (D-596).
+                        ? LayoutFix.stoppedNote(layoutResultByWorker)
+                        : aloneJoin
                         ? "Stopped. Nothing was saved. The clips are still in the Joining tab."
                         // A copy finished as Stop was pressed is kept by the worker, so nothing is claimed about that.
                         : job.jobKind == .metadataSave || job.jobKind == .lookupTag ? "Stopped. The job is waiting again. See the Run Log for anything already saved."
@@ -9405,7 +9571,8 @@ final class Workflow: ObservableObject, ListUndoSource {
                     failures += 1
                     // Add a Failed entry that says why in one plain sentence, or points to the Run Log when the worker gave no reason.
                     // The worker's own refusal line says it best (a hole in the sound, a format that cannot keep something).
-                    let failureSentence = recheckFailure ?? lastJoinRefusal.map { FailureReason.sentence(fromLine: "The join failed: " + $0.reason) }
+                    let failureSentence = recheckFailure ?? (job.jobKind == .layoutFix ? LayoutFix.failureNote(layoutResultByWorker) : nil)
+                        ?? lastJoinRefusal.map { FailureReason.sentence(fromLine: "The join failed: " + $0.reason) }
                         ?? FailureReason.sentence(fromLine: lastFailedLine)
                     lastFailureSentence = failureSentence
                     failedJoinRefusal = job.jobKind == .join ? lastJoinRefusal : nil
@@ -9660,6 +9827,7 @@ final class Workflow: ObservableObject, ListUndoSource {
         // A new run has saved nothing yet.
         savedByWorker = nil
         discSavedByWorker = nil
+        layoutResultByWorker = nil
         // Files whose catalogue lookup is held for review during this job.
         var heldByThisJob: [HeldLookup] = []
         // Create a time estimator that learns from past runs stored in UserDefaults.
@@ -9852,6 +10020,9 @@ final class Workflow: ObservableObject, ListUndoSource {
                        let path = report["destination"] as? String, !path.isEmpty {
                         discSavedByWorker = (path, (report["note"] as? String).flatMap { $0.isEmpty ? nil : $0 })
                     }
+                // A Fix Streaming Layout run's result; only this run's token counts (D-596).
+                } else if line.hasPrefix("MEEDYA_LAYOUT_RESULT=") {
+                    if let result = LayoutFix.decodeResult(line: line, token: runToken) { layoutResultByWorker = result }
                 // Stopped-job line without this run's token: not the worker's, so it is ignored (and said so).
                 } else if line.hasPrefix("MEEDYA_UNAGREED_LOSSES=") && !line.hasPrefix("MEEDYA_UNAGREED_LOSSES=\(runToken):") {
                     // No token: this is text from a file's own tags or names, not the worker's list.
@@ -11547,6 +11718,10 @@ private struct AppCommands: Commands {
                 .keyboardShortcut("j")
                 // Needs clips, a valid order (joinOrderProblem == nil) and an idle app.
                 .disabled(editing || workflow.running || workflow.inspecting || workflow.joinSources.isEmpty || workflow.joinOrderProblem != nil)
+            // Rewrites existing MP4, M4V, M4A and MOV files, one by one, so players start quickly (D-596); a question comes first.
+            Button("Fix Streaming Layout…") { workflow.chooseLayoutFix() }
+                .disabled(editing || !workflow.canFixLayout)
+                .help("Choose MP4, M4V, M4A or MOV files, or folders of them. Pictures, sound and subtitles stay exactly the same; only the order they are stored in changes, so players start quickly and do not stall. You are asked before anything is changed.")
             // Visual separator line between groups of items.
             Divider()
             // Ask to stop the running job (the app confirms and removes the unfinished output).
@@ -11813,6 +11988,12 @@ struct MacRemuxHelperApp: App {
             .disabled(!workflow.canAdvanced(source))
             // What it does and does not do.
             .help(AdvancedHelp.tooltip)
+        // Repairs this one file's streaming layout after a question (D-596); only for the types it can repair.
+        if LayoutFix.accepts(source) {
+            Button("Fix Streaming Layout…") { workflow.fixLayout(of: [source]) }
+                .disabled(!workflow.canFixLayout)
+                .help("Rewrite this file so players start quickly and do not stall. Pictures, sound and subtitles stay exactly the same. You are asked before anything is changed.")
+        }
         }
         // Opens the file in the Metadata tab (read-only view unless the user edits).
         Button("View Metadata") { workflow.showMetadata(of: source) }
@@ -13395,6 +13576,11 @@ struct MacRemuxHelperApp: App {
                         Button("Done") { workflow.discOpening = nil }.keyboardShortcut(.defaultAction)
                     }.padding(20)
                 }
+            }
+            // Fix Streaming Layout (D-596): reading, checking and the question. Cancel ends the check and changes nothing.
+            .sheet(item: $workflow.layoutSession) { session in
+                LayoutFixSheet(session: session, canAdd: workflow.canChangeWaitingJobs, cancel: { workflow.cancelLayout() },
+                               addToQueue: { workflow.finishLayout(start: false) }, fixNow: { workflow.finishLayout(start: true) })
             }
             // "Use Options for Other Files…" from a row menu (D-532).
             .sheet(item: $workflow.copyOfferFromMenu) { selection in

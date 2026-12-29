@@ -154,6 +154,25 @@ struct QueueFileEditor: View {
             if let why = judge(.speakerFallback).caption {
                 Text(why).font(.caption).foregroundStyle(.secondary)
             }
+            // What to do with uncompressed sound of 24 bits or more (D-603): stored as ALAC or FLAC by default; this file may keep it as it is.
+            Picker("Large uncompressed sound (24-bit and above)", selection: Binding(
+                // "setting" means "use the Settings default"; nil in the options is shown as "setting".
+                get: { options.deepPCM ?? "setting" },
+                // Writing "setting" clears this file's override so the default applies.
+                set: { options.deepPCM = $0 == "setting" ? nil : $0 })) {
+                // First entry shows what the default currently is.
+                Text("Use setting (\(DeepPCMChoice.title(DeepPCMChoice.setting())))").tag("setting")
+                // Then one entry for each choice.
+                ForEach(DeepPCMChoice.all, id: \.self) { Text(DeepPCMChoice.title($0)).tag($0) }
+            }
+            // Off when the rules say this option does not apply to this file.
+            .disabled(!judge(.deepPCM).enabled)
+            // The rules' explanation when there is one, otherwise a general explanation.
+            .help(judge(.deepPCM).tooltip ?? "Uncompressed sound of 24 bits or more is stored as ALAC (MP4, MOV) or FLAC (MKV): the same sound in less space. Choose Keep uncompressed to leave it as it is.")
+            // A caption below the picker says why the option is off.
+            if let why = judge(.deepPCM).caption {
+                Text(why).font(.caption).foregroundStyle(.secondary)
+            }
             // No plan available.
             if outcomes == nil {
                 // If a companion type is already on, the plan is missing; otherwise tell how to turn one on.

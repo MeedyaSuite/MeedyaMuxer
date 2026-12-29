@@ -8,6 +8,7 @@
 **Rules out:** reading D-489 as refusing PCM for Auro-3D; offering FLAC for an Auro-3D track.
 **Where:** `auro_blocker` in `src/engine/remux_helper.py` (the central gate `join_gate` leaves Auro-3D tracks to it); test `OnlyANonMajorityMatchTests` in `tests/test_join_audio_match.py`.
 **Supersedes:** nothing. It corrects the Auro-3D sentence of [D-489](489-pcm-and-flac-stay-allowed-for-labelled-tracks-and-the-labels-they-cannot-keep-are-listed-as-losses.md) in part.
+**Refined by:** [D-603](603-24-bit-32-bit-and-float-pcm-is-stored-as-alac-in-mp4-and-mov-and-flac-in-mkv.md)
 **Related:** D-012, D-051, D-052, D-069, D-489. This restates earlier owner decisions about Auro-3D; it is not a new owner choice.
 
 **Issue:** [#661](https://github.com/MeedyaSuite/MeedyaMuxer/issues/661)

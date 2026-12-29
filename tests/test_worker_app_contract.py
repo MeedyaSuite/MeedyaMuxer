@@ -8,6 +8,7 @@ and compares every field with what the worker sent. A second test fails when the
 A failure here means the app would misread, or ignore, something the worker says."""
 import io
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -112,6 +113,55 @@ class FieldListsDoNotDrift(unittest.TestCase):
         block = block[:block.index('\n        }')]
         app_keys = set(re.findall(r'^\s+let (\w+):', block, re.M))
         self.assertEqual(app_keys, worker_keys, f'only in the app: {app_keys - worker_keys}; only in the worker: {worker_keys - app_keys}')
+
+
+import layout_repair_fixtures as layout_fixtures
+
+
+@unittest.skipUnless(layout_fixtures.READY, 'FFmpeg with x264 is needed')
+class LayoutLinesFormat(unittest.TestCase):
+    """The two Fix streaming layout lines (D-596): the token in front, and exactly the fields the app's reader will decode.
+    The Swift reader is added with the app side of the feature; this pins what it must read."""
+
+    def test_the_scan_and_result_lines_have_the_agreed_token_and_fields(self):
+        files = layout_fixtures.Files()
+        self.addCleanup(files.close)
+        home = tempfile.mkdtemp(dir=files.root)
+        bad, fine = files.copy(files.tail), files.copy(files.fine)
+        with patch.dict(os.environ, {'HOME': home}):
+            scan_text = run_worker(worker.run_layout_scan, [str(bad), str(fine)], TOKEN)
+            job_text = run_worker(worker.run_layout_job, [str(bad), str(fine)], TOKEN)
+        scan = json.loads(line_with(scan_text, f'MEEDYA_LAYOUT_SCAN={TOKEN}:')[len(f'MEEDYA_LAYOUT_SCAN={TOKEN}:'):])
+        self.assertEqual(set(scan), {'files', 'fine', 'needsFix', 'cannotTell', 'notSupported', 'skipped', 'hardLinked', 'cloudOnly',
+                                     'inCloudFolder', 'largestNeeded', 'free'})
+        self.assertEqual(set(scan['files'][0]), {'path', 'state', 'words', 'bytes'})
+        self.assertEqual(set(scan['cloudOnly']), {'count', 'bytes'})
+        self.assertEqual(set(scan['free'][0]), {'path', 'needed', 'largest', 'free'})
+        result = json.loads(line_with(job_text, f'MEEDYA_LAYOUT_RESULT={TOKEN}:')[len(f'MEEDYA_LAYOUT_RESULT={TOKEN}:'):])
+        self.assertEqual(set(result), {'fixed', 'fine', 'skipped', 'failed', 'notReached', 'stopped', 'reasons'})
+        self.assertEqual((result['fixed'], result['fine']), (1, 1))
+        self.assertTrue(line_with(job_text, f'MEEDYA_RUN_SUMMARY={TOKEN}:'))
+        self.assert_the_apps_decoders_read_these_lines(files, scan, result, scan_text, job_text)
+
+    @unittest.skipUnless(shutil.which('swiftc'), 'swiftc is needed')
+    def assert_the_apps_decoders_read_these_lines(self, files, scan, result, scan_text, job_text):
+        """The worker's real lines go through the app's real decoders (src/apple/LayoutFix.swift) and its result sentence is checked."""
+        fixture = {'token': TOKEN, 'scanLines': scan_text.splitlines(), 'resultLines': job_text.splitlines(), 'scan': scan, 'result': result,
+                   'expectedNote': '1 fixed, 1 already fine.'}
+        with tempfile.TemporaryDirectory() as made:
+            folder = Path(made).resolve()
+            fixture_file = folder / 'layout-fixture.json'
+            fixture_file.write_text(json.dumps(fixture))
+            program = folder / 'layout-check'
+            apple = ROOT / 'src' / 'apple'
+            built = subprocess.run(
+                ['/usr/bin/xcrun', 'swiftc', '-parse-as-library', '-swift-version', '5', '-suppress-warnings', '-module-cache-path', str(folder / 'cache'),
+                 str(apple / 'LayoutFix.swift'), str(apple / 'DroppedFiles.swift'), str(apple / 'EngineLines.swift'),
+                 str(ROOT / 'tests' / 'layout_fix_check.swift'), '-o', str(program)], capture_output=True, text=True, timeout=900)
+            self.assertEqual(built.returncode, 0, built.stderr[-3000:])
+            ran = subprocess.run([str(program), '-', str(fixture_file)], capture_output=True, text=True, timeout=120)
+            self.assertEqual(ran.returncode, 0, ran.stdout + ran.stderr)
+            self.assertTrue(ran.stdout.strip().endswith('OK'), ran.stdout)
 
 
 if __name__ == '__main__':

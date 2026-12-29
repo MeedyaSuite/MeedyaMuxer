@@ -9,4 +9,6 @@
 **Where:** `src/chapter_save.py` (`stage_quicktime`), `src/remux_helper.py` (`save_metadata_editor`, `layout_step`, `edit_mp4_titles`), `src/web_optimised.py` (`optimise`), tests in `tests/test_web_optimised_edits.py`.
 **Supersedes:** nothing.
 
+**Refined by:** D-596 (the explicit Fix streaming layout action ignores the web-optimised setting)
+
 **Issue:** [#265](https://github.com/MeedyaSuite/MacRemuxHelper/issues/265)

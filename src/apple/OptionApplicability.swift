@@ -540,6 +540,7 @@ enum RemuxOption: Equatable {
     case iamf // the Eclipsa Audio (IAMF) copy (D-309)
     case iamfInMovie // the IAMF sound as an extra track inside the MP4 movie (D-309, #345)
     case channels, pictureShape, speakerFallback // third group: channels, picture shape and the speaker fallback setting
+    case deepPCM // what happens to uncompressed sound of 24 bits or more (D-603)
 }
 
 /// What a batch panel shows for one option.
@@ -653,6 +654,8 @@ enum OptionRules {
     static let fallbackNeedsALAC = "Turn on \"\(OptionText.alac.title)\" to choose this." // Speaker reason text
     /// Speaker setting with nothing to choose.
     static let noSpeakerChoice = "No lossless track here has speakers ALAC cannot hold." // Speaker reason text
+    static let noDeepPCM = "This file has no uncompressed sound of more than 16 bits." // Large uncompressed sound reason text (D-603)
+    static let deepPCMOutput = "Only MKV, MP4 and MOV outputs store large uncompressed sound as ALAC or FLAC." // reason text (D-603)
     /// Channels with one channel.
     static let oneChannel = "This file holds one channel." // Channels reason text
     /// HDR: no HDR video.
@@ -758,6 +761,8 @@ enum OptionRules {
             return choice.format == "MKV" ? .applies : .doesNotApply(shapeMKVOnly) // only MKV states a shape
         case .speakerFallback: // Speaker fallback
             return speakerChoice(facts: facts, choice: choice) // rule 22
+        case .deepPCM: // Large uncompressed sound (D-603)
+            return deepPCMChoice(facts: facts, choice: choice)
         }
     }
 
@@ -943,6 +948,14 @@ enum OptionRules {
         let reasons = Set(outcomes.flatMap(\.skipped).filter { $0.codec == codec }.map(\.reason)) // distinct reasons
         if reasons.count == 1, let only = reasons.first { return .doesNotApply(only) } // everyone agrees
         return .doesNotApply(none) // no single shared reason, so the generic one is used
+    }
+
+    /// Large uncompressed sound (D-603): meaningful when the file has uncompressed sound of more than 16 bits and the output is an MKV, MP4,
+    /// M4V or MOV (the outputs that store it as ALAC or FLAC). Audio-only and WebM outputs never take it.
+    private static func deepPCMChoice(facts: OptionFacts, choice: OptionChoice) -> Applicability {
+        guard ["MKV", "MP4", "M4V", "MOV"].contains(choice.format) else { return .doesNotApply(deepPCMOutput) } // other outputs: nothing stored this way
+        if facts.capabilities.isEmpty { return .unknown("") } // no inspection yet: stay enabled
+        return facts.capabilities.contains("deep-pcm") ? .applies : .doesNotApply(noDeepPCM) // does the file have such sound?
     }
 
     /// When ALAC cannot hold the speakers: only meaningful when the plan differs between the settings.

@@ -548,8 +548,8 @@ class PictureSubtitleTests(unittest.TestCase):
                 out, printed = self.run_job('both.m2ts', extension)
                 # Codec names.
                 codecs = [stream['codec_name'] for stream in worker.probe(out)['streams']]
-                # Video then 24-bit PCM, in that order.
-                self.assertEqual(codecs[:2], ['h264', 'pcm_s24le'])
+                # Video then the 24-bit sound, in that order: stored as FLAC in MKV and ALAC in MP4 and MOV (D-603), never as large PCM.
+                self.assertEqual(codecs[:2], ['h264', 'flac' if extension == '.mkv' else 'alac'])
                 # The log mentions the output name differing (the subtitle sidecars or renamed output explain it).
                 self.assertIn('the name differs', printed)
 

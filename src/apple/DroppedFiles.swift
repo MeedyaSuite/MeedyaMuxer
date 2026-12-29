@@ -29,6 +29,8 @@ enum DroppedFiles {
         case disc
         // A folder that could not be read.
         case unreadable
+        // A folder inside a walked folder that lives on another disk (only when the walk stays on one disk, for Fix Streaming Layout).
+        case otherVolume
 
         /// Orders the reasons for the note.
         static func < (a: Reason, b: Reason) -> Bool { a.rawValue < b.rawValue }
@@ -40,6 +42,19 @@ enum DroppedFiles {
         let url: URL
         // Why it was left out.
         let reason: Reason
+    }
+
+    /// The extra rules of a walk that fixes files in place (Fix Streaming Layout, D-596). Left out (nil), a walk behaves as it always did.
+    struct LayoutWalk {
+        /// Names the disk an item is on; two items on one disk give the same text. Tests give their own lookup.
+        var volumeOf: (URL) -> String? = DroppedFiles.volumeName
+    }
+
+    /// The disk an item is on, as text, or nil when the file system does not say.
+    static func volumeName(_ url: URL) -> String? {
+        // The volume's own identifier is the most exact answer.
+        if let id = (try? url.resourceValues(forKeys: [.volumeIdentifierKey]))?.volumeIdentifier { return String(describing: id) }
+        return nil
     }
 
     /// The result of looking at a drop: the media to add, in order, and everything else with its reason.
@@ -54,11 +69,17 @@ enum DroppedFiles {
     /// - Parameters: urls the items in order; accepts true when a file's type is wanted; isDisc true when an item is a disc folder or image
     ///   (the disc check, D-484); anyDirectFile true when a file named directly is kept whatever its type (the Properties tab reads any file).
     /// - Returns: the files and the skipped items. A disc, a package, a hidden item or a link is never expanded or added.
-    static func scan(_ urls: [URL], accepts: (URL) -> Bool, isDisc: (URL) -> Bool, anyDirectFile: Bool = false) -> Scan {
+    ///   `layout` is given only by Fix Streaming Layout: a cloud stub inside a folder is kept (so it is named as "only in the cloud"
+    ///   and never downloaded) and a folder on another disk is named and not entered.
+    static func scan(_ urls: [URL], accepts: (URL) -> Bool, isDisc: (URL) -> Bool, anyDirectFile: Bool = false,
+                     layout: LayoutWalk? = nil) -> Scan {
         // The result being built.
         var result = Scan()
-        // Visit each dropped item in order.
-        for url in urls { visit(url, topLevel: true, depth: 0, accepts: accepts, isDisc: isDisc, anyDirectFile: anyDirectFile, into: &result) }
+        // Visit each dropped item in order; each chosen item's own disk is the one its folders must stay on.
+        for url in urls {
+            visit(url, topLevel: true, depth: 0, accepts: accepts, isDisc: isDisc, anyDirectFile: anyDirectFile, into: &result,
+                  layout: layout, disk: layout?.volumeOf(url))
+        }
         return result
     }
 
@@ -66,12 +87,16 @@ enum DroppedFiles {
     /// - Parameters: url the item; topLevel true for an item the person chose or dropped (hidden and link rules apply only inside folders);
     ///   depth how many folders deep it is; the rest as in `scan`; result where files and skipped items are added.
     private static func visit(_ url: URL, topLevel: Bool, depth: Int, accepts: (URL) -> Bool, isDisc: (URL) -> Bool,
-                              anyDirectFile: Bool, into result: inout Scan) {
+                              anyDirectFile: Bool, into result: inout Scan, layout: LayoutWalk?, disk: String?) {
         // What the file system says about it (a failed read leaves the flags false, so it is judged by its name).
         let keys: Set<URLResourceKey> = [.isDirectoryKey, .isSymbolicLinkKey, .isPackageKey]
         let values = try? url.resourceValues(forKeys: keys)
         // Inside a folder, hidden items and links are left alone and named.
         if !topLevel {
+            // A cloud stub (".Film.mp4.icloud") is kept as it is when the walk asks, so the repair names it and never downloads it.
+            if layout != nil, let real = stubName(url), accepts(url.deletingLastPathComponent().appendingPathComponent(real)) {
+                result.files.append(url); return
+            }
             // A name that starts with a dot is hidden.
             if url.lastPathComponent.hasPrefix(".") { result.skipped.append(Skipped(url: url, reason: .hidden)); return }
             // A link is never followed.
@@ -83,6 +108,10 @@ enum DroppedFiles {
         if values?.isPackage == true { result.skipped.append(Skipped(url: url, reason: .package)); return }
         // A plain folder: walk what is inside it, sorted by name the way Finder sorts.
         if values?.isDirectory == true {
+            // A folder on another disk is named, not entered, when the walk stays on one disk.
+            if !topLevel, let layout, let disk, let there = layout.volumeOf(url), there != disk {
+                result.skipped.append(Skipped(url: url, reason: .otherVolume)); return
+            }
             // Too deep or unreadable folders are named, not skipped silently.
             guard depth < deepest, let names = try? FileManager.default.contentsOfDirectory(atPath: url.path) else {
                 result.skipped.append(Skipped(url: url, reason: .unreadable)); return
@@ -90,12 +119,20 @@ enum DroppedFiles {
             // Natural order, so "Part 2" comes before "Part 10".
             for name in names.sorted(by: { $0.localizedStandardCompare($1) == .orderedAscending }) {
                 visit(url.appendingPathComponent(name), topLevel: false, depth: depth + 1, accepts: accepts, isDisc: isDisc,
-                      anyDirectFile: anyDirectFile, into: &result)
+                      anyDirectFile: anyDirectFile, into: &result, layout: layout, disk: disk)
             }
             return
         }
         // A file: kept when its type is wanted, or when it was named directly and any file is wanted.
         if accepts(url) || (topLevel && anyDirectFile) { result.files.append(url) } else { result.skipped.append(Skipped(url: url, reason: .notMedia)) }
+    }
+
+    /// The real name inside a cloud stub's name (".Film.mp4.icloud" gives "Film.mp4"), or nil when the name is not a stub.
+    static func stubName(_ url: URL) -> String? {
+        let name = url.lastPathComponent
+        // A stub starts with a dot and ends with ".icloud", with a name between.
+        guard name.hasPrefix("."), name.lowercased().hasSuffix(".icloud"), name.count > ".x.icloud".count - 1 else { return nil }
+        return String(name.dropFirst().dropLast(".icloud".count))
     }
 
     /// True when the person is asked before adding this many files (more than `askAbove`).
@@ -137,6 +174,7 @@ enum DroppedFiles {
             case .shortcut: sentences.append("Skipped \(many("link", "links")) (links are not followed): \(names(items)).")
             case .disc: sentences.append("Did not open \(many("disc", "discs")) found with other items: \(names(items)). Drop a disc on its own to save from it.")
             case .unreadable: sentences.append("Could not read \(many("folder", "folders")): \(names(items)).")
+            case .otherVolume: sentences.append("Did not open \(many("folder", "folders")) on another disk: \(names(items)). Choose \(count == 1 ? "it on its" : "them on their") own to include \(count == 1 ? "it" : "them").")
             }
         }
         return sentences.joined(separator: " ")

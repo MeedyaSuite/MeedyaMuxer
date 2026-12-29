@@ -178,9 +178,28 @@ def announce(offers, say=None):
         (say or (lambda line: print(line, flush=True)))('MEEDYA_LEFTOVERS=' + json.dumps(offers))
 
 
+# Say which hidden originals a failed "Fix streaming layout" swap left in a folder (D-609). Such a file is the only copy of a film
+# when the swap could not be undone, so it is only ever reported, never removed, moved or offered for the Trash, and nothing
+# here deletes a finished copy beside it. Inputs: folder, report. Output: the number found.
+def report_hidden_originals(folder, report):
+    """Name every hidden original in the folder and what to rename it back to; delete nothing."""
+    # layout_repair owns the hidden name (loaded here, not at the top, so the other jobs do not load it).
+    import layout_repair
+    # The ones found.
+    found = layout_repair.hidden_originals(folder)
+    # Each one, in plain words.
+    for hidden, real in found:
+        # Where and what to do.
+        report(layout_repair.hidden_words(hidden, real, folder) + '. Nothing was removed.')
+    # How many.
+    return len(found)
+
+
 # Look in the folder a job is about to write into, clear provable copies and announce the rest. Inputs: parent, report.
 def tidy(parent, report):
     """Before a job writes into a folder."""
+    # A hidden original of an earlier layout fix is named first (D-609).
+    report_hidden_originals(parent, report)
     # Find, sweep, then announce.
     announce(sweep(in_folder(parent), report))
 
@@ -203,6 +222,10 @@ def at_start(report):
         else:
             # Add to the candidates.
             found.append(item)
+    # A hidden original beside a recorded working folder is named too (D-609); each folder once.
+    for folder in sorted({str(Path(item['path']).parent) for item in found}):
+        # Named, never touched.
+        report_hidden_originals(folder, report)
     # Sweep the survivors and announce those that need the person.
     announce(sweep(found, report))
 

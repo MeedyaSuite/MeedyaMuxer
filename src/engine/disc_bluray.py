@@ -687,7 +687,7 @@ class _ImageUse:
     def __init__(self, iso_path):
         import fcntl
         self._fcntl = fcntl
-        digest = hashlib.sha1(os.path.realpath(iso_path).encode("utf-8", "replace")).hexdigest()
+        digest = hashlib.sha1(os.path.realpath(iso_path).encode("utf-8", "replace"), usedforsecurity=False).hexdigest()  # nosem: python.lang.security.insecure-hash-algorithms.insecure-hash-algorithm-sha1 (only makes a lock-file name, not security)
         self.fd = None
         # True once we have let go (a second letting go does nothing: it could not claim to be the last user).
         self.finished = False

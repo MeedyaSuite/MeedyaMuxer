@@ -7194,6 +7194,44 @@ def publish_flat_package(staging, output, media_name, publish_media=None, note=N
         raise
 
 
+# The total bytes held in the media boxes (mdat payloads) of a file, read from the box headers only. Input: a path. Output: int.
+def media_bytes(path):
+    # Read-only; no media data is read.
+    with Path(path).open('rb') as file:
+        # Sum the payload of every media box.
+        return sum(size - header for kind, offset, size, header in find_boxes(file, 0, file.seek(0, 2)) if kind == b'mdat')
+
+
+# True when 'after' bytes of media data are enough for a file that had 'before': nothing is lost, or only a little (no more than
+# 1 MiB, or no more than 1 percent). It does not depend on any sample size in the tables, so a wrong size field cannot hide a loss
+# (S1, D-597). Inputs: the two totals. Output: bool.
+def media_bytes_kept(before, after):
+    # What the new file lacks.
+    lost = before - after
+    # Nothing lost, or a tiny share.
+    return lost <= 1 << 20 or lost <= before * 0.01
+
+
+# True when both files hold the same samples in every track (sizes and bytes), wherever they lie. A file the sample check
+# cannot read is not the same. Used by verify_media_boxes after a time-ordered rewrite (D-594).
+def _same_samples(source, target):
+    # The sample check lives in mp4_edits, which imports this module, so it is imported here.
+    import mp4_edits
+    # Both files must be readable, and equal.
+    try:
+        # The media boxes of the new file must not hold less than the old ones (independent of every size in the tables:
+        # a wrong sample size cannot hide dropped bytes, S1, D-597).
+        if not media_bytes_kept(media_bytes(source), media_bytes(target)):
+            # Something was lost.
+            return False
+        # Per-track sample sizes and digests.
+        return mp4_edits._digest_tracks(source) == mp4_edits._digest_tracks(target)
+    # An unreadable file is a difference.
+    except (ValueError, KeyError, IndexError, struct.error, OSError):
+        # Not the same.
+        return False
+
+
 # verify_media_boxes(source, target): prove the media data (mdat boxes) of two MP4/MOV files are byte for byte the same.
 # Compare media box payloads byte for byte after index-only edits.
 # Raises ValueError when the number or sizes of the media boxes differ or any byte differs. Reads both files in 8 MiB pieces so
@@ -7211,6 +7249,11 @@ def verify_media_boxes(source, target):
         original, updated = payloads(a), payloads(b)
         # There must be media, and the list of lengths must match (offsets may differ because the index moved).
         if not original or [n for _, n in original] != [n for _, n in updated]:
+            # The web-optimised step may have stored the samples of all tracks in time order (D-594): then the boxes differ
+            # but every sample must be the same. Nothing else may differ.
+            if original and _same_samples(source, target):
+                # Same samples, new places.
+                return
             # Plain sentence for the person.
             raise ValueError('Media box sizes changed unexpectedly.')
         # Compare each pair of payloads.
@@ -7227,6 +7270,10 @@ def verify_media_boxes(source, target):
                 left = a.read(count)
                 # A short read (file shorter than its box claims) or any different byte fails.
                 if len(left) != count or left != b.read(count):
+                    # Stored in another order (D-594)? Then every track's samples must still be the same.
+                    if _same_samples(source, target):
+                        # Same samples, new places.
+                        return
                     # Plain sentence for the person.
                     raise ValueError('Media bytes changed unexpectedly.')
                 # Count down what is left of this payload.

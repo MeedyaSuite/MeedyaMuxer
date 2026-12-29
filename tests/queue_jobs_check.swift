@@ -57,7 +57,7 @@ struct QueueJobsCheck {
               "metadata row")
 
         // Words.
-        check(QueueJobKind.allCases.map(\.bannerWord) == ["Remux", "IAMF copy", "Join", "Metadata", "Look up & tag", "Disc"], "banner words")
+        check(QueueJobKind.allCases.map(\.bannerWord) == ["Remux", "IAMF copy", "Join", "Metadata", "Look up & tag", "Disc", "Streaming layout"], "banner words")
         check(QueueJobRules.clashMessage(a).contains("a.mkv"), "the message names the file")
         check(QueueJobRules.waitingWords(1).hasPrefix("1 job is"), "one job")
         check(QueueJobRules.waitingWords(3).hasPrefix("3 jobs are"), "three jobs")
@@ -84,10 +84,20 @@ struct QueueJobsCheck {
               == "Look up & tag · Film.mkv → Film - library package", "lookup row")
         check(QueueJobKind.lookupTag.runningWords == "Looking up and tagging", "lookup running words")
         // D-469: the queued disc save (the last case, so the saved words of the others never move).
-        check(QueueJobKind.discSave.rawValue == "discSave" && QueueJobKind.allCases.last == .discSave, "the saved word for the disc kind, last")
+        check(QueueJobKind.discSave.rawValue == "discSave" && QueueJobKind.allCases.last == .layoutFix, "the saved word for the disc kind; the layout kind comes after it")
         check(QueueJobKind.discSave.rowTitle(source: "Film.iso", clips: 0, output: "Film (Version 1, angle 1).mkv")
               == "Disc · Film.iso → Film (Version 1, angle 1).mkv", "disc row")
         check(QueueJobKind.discSave.runningWords == "Saving from the disc", "disc running words")
+        // Fix Streaming Layout (D-596): its words, and that its files are both read and replaced, so the clash rules protect them.
+        check(QueueJobKind.layoutFix.rawValue == "layoutFix", "the saved word for the layout kind")
+        check(QueueJobKind.layoutFix.bannerWord == "Streaming layout", "layout banner word")
+        check(QueueJobKind.layoutFix.rowTitle(source: "a.mp4", clips: 12, output: "Films") == "Streaming layout · 12 files in Films", "layout row")
+        check(QueueJobKind.layoutFix.rowTitle(source: "a.mp4", clips: 1, output: "Films") == "Streaming layout · 1 file in Films", "layout row, one file")
+        check(QueueJobKind.layoutFix.runningWords == "Fixing the streaming layout of", "layout running words")
+        let layoutJob = QueueFiles(inputs: [a, b], removes: [a, b])
+        check(QueueJobRules.clash(new: readA, existing: [layoutJob]) == a, "a reader is refused while a layout fix replaces its file")
+        check(QueueJobRules.clash(new: trashC, existing: [layoutJob]) == nil, "an unrelated job is accepted beside a layout fix")
+        check(QueueJobRules.clash(new: layoutJob, existing: [join]) != nil, "a layout fix is refused while a join reads one of its files")
         let folder = URL(fileURLWithPath: "/tmp/queue-jobs-check/out", isDirectory: true)
         func refusal(_ name: String, chosen: [URL] = [], has: Set<String> = [], reserved: Set<String> = [],
                      existing: [QueueFiles] = []) -> String? {

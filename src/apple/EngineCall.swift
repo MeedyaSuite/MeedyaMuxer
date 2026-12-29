@@ -53,10 +53,12 @@ enum EngineCall {
     ///   - token: this run's token.
     ///   - name: a short name for the worker's log.
     ///   - withCatalogs: true to add the TheTVDB and TMDB keys from the Keychain, the IMDb folder and the Settings ticks.
-    static func settingsLine(token: String, name: String, withCatalogs: Bool) -> Data {
+    ///   - payload: the request text of a command that reads one (Fix Streaming Layout's list of files), sent as `metadataEdits`; nil for the rest.
+    static func settingsLine(token: String, name: String, withCatalogs: Bool, payload: String? = nil) -> Data {
         // Credentials start empty.
         // The sound settings are left out: none of these commands touches sound, and the worker keeps its safe defaults.
         var settings: [String: String] = ["key": "", "pin": "", "runToken": token, "jobName": name]
+        if let payload { settings["metadataEdits"] = payload }
         if withCatalogs {
             // A key that cannot be read leaves that catalog "not set up"; the window says so against its row.
             if let credentials = try? TVDBCredentials.load() { settings["key"] = credentials.key; settings["pin"] = credentials.pin }
@@ -77,9 +79,10 @@ enum EngineCall {
     ///   - token: this run's token (see `newToken`); the worker repeats it on its answer lines.
     ///   - withCatalogs: true when the command may look something up online (needs the catalog keys).
     ///   - stop: the Stop button's hold on this run, or nil when it cannot be stopped.
+    ///   - payload: the command's request text, sent in the settings (see `settingsLine`).
     /// - Returns: the exit status and lines. A run that could not start has status -1 and one plain line saying so.
     static func run(script: URL, arguments: [String], name: String, token: String, withCatalogs: Bool,
-                    stop: SeparateStop?) async -> EngineReply {
+                    stop: SeparateStop?, payload: String? = nil) async -> EngineReply {
         // A Stop pressed before the start means nothing is started.
         if stop?.requested == true { return EngineReply(status: -1, lines: [], stopped: true) }
         return await Task.detached(priority: .userInitiated) { () -> EngineReply in
@@ -96,7 +99,7 @@ enum EngineCall {
             worker.standardError = output
             do {
                 // The keys are read here, off the main thread, because the Keychain may take a moment.
-                let settings = settingsLine(token: token, name: name, withCatalogs: withCatalogs)
+                let settings = settingsLine(token: token, name: name, withCatalogs: withCatalogs, payload: payload)
                 try worker.run()
                 // A Stop pressed from now on ends this worker (and one pressed already ends it at once).
                 stop?.attach(worker)
