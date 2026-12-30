@@ -4915,9 +4915,10 @@ def local_artwork(source):
     # The checksums of the pictures this app saved for this title, so a picture the person swapped in by hand can be told apart.
     records = recorded_digests(earlier_manifests(source.parent, source.stem))
 
-    # Whether a file is still exactly what the app saved under that name.
-    def unchanged(path):
-        return file_digest(path) in records.get(path.name, ())
+    # Whether the person changed a picture the app saved: its name has a recorded checksum and the file no longer matches it. A file
+    # with no record (for example an older "<name>-backdrop.jpg") is not a change and keeps its normal place.
+    def changed(path):
+        return path.name in records and file_digest(path) not in records[path.name]
 
     # A file that can be read as a picture source: a regular file, never a link, so a link cannot make the app read an unrelated file.
     def found(name):
@@ -4928,9 +4929,13 @@ def local_artwork(source):
     for role, suffixes in groups.items():
         # Files tied to this media file, e.g. "Film-fanart", in priority order, JPEG before PNG.
         candidates = [match for suffix in suffixes for match in found(source.stem + suffix)]
-        # A copy the person changed or added is used before one still as the app saved it (D-619). The sort keeps the order otherwise.
-        if records:
-            candidates.sort(key=lambda match: unchanged(match[0]))
+        # A copy the person changed is used first (D-619). The sort keeps the order otherwise.
+        candidates.sort(key=lambda match: not changed(match[0]))
+        # Without a change, an older file with no record does not beat a bigger picture the app saved (D-620).
+        if candidates and candidates[0][0].name not in records:
+            saved = [match for match in candidates
+                     if match[0].name in records and not changed(match[0]) and has_more_pixels(match[0], candidates[0][0])]
+            candidates = saved + candidates
         # With a single movie in the folder the plain role name ("poster", "fanart") is safe to use as well, after the file's own.
         if only_movie:
             candidates += found(role)
@@ -6684,6 +6689,10 @@ def publish_flat_package(staging, output, media_name, publish_media=None, note=N
     # The listed pictures that are still exactly what the app saved: only these are this title's own (D-616, D-619).
     listed_art = proven_pictures(output, earlier_manifests(output, stem),
                                  {file_digest(staging / name) for name in manifest['artwork']} - {None})
+    # Pictures the app saved that the person has since changed: the names, and the checksums of what they put there.
+    records = recorded_digests(earlier_manifests(output, stem))
+    person_changed = {name: file_digest(output / name) for name, digests in records.items()
+                      if not name.startswith('../') and file_digest(output / name) not in digests | {None}}
     # Set when a .plexmatch of another show or season is there, so this episode's hint is not saved.
     plex_left_out = False
     # Whether to also save the season poster under the names Plex and Infuse look for (the setting; on unless switched off).
@@ -6802,6 +6811,10 @@ def publish_flat_package(staging, output, media_name, publish_media=None, note=N
                 same = same_bytes(item, target)
                 if same:
                     kept_names[item.name] = name
+                    # A picture the app saved, which the person changed and which is now being used: it is taken up, so a later change
+                    # to the other copy of it is followed too (D-620).
+                    if name in person_changed:
+                        listed_art.add(name)
                     continue
                 # A picture that cannot be read is left alone, and the save goes on.
                 if same is None:
@@ -6818,7 +6831,9 @@ def publish_flat_package(staging, output, media_name, publish_media=None, note=N
                 if not ours and (not fetched or role == 'folder'):
                     kept_theirs.append(name)
                     continue
-                if fetched:
+                # With or without a lookup, a bigger picture stays, unless the person chose the new one themselves (D-620).
+                chosen = file_digest(item) in person_changed.values()
+                if fetched or not chosen:
                     known = bool(size_on_disk(target) and size_on_disk(item))
                     smaller = has_more_pixels(target, item)
                     # A larger old picture stays; one that is not ours also stays when the sizes cannot be compared.
@@ -7353,8 +7368,9 @@ def publish_flat_package(staging, output, media_name, publish_media=None, note=N
             # Sentence.
             say('Kept these subtitle files that an earlier run saved (this run did not make them): ' + ', '.join(carried_subtitles) + '.')
         # A different notes file already there is kept, and ours is not saved (D-619).
+        # Only a file that is really there: a track skipped as an identical numbered copy has no file under the plain name.
         kept_notes = [subtitle_final[name] for name in subtitle_skip if name.endswith(subtitle_files.NOTES)
-                      and not same_bytes(staging / name, output / subtitle_final[name])]
+                      and os.path.lexists(output / subtitle_final[name]) and not same_bytes(staging / name, output / subtitle_final[name])]
         if note and kept_notes:
             say('A different notes file was already there, so it was kept and the new sing-along notes were not saved: '
                 + ', '.join(sorted(kept_notes)) + '.')

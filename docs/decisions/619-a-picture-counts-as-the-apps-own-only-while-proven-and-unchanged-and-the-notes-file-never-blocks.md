@@ -14,3 +14,4 @@
 **Where:** `proven_pictures`, `local_artwork`, `retired_names`, `publish_flat_package` and `plan_subtitle_names` in `src/engine/library_metadata.py`; `src/engine/subtitle_files.py`; `tests/test_library_names.py`.
 **Refines:** D-555, D-616, D-617.
 **Issue:** #568
+**Refined by:** [D-620](620-without-a-lookup-the-apps-picture-is-never-replaced-by-a-smaller-one-and-only-a-picture-the-person-changed-goes-first.md)

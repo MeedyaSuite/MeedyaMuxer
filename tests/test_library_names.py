@@ -287,6 +287,70 @@ class OwnershipTests(Folders):
     def plain_manifest(self, out, **lists):
         (out / 'manifest.json').write_text(json.dumps({'media': NAME, **lists}))
 
+    # One save the way a job without a lookup does it: the pictures beside the video are read and published again.
+    def save_again(self, tag):
+        (self.out / NAME).write_bytes(b'video')
+        self.publish(tag, art=library.local_artwork(self.out / NAME))
+
+    def test_older_pictures_beside_the_video_do_not_beat_the_fetched_ones(self):
+        (self.out / f'{STEM}-backdrop.jpg').write_bytes(png(1280, 720, b'OLDBACK'))
+        (self.out / f'{STEM}-logo.png').write_bytes(png(400, 100, b'OLDLOGO'))
+        fanart, logo = png(3840, 2160, b'FETCHED'), png(800, 310, b'FLOGO')
+        self.publish('a', art={'poster.jpg': png(1000, 1500, b'P'), 'fanart.jpg': fanart, 'clearlogo.png': logo},
+                     roles=('poster', 'fanart', 'clearlogo'))
+        self.save_again('b')
+        self.assertEqual((self.out / f'{STEM}-fanart.jpg').read_bytes(), fanart)
+        self.assertEqual((self.out / f'{STEM}-clearlogo.png').read_bytes(), logo)
+
+    def test_an_older_small_poster_of_another_type_is_not_used(self):
+        for old, fetched in (('png', 'jpg'), ('jpg', 'png')):
+            with self.subTest(old=old):
+                self.out = self.folder('small-' + old)
+                (self.out / f'{STEM}-poster.{old}').write_bytes(png(500, 750, b'OLD'))
+                big = png(2000, 3000, b'FETCHED')
+                self.publish('a', art={f'poster.{fetched}': big}, roles=('poster',))
+                (self.out / NAME).write_bytes(b'video')
+                self.assertEqual(library.local_artwork(self.out / NAME), {f'poster.{fetched}': big})
+                before = self.names()
+                self.save_again('b')
+                self.assertEqual(self.names(), before)
+
+    def test_without_a_lookup_a_smaller_picture_never_replaces_ours(self):
+        big = png(4000, 6000, b'BIG')
+        self.publish('a', art={'poster.jpg': big}, roles=('poster',))
+        self.publish('b', art={'poster.jpg': png(300, 450, b'tiny')})
+        for name in (f'{STEM}-poster.jpg', f'{STEM}.jpg', 'folder.jpg'):
+            self.assertEqual((self.out / name).read_bytes(), big, name)
+        self.assertTrue(any('more pixels' in line for line in self.notes), self.notes)
+
+    def test_a_later_change_after_one_was_taken_up_is_used_for_both(self):
+        self.publish('a', art={'poster.jpg': png(1000, 1500, b'APP')})
+        # The second choice is smaller than the first: the person's choice still wins.
+        for swapped, choice in ((f'{STEM}-poster.jpg', png(1200, 1800, b'ONE')), (f'{STEM}.jpg', png(900, 1350, b'TWO')),
+                                (f'{STEM}-poster.jpg', png(800, 1200, b'THREE'))):
+            (self.out / swapped).write_bytes(choice)
+            for tag in ('b', 'c'):
+                self.save_again(tag)
+                for name in (f'{STEM}-poster.jpg', f'{STEM}.jpg', 'folder.jpg'):
+                    self.assertEqual((self.out / name).read_bytes(), choice, (swapped, tag, name))
+
+    def test_no_kept_notes_message_when_there_is_no_such_file(self):
+        (self.out / f'{STEM}.en.singalong.ass').write_bytes(b'PERSON')
+        files = {f'{STEM}.en.singalong.ass': b'A', f'{STEM}.en.singalong-notes.md': b'N1'}
+
+        def save(files):
+            staged = stage(self.root, 'a', extra=tuple(files.items()))
+            data = json.loads((staged / 'manifest.json').read_text())
+            data['subtitle_files'] = list(files)
+            (staged / 'manifest.json').write_text(json.dumps(data))
+            (self.out / NAME).unlink(missing_ok=True)
+            library.publish_flat_package(staged, self.out, NAME, None, note=self.notes.append, trash=self.trash)
+        save(files)
+        (self.out / f'{STEM}.manifest.json').unlink()
+        self.notes.clear()
+        save(files)
+        self.assertFalse(any('notes file was already there' in line for line in self.notes), self.notes)
+
     def test_a_listed_but_unproven_plain_picture_is_kept(self):
         theirs = {'poster.jpg': png(2000, 3000, b'USER'), 'folder.jpg': png(2000, 3000, b'USERF')}
         for name, data in theirs.items():

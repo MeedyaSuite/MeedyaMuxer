@@ -618,3 +618,4 @@ machine-detectable:
 | [D-617](617-every-sing-along-file-is-saved-beside-the-film.md) | 2026-12-30 | Every sing-along file is saved beside the film (refines D-447, D-554, D-555) | in force |
 | [D-618](618-the-meedyamuxer-repository-stays-public.md) | 2026-12-30 | The MeedyaMuxer repository stays public | in force |
 | [D-619](619-a-picture-counts-as-the-apps-own-only-while-proven-and-unchanged-and-the-notes-file-never-blocks.md) | 2026-12-30 | A picture counts as the app's own only while proven and unchanged, and the notes file never blocks a job (refines D-555, D-616, D-617) | in force |
+| [D-620](620-without-a-lookup-the-apps-picture-is-never-replaced-by-a-smaller-one-and-only-a-picture-the-person-changed-goes-first.md) | 2026-12-30 | Without a lookup the app's picture is never replaced by a smaller one, and only a picture the person changed goes first (refines D-619) | in force |
