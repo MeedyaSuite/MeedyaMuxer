@@ -6695,8 +6695,9 @@ def publish_flat_package(staging, output, media_name, publish_media=None, note=N
     listed_art = proven_pictures(output, earlier_manifests(output, stem),
                                  {file_digest(staging / name) for name in manifest['artwork']} - {None})
     # The checksums earlier saves recorded, carried into the new manifest so a picture the person changed stays known as changed.
-    earlier_records = {name: digest for data in earlier_manifests(output, stem).values()
-                       for name, digest in (data.get('artwork_sha256') or {}).items()}
+    # A damaged manifest may hold something other than a name-to-checksum list there; it is passed over.
+    earlier_records = {name: digest for data in earlier_manifests(output, stem).values() if isinstance(data.get('artwork_sha256'), dict)
+                       for name, digest in data['artwork_sha256'].items()}
     # Set when a .plexmatch of another show or season is there, so this episode's hint is not saved.
     plex_left_out = False
     # Whether to also save the season poster under the names Plex and Infuse look for (the setting; on unless switched off).

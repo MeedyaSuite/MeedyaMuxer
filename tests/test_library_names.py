@@ -382,6 +382,15 @@ class OwnershipTests(Folders):
             self.assertFalse([name for name in self.trashed if name.endswith(('.jpg', '.png'))], self.trashed)
         self.assertTrue((self.out / 'manifest.json').is_file())
 
+    # A damaged earlier manifest (checksums that are not a name-to-checksum list) must not stop a save.
+    def test_a_damaged_checksum_list_does_not_stop_the_save(self):
+        self.publish('a')
+        data = self.manifest()
+        data['artwork_sha256'] = ['not', 'a', 'table']
+        (self.out / f'{STEM}.manifest.json').write_text(json.dumps(data))
+        self.publish('b')
+        self.assertIsInstance(self.manifest()['artwork_sha256'], dict)
+
     def test_a_missing_name_is_filled_from_the_persons_picture_on_a_later_save_too(self):
         self.publish('a', art={'poster.jpg': png(1000, 1500, b'APP')})
         chosen = png(1200, 1800, b'PERSON')
