@@ -1,5 +1,7 @@
 # Plan: the picture shape and sound label refusals, and one early check for joins (build 110)
 
+**Closed:** built in internal test build 110 (D-560 to D-582).
+
 **Status, 27 December 2026:** planned, nothing built. Not yet reviewed. Written by Opus from the code at `9a3fb2d6` (branch `b110-plan`, the same engine as build 109). It adds to `b110-runlog-and-join-review.md` (steps W1 to W5 and A1 to A6).
 
 **Words used here.** *Wrapper*: the MKV file around the video and sound. *Check*: what Check Clips and the review window run. *Job*: the real join. *Working copy*: a temporary copy of a clip the job makes. *Matched file*: the clip whose sound format the others are converted to.

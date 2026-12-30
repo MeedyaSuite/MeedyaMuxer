@@ -1,5 +1,7 @@
 # Plan: Run Log, the join review window and earlier join refusals (build 110)
 
+**Closed:** built in internal test build 110 (`8ecdda0c`, `904479bc`; D-560 to D-582). Smaller points: #728 to #737.
+
 **Status, 27 December 2026:** planned, nothing built. Not yet reviewed. Written by Opus from the code at `aa676092` (branch `b102-build`), the owner's real log files, and read-only checks on the owner's three clips.
 
 **Words used here.** *Worker*: the Python program that does the media work (`src/engine`). *Run Log*: the text pane in the app. *Log file*: the fuller file saved for each run. *Hole*: a short gap in a sound track where no sound is stored. *Drift*: sound playing slightly earlier or later than its pictures.

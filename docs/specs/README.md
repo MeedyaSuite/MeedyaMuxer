@@ -17,7 +17,7 @@ Its `main` already holds the suite's decision register, the safe-file-writing st
 (capability registry, advanced presentation matrix).
 
 **Not done yet.** Nothing has been copied to MeedyaSuite-specs. What must be handed over (tracked in
-[#407](https://github.com/MeedyaSuite/MacRemuxHelper/issues/407) and in the handoff issue MeedyaSuite-specs#15):
+[#407](https://github.com/MeedyaSuite/MeedyaMuxer/issues/407) and in the handoff issue MeedyaSuite-specs#15):
 
 1. On a new branch there: `standards/meedyameta/MEEDYAMETA.md` (from `meedyameta.md`),
    `standards/meedyameta/meedyameta-1.0.schema.json`, `standards/meedyameta/examples/` (the `valid/` vectors), and

@@ -1,5 +1,7 @@
 # FFmpeg 9.1 and MeedyaMuxer: why ~86 tests fail, what users would see, and what to change
 
+**Closed:** 9.1 supported and tested (D-200, D-201). Left: #363 and #366, both open.
+
 **Status (6 Dec 2026, branch `fix/ffmpeg-91`):** built, not yet reviewed. Step 1 (A1) is D-201; steps 2 and 3 are the test
 changes (groups B to G); A7 is #365 (the end trim is written back or said); step 4 and 5 are D-200 (version named, notice,
 `MEEDYA_FFMPEG_DIR`). A8 is not fixed: it needs per-section sound edits for AC-3 (issue #366), pinned by a test. A2 (#363),

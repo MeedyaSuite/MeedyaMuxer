@@ -1,5 +1,7 @@
 # Build 86 (v0.35.0): the remaining packages, P5 to P11
 
+**Closed:** build 86 was made on 14 December 2026 (`2b942f3c`) and its work published in builds 87 and 88.
+
 Written 14 December 2026 by the planner (Opus, high effort). Point-in-time plan: when its work lands, give it one terminal
 line and move it to `docs/plans/history/`.
 

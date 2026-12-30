@@ -1,5 +1,7 @@
 # Stereoscopic choice: worker side (#447, D-280)
 
+**Closed:** both halves built (`e0146b51`, `eabd7dac`) and published.
+
 Point-in-time note for the second builder (the app side, package P6b). It records exactly what the worker reads and says.
 Nothing here needs the app to do any checking of its own: the worker refuses what cannot be done and says why.
 

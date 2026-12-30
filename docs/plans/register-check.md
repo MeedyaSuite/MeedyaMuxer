@@ -1,5 +1,7 @@
 # Register check against the code and the instruction files (2 December 2026)
 
+**Closed:** point-in-time check of 2 December 2026.
+
 Done by the P39 sweep on `feature/audio-formats`. The shape check `tools/audit-checks/check_decisions_recorded.py` passes (91 decisions, D-091 highest, all indexed, none unpointed). For D-056 to D-090 every code name in a record's "Where" line was looked for in `src` and `tests`: all exist. That shows the places are real, not that each decision is still true; the points below are the ones a read of the records against the code and the guide turned up. Decision files were not edited, except for "Superseded in part by" notes on D-049 and D-090 (#197 fixes). This is a one-off record and is not kept up to date.
 
 ## Drift found

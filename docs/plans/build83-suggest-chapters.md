@@ -1,5 +1,7 @@
 # Build 83: the Suggest Chapters screen (#294) and the Credits section (#531)
 
+**Closed:** published in build 83; simple view added in build 84 (`1d80d70a`). Nobody has clicked through it.
+
 Plan of 11 December 2026 (Opus), under D-338 and D-339. Terminal line to add when it lands.
 
 **Already built:** worker commands `--chapter-analyse` (`chapter_signals.analyse_job`) and `--chapter-suggest` (`chapter_suggest.suggest_job`, also `action:"add"`), in `run_chapter_command` and `CHAPTER_COMMANDS` in `src/engine/remux_helper.py`; `ChapterWorker.stream` in `src/apple/ChapterEditor.swift` and `src/apple/ChapterWorkerStream.swift`; progress, Stop, partial results, 60 s stall limit, cache. **Missing:** the sheet, settings, ways in.

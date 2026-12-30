@@ -1,5 +1,7 @@
 # Plan: a bigger video player in the chapter editor and trim player, and the Applications/MeedyaSuite folder
 
+**Closed:** published (`2b4a04a9`); click-through #302, #303.
+
 Planner: Opus, 4 December 2026. Analysis only. Built on the branch `feature/player-and-suite-folder`, made from `main`
 after `feature/resizable-windows` was merged. A plan is point-in-time thinking: it gets a terminal line when its work lands.
 The throwaway measurement programs named below were session scratch files and are not in the repository.

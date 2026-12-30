@@ -1,5 +1,7 @@
 # Build 84 plan (Opus planner, 11 December 2026; D-341 to D-344)
 
+**Closed:** published in build 84, 13 December 2026.
+
 Fault packages first. Line numbers drift, so each anchor names the function. Python is /usr/bin/python3 3.9.6 (no 3.10+ syntax). Every new test file is a `tests/test_b84_*.py`; every new Python module must be in BuildApp.command's copy list.
 
 ## P1 (B) #522: an AAC copy of a late-starting track fails an MP4 job

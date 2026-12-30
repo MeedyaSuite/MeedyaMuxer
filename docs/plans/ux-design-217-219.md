@@ -2,6 +2,8 @@ Design by Opus, 2 December 2026, for #217, #218, #219 and the main-window settin
 
 # Design report: loss notice (#217/#218), audio companions (#219, D-109) and settings on the main window
 
+**Closed:** built (`80426b2c`, `671e44bb`, `de577214`) and published.
+
 I worked read-only on a copy of the work tree at HEAD a76905a, on generated files only, with HOME and TMPDIR in a scratch folder. Nothing in the repository, the owner's media, Keychain or preferences was touched.
 
 Labels used below: **verified here** (I measured it, on generated files only, with FFmpeg 9.0.2, Homebrew mkvmerge and macOS 27.2 AVFoundation), **from the code**, **unverified**.

@@ -1,5 +1,7 @@
 # Plan: an automatic updater for MeedyaMuxer (Swift, like MeedyaDL's)
 
+**Open:** not built; tracked in #304. The build numbers in it are out of date.
+
 Owner request, 4 December 2026: "can this build also include an auto-updater (similar in functionality to MeedyaDL, but
 swift based)?"
 

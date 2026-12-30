@@ -1,5 +1,7 @@
 # Plan: honest join space estimate, less staging, and visible output names (#308, #188, #306)
 
+**Closed:** built and published; deferred parts #311, #312.
+
 **Status, 4 December 2026:** WP1, WP2, WP4 and N1 to N5 landed in 0519f67, 9347084 and f71fe2d (not yet reviewed). WP3 deferred (#311); editing the library package folder name and the click-through are #312.
 
 Design from an Opus analysis, 4 December 2026. Built on the branch `fix/join-space-and-output-names`, made from `main`

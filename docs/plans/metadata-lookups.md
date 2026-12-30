@@ -1,5 +1,7 @@
 # Plan: six metadata requests (#367 to #372), MeedyaMuxer
 
+**Closed:** published (D-210 to D-218, D-230).
+
 **Status (7 December 2026):** P1 to P4 are built on `feature/metadata-lookups`, not yet reviewed (decisions D-210 to
 D-218). P5 and P6 are another builder's. The owner's later answers replace parts of section 7 and the queue rule: a lookup
 that is not sure asks and waits by default, with "Hold for review" and "Skip" as settings (D-215), it applies to every

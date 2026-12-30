@@ -8,17 +8,18 @@ Set by D-440 (build 89). Plain map of where things live. Earlier decision record
 | Folder | What it holds |
 |---|---|
 | `src/apple/` | Everything that only makes sense on a Mac: all Swift files (the app, and the helper programs `TrashOriginal`, `AppleAudioCopy`, `apple_decode_check`, `image_prepare`, `InstallApp`, plus `pgs_ocr.swift`, which uses Apple Vision), `MeedyaMuxer.entitlements`, the icon pictures (`MeedyaMuxer.svg`, `TMDB-Approved.svg`), `build_app_icon.py` (makes the Mac icon file), `Credits.html` and `build_fdk_ffmpeg.zsh` (builds the Mac FFmpeg with FDK AAC). |
-| `src/engine/` | The shared worker that does the real media work: the Python modules (`remux_helper.py` and the rest), the two C files the worker compiles when it needs them (`compact_flac.c`, `pgs_images.c`; plain C with no Apple calls), and data files (language lists, the language registry copy, `meedyameta.schema.json`, `ocr_corrections.json`). |
+| `src/engine/` | The shared worker that does the real media work: the Python modules (`remux_helper.py` and the rest), `subtitle_writer/` (the text-subtitle writer package), four C files (`compact_flac.c`, `hdr_measure.c`, `pgs_images.c`, `pgs_states.c`; plain C with no Apple calls), and data files (language lists, the language registry copy, `meedyameta.schema.json`, `ocr_corrections.json`). |
 | `tests/` | Unit tests and test helpers. `tests/srclayout.py` says which `src/` folder a file name lives in. |
 | `tools/` | Build, check and release scripts. |
-| `docs/` | Goals, plans, handoff, the decision register (`docs/decisions/`) and this page. |
+| `docs/` | Goals, plans, handoff, building notes and this page, with `decisions/` (the decision register), `plans/` (and `plans/history/`), `notes/`, `specs/`, `ci/` and `issue-screenshots/`. |
+| `.github/workflows/` | The automatic checks and the backport workflow (see `docs/security-automation.md`). |
 | `third_party/` | Licence notices for bundled third-party code. |
 | `build/` | Build output; git ignores it. |
 
 ## Apple-only or shared
 
 - Apple-only: everything in `src/apple/`. A Windows, Linux or Android version does not reuse these.
-- Shared: everything in `src/engine/`. The Python worker is written to run on any system that has Python, FFmpeg and MKVToolNix. Its C files are plain C. `pgs_ocr.swift` stays in `src/apple/` because it needs Apple Vision; the worker finds it beside itself in the built app, or in `src/apple/` when run from the repository.
+- Shared: everything in `src/engine/`. The Python worker is written to run on any system that has Python, FFmpeg and MKVToolNix. Its C files are plain C. `BuildApp.command` builds `hdr_measure.c`, `pgs_states.c` and `pgs_ocr.swift` into signed programs inside the app, and `pgs_images.c` too only when `MEEDYA_PGS_IMAGES_PKG_CONFIG_PATH` names a static FFmpeg kit; the worker uses a built program first and compiles from source only when there is none (`src/engine/shipped_helpers.py`). `compact_flac.c` is compiled when needed. `pgs_ocr.swift` stays in `src/apple/` because it needs Apple Vision.
 
 ## Other platforms
 

@@ -2,7 +2,7 @@
 
 **Status:** draft, normative for MeedyaMuxer until it moves to MeedyaSuite-specs (see [README.md](README.md)).
 Written 7 December 2026. Decisions: D-248 to D-263 in [../decisions/README.md](../decisions/README.md). Tracker:
-[#406](https://github.com/MeedyaSuite/MacRemuxHelper/issues/406) (umbrella), #407 (this specification).
+[#406](https://github.com/MeedyaSuite/MeedyaMuxer/issues/406) (umbrella), #407 (this specification).
 Amended 13 December 2026 for the chapter-analysis block (D-348, D-388, D-389: sections 13.2, 13.5, 18.3, 20 and 23).
 Schema: [meedyameta.schema.json](meedyameta.schema.json). Shared test vectors:
 [../../tests/vectors/meedyameta/](../../tests/vectors/meedyameta/index.json).

@@ -1,5 +1,7 @@
 # Plan: our own grouped Properties view (issue #349)
 
+**Closed:** published (D-190 to D-195).
+
 Written 6 December 2026 by Opus (planning only; nothing in the repository was changed). Read against `origin/main`
 at `a6f2cfd` (build 71 source plus the merge of #329), with the branches `fix/settings-layout` / `fix/main-window-layout`
 (`1bbc783`, D-180) looked at for the layout conventions. Owner requests of 6 December 2026: "devise our own view of the

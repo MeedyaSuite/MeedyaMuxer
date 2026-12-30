@@ -1,0 +1,156 @@
+# Changelog
+
+What changed for people who use MeedyaMuxer. The format follows [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/). Every release so far is a test release or older; dates are the release dates on GitHub.
+
+## [Unreleased]
+
+Version 0.38.0, internal test builds 89 to 115. Not published.
+
+### Added
+
+- Fix Streaming Layout for files you already have, also on network drives.
+- Saving from unprotected DVD and Blu-ray folders and disc images.
+- Dolby Vision 8.4 from HLG, and HDR10+ made by measuring the picture.
+- One review window for joins, Check Clips, and Play the Join.
+- DVD picture subtitles in MP4, with text beside them.
+- Sing-along subtitles as coloured text.
+- Black-bar information.
+- Joins that convert sound to match (DTS, AAC, ALAC, FLAC).
+- The Look Up & Tag window.
+
+### Changed
+
+- Sound, subtitles and chapters in MP4 and MOV files are stored in playing order.
+- Uncompressed sound of 24 bits and more is stored as ALAC or FLAC.
+- Library pictures use plain names.
+- Original picture subtitles are saved beside the film, and there is no subtitle folder.
+- Replacing the original in the same format is now off by default. **Jobs queued in an older build keep the old choice** ([#715](https://github.com/MeedyaSuite/MeedyaMuxer/issues/715)).
+- The Run Log is at the bottom of each tab.
+
+### Fixed
+
+- Silent speakers in AAC copies of quad, 4.0, 6.0, hexagonal, 6.1 and octagonal sound.
+- Wrong or silent speakers in joins of uncompressed sound.
+- A single late chapter in MP4 and MOV.
+- Very slow finishing of large MP4 files.
+- A check that passed without checking anything.
+- Someone else's files in a shared folder are never replaced.
+
+## [0.36.1 build 88] - 2026-12-16
+
+- The same app as build 87; only the FFmpeg source-offer text changed.
+
+## [0.36.0 build 87] - 2026-12-16
+
+- The app carries its own FFmpeg 9.1 and FFprobe.
+- A Dolby Vision profile 7 video can be changed to profile 8.1.
+- Eclipsa Audio (IAMF) sound with Opus.
+
+## [0.33.0 build 84] - 2026-12-13
+
+- Chapter pictures made automatically for MP4, M4V and MOV.
+- Chapters can be renamed, and Suggest Chapters shows its pictures.
+- Fixes for failed jobs on real files. A failed job says why and can be queued again.
+- Season pictures are named for the season, and artwork is not shrunk.
+
+## [0.32.0 build 83] - 2026-12-11
+
+- Suggest Chapters.
+- A Credits page listing the bundled tools and their licences.
+
+## [0.31.0 build 82] - 2026-12-11
+
+- Optional re-encoding of sound tracks that are larger than needed.
+- More than one copy of the app can be open, if you allow it.
+- Faster joins, and a faster Measure whole file.
+- Frame-exact starts work on HEVC video without timing information.
+
+## [0.30.0 build 81] - 2026-12-10
+
+- Eclipsa Audio (IAMF) copy.
+- Joins and metadata saves can be queued.
+- Each job in the Run Log has its own banner and result.
+
+## [0.29.0 build 80] - 2026-12-10
+
+- Cleaner text read from picture subtitles.
+- CEA captions no longer stop on a wrongly reported frame rate.
+- An episode numbered 0 can be packaged.
+- A TheTVDB episode link or number can be pasted.
+
+## [0.28.1 build 79] - 2026-12-09
+
+- Title, location and XTRA details are kept in copies of 3D MP4 and MOV files.
+- Fixes to the second-eye check, sub-chapters and replace-in-place.
+
+## [0.28.0 build 78] - 2026-12-09
+
+- MKV files that say they are 3D are checked for the second eye.
+- Such files are refused for MP4 and MOV instead of losing a view.
+
+## [0.27.1 build 77] - 2026-12-08
+
+- The 3D choice shown in the Queue matches what the job does.
+- Joins that start with a cut Opus clip stay in step.
+- Safer sub-chapters and safer replacing of the original.
+
+## [0.27.0 build 76] - 2026-12-08
+
+- A Stereoscopic (3D) choice for each file.
+- Side-by-side and top-and-bottom MKV files (left eye first) can be saved as MOV.
+
+## [0.26.0 build 75] - 2026-12-08
+
+- Two-view 3D video is kept when saved to MP4 or MOV.
+- Plain refusals where a container cannot keep 3D.
+
+## [0.25.0 build 74] - 2026-12-07
+
+- Music lookup with MusicBrainz.
+- 3D video is shown in Properties.
+- Changing Trim between Time and Frame asks first.
+
+## [0.24.1 build 73] - 2026-12-07
+
+- The window shows the version and build number.
+
+## [0.24.0 build 72] - 2026-12-07
+
+- Trim in Remuxing.
+- A redesigned Properties view.
+- Uncertain lookups pause and ask.
+- Language suggestions and a Source note for tracks.
+
+## [0.23.0 build 71] - 2026-12-06
+
+- Joins work out the free space they need first.
+- Output names are shown and can be edited.
+- Progress with time left, and a choice to keep the Mac awake.
+
+## [0.22.0 build 70] - 2026-12-04
+
+- A much larger video player in the chapter editor.
+- The app offers to move itself into Applications/MeedyaSuite.
+
+## [0.21.0 build 69] - 2026-12-04
+
+- Resizable windows.
+- Released as a DMG.
+
+## [0.21.0 build 68] - 2026-12-03
+
+- Chapter editor, chapter pictures and cover art.
+- MP4 and MOV files are web-optimised by default.
+- A list of details that cannot be kept, shown before saving.
+
+## [0.21.0 build 67] - listed 2026-12-11
+
+- An old test build made on 3 December 2026, published later for reference.
+
+## [0.20.0 build 66] - listed 2026-12-11
+
+- An old test build made on 2 December 2026, published later for reference.
+
+## [0.5.0] - 2026-11-24
+
+- Joining of MKV, MP4 and MOV clips, checked before saving.

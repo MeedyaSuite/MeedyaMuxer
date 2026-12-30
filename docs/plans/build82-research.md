@@ -1,5 +1,7 @@
 # Build 82 research reports (kept so a new session can continue)
 
+**Closed:** build 82 published 11 December 2026.
+
 Model output from 10 December 2026, saved as written. Terminal line to add when build 82 ships.
 
 ## Join speed analysis (#519)

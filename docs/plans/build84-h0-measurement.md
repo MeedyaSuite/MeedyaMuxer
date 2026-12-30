@@ -1,5 +1,7 @@
 # Build 84, P8 (H0): IAMF sound as an extra track inside the MP4 movie. Measurement
 
+**Closed:** point-in-time measurement; the feature shipped in build 84.
+
 Date: 12 December 2026. Branch `b84-p8` (from `origin/wip`). Issue #345. Not yet reviewed. No app code was changed.
 Everything was measured on generated test media in a scratch folder (3 seconds of H.264 test picture, 6-channel 5.1 sine
 tones in 24-bit PCM). Nothing was run against any user media, and the installed app was only run, never changed.

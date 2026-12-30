@@ -1,5 +1,7 @@
 # Build 91: black-bar and crop hints (issue #618)
 
+**Closed:** built (`77355b4c`, `9a45a652`); in internal test builds only. Smaller points: #634.
+
 Plan written 18 December 2026 by Opus (planning tier, D-001 rule of the owner's global instructions). Not yet reviewed.
 Branch `b91-crop`, from `b90-sing` at 6d63830. Tracker: [#618](https://github.com/MeedyaSuite/MeedyaMuxer/issues/618).
 Builder: Sonnet at Medium effort, one stage at a time. Reviews: Opus.

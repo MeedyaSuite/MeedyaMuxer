@@ -1,5 +1,7 @@
 # Resume guide
 
+**Closed:** replaced by `docs/HANDOFF.md`, `docs/BUILDING.md` and the README. It names an old repository and old state.
+
 For any model or tool (Claude, Codex, Ollama, Grok, Gemini or another) that has never seen this project. Plain English. Nothing here depends on one tool's memory. Last refreshed 3 December 2026.
 
 ## What the project is

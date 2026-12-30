@@ -1,6 +1,8 @@
 # Dependency and security updates across all four branches
 
-How updates to the tools the workflows use reach all four long-lived branches (`main`, `alpha`, `beta`, `release-candidate`), even though Dependabot can only raise security fixes against `main`. This is the same model as the owner's NetPLAYERapp repository.
+**At present the backport workflow fails to start ([#765](https://github.com/MeedyaSuite/MeedyaMuxer/issues/765)): copy updates merged into `main` to the other branches by hand.**
+
+How updates to the tools the workflows use reach all four long-lived branches (`main`, `alpha`, `beta`, `release-candidate`), even though Dependabot can only raise security fixes against `main`. This is the same model as another MeedyaSuite repository.
 
 Files: [`.github/dependabot.yml`](../../.github/dependabot.yml) and [`.github/workflows/backport-dependency-security.yml`](../../.github/workflows/backport-dependency-security.yml). The wider picture is in [security-automation.md](../security-automation.md).
 

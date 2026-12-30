@@ -1,5 +1,7 @@
 # Plan: optional Trim in the Remux workflow (MeedyaMuxer)
 
+**Closed:** published (D-154 to D-157); #322 closed.
+
 Owner request, 6 December 2026: "Can we include optional Trim functionality to the Remux workflow as well?, provided it
 allows us to keep source audio formats especially things like spatial/matrixed audio etc".
 

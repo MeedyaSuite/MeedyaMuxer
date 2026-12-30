@@ -25,7 +25,11 @@ The suffix on the channel tags stops a clash if the same version and build are p
 3. `tools/publish_release.zsh --dmg <dmg> --notes <notes> --commit <full sha> --checks-passed --dry-run` shows the channel, the tag and the exact `gh release create` command and creates nothing. Run it without `--dry-run` to publish.
 4. The script uploads only the DMG and its `.sha256` file, then downloads the DMG again and compares its SHA-256.
 
-A full release does not make the repository public; that, and deleting releases or tags, still need the owner.
+Deleting releases or tags still needs the owner.
+
+## Internal test builds
+
+Internal test builds are made with `tools/make_test_build.zsh`. They go to `build/test/`, are notarised, and are never published (D-383).
 
 ## Work branches
 

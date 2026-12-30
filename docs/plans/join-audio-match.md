@@ -1,5 +1,7 @@
 # Joining: convert mismatched audio so clips can be joined (plan)
 
+**Closed:** built (`131d8158`, `d186d012`), internal builds only; #661.
+
 Status: planned, 20 December 2026; point-in-time, not maintained; decisions D-485 to D-488; issue #661. Nothing built. Code read at `origin/b91-crop` (25879305).
 Tracker: MeedyaSuite/MeedyaMuxer#661. Owner answers (20 Dec 2026) are recorded as D-485 (DTS may be created in joins; the matching format is pre-selected, FLAC offered beside it), D-486 (night-mode is an agreed loss, all other unique features block), D-487 (ask each time, plus a Setting whose default is "Match the format of most of the running time"), D-488 (approximate matrix upmix, labelled, matrix mark listed as a loss). Where the text below says the pre-selected choice is lossless FLAC when a clip loses quality, the owner's answer overrides it: the matching format is pre-selected and FLAC is one click away. Model tiers: Opus plans and reviews; Sonnet builds.
 

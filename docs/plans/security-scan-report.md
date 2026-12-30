@@ -1,5 +1,7 @@
 # P40 security and code-validity scan report
 
+**Closed:** point-in-time report of 2 December 2026; live checks are in `docs/security-automation.md`.
+
 Run on 2 December 2026 on branch `feature/audio-formats` (start `9c38626`). Nothing was uploaded: every tool ran locally with telemetry off
 (`SEMGREP_SEND_METRICS=off`, `--metrics=off`, `--disable-version-check`, no login, no registry or `--config auto`). Python tools were installed
 only into `Build Infrastructure/Cache/Python/security-scanners` (a `uv venv`); nothing global, nothing in the project. Scratch files were

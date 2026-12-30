@@ -1,5 +1,7 @@
 # Plan: an instruction in the DMG window, and a one-step install from the DMG into Applications/MeedyaSuite
 
+**Closed:** built (`a8f7181`, `1c50bae`) and published. Click-through: #303.
+
 **Status, 4 December 2026:** WP-1 to WP-5 landed in a8f7181 and 1c50bae, not yet reviewed. WP-6 (review) and WP-7 (click-through, #303) are open.
 
 Built on the branch `fix/join-space-and-output-names` (not the separate branch section 9 suggests). The decision number is

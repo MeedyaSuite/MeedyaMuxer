@@ -1,5 +1,7 @@
 # Plan: an exact MKV HEVC start fails with "The re-compressed pictures differ in sample aspect ratio"
 
+**Closed:** built (`067ad55`) and published.
+
 **Status, 4 December 2026:** landed in 067ad55, not yet reviewed. Not yet run: the owner's whole join.
 
 Plan: Opus, 4 December 2026. Built on the branch `fix/join-space-and-output-names` (issue #309). The decision number is D-144, not the proposed 142.

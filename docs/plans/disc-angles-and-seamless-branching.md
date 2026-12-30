@@ -1,5 +1,7 @@
 # Optical discs: multi-angle scenes and seamless branching (research and plan)
 
+**Partly closed:** the disc sheet is built (`2e817fe5`, D-484), internal builds only; never tried on a real disc. #619, #635 open.
+
 Plan written 20 December 2026 by Opus (planning tier, High effort). **Not yet reviewed.** Nothing is built.
 **Owner answers, 20 December 2026:** recorded as D-475 (scene-picking screen in the first disc release; no player for disc
 programs), D-476 (images with no protection marks are read, with a guide note), D-477 (our own test discs, then one real
