@@ -8,7 +8,8 @@ Updated 30 December 2026.
 - The apps are in the main checkout's `build/test/`. Same app code as builds 113 and 114.
 - Build 115 carries the guide as it was before the documentation sweep of 30 December; the corrected guide and in-app text need build 116.
 - Newest published build: 88 (0.36.1, pre-release on `alpha`).
-- Full test suite on this code: passed, 5,865 tests, 0 failures, 5 skipped (30 December 2026).
+- Full test suite on build 115's code, before the wording changes of 30 December: passed, 5,865 tests, 0 failures, 5 skipped. Not run since those changes.
+- Build 115's DMG is in `.claude/worktrees/b115-build-final/build/release/`.
 
 ## Not checked (nobody has done these)
 - Playing on Plex, Jellyfin, a television, QuickTime or Apple TV; a real network drive; a real disc; real HDR10+ or Dolby Vision films.
@@ -17,16 +18,16 @@ Updated 30 December 2026.
 - The full list is #769.
 
 ## Next
-1. Read the suite result; fix failures.
+1. Sidecar file names (supersedes D-553) and saving all sing-along files (#768): being planned and built.
 2. Make build 116 with the corrected text.
 3. Codex review, starting with joins and uncompressed sound (D-560 to D-592), then the file layout and repair (D-594 to D-610).
 4. #765: the workflow that copies updates from `main` to the other branches does not start.
 5. Publish only when the owner asks for that build.
 
 ## Waiting on the owner
-- Is the repository meant to be public? GitHub's private reporting, secret scanning, push protection and branch protection are all off (#773). `SECURITY.md` has no private route that works: the organisation profile shows no email address.
+- GitHub's private reporting, secret scanning, push protection and branch protection are all off (#773). `SECURITY.md` has no private route that works: the organisation profile shows no email address. (The owner decided on 30 December to keep the repository public.)
 - Which licence the project has (#774).
-- Sing-along text files (#768), button questions (#770), the stray file and old branches (#771), the shared rules folder (#772).
+- Button questions (#770), the stray file and old branches (#771), the shared rules folder (#772).
 - Try build 115.
 
 ## Where things are

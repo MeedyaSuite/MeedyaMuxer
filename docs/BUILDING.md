@@ -26,6 +26,8 @@ Lasting notes for making a build, and the traps that have cost time. The README 
 
 - Run `tools/make_test_build.zsh` from a clean worktree. It builds, notarises and puts the normal and Plus apps in the main checkout's `build/test/`. Earlier apps move to `build/test/build<N>/`. Nothing is published.
 - `MEEDYA_FDK_BUILD` must point at the full build made by `tools/build-plus-ffmpeg.zsh` (default: the main checkout's `build/tool-builds/plus-ffmpeg-full`). `tools/fdk_folder_check.zsh` stops a wrong or missing folder before anything is built ([#676](https://github.com/MeedyaSuite/MeedyaMuxer/issues/676)). That copy is never published.
+- The script has no default for `MEEDYA_FFMPEG_LGPL_BUILD`, `MEEDYA_ANALYSIS_HELPER_BUILD` or `MEEDYA_ANALYSIS_HELPER_NOTICES`, and does not stop if they are unset: the app is then made with no FFmpeg of its own and no analysis summary. Set all three. On the owner's Mac they are in the main checkout's `build/tool-builds/b90-inputs-20261217/` (`ffmpeg-lgpl-9.1-macos-arm64`, `meedya-analysis-block`, `helper-notices`).
+- The default full FFmpeg folder (`plus-ffmpeg-full`) does not exist on the owner's Mac at present, so name another complete folder with `MEEDYA_FDK_BUILD` or build it there first.
 - A full FFmpeg built inside a temporary worktree goes when the worktree goes. Keep a copy somewhere lasting.
 
 ## Traps

@@ -249,7 +249,7 @@ class SettingWiring(unittest.TestCase):
         self.assertIn('Toggle("Clean up music notes and punctuation read from picture subtitles"', app)
         self.assertIn('@AppStorage(OcrCleanupSetting.key)', app)
         self.assertIn('environment[OcrCleanupSetting.environmentKey] = OcrCleanupSetting.isOn', app)
-        self.assertIn('your original "\n                        + "subtitle file is never touched', app)
+        self.assertIn('Your original "\n                        + "subtitle file is never touched', app)
 
     # The files are copied into the app by BuildApp.command.
     def test_files_are_bundled(self):
