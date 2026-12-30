@@ -2963,7 +2963,7 @@ private struct ChapterMenuContent: View {
         // Make the missing chapter pictures (D-370).
         Button("Generate Chapter Pictures") { Task { await session.generateChapterPictures() } }
             .disabled(!session.generatePictures.enabled)
-            .help(session.generatePictures.reason ?? "Make a picture for each chapter that has none, from the frame at its start")
+            .help(session.generatePictures.reason ?? "Make a picture for each chapter that has none, from the first clear picture without text near its start")
         // Move the chapter up or down: only in an ordered set, where the order is the play order.
         Button("Move Chapter Up") { if let path { session.moveChapter(path, by: -1) } }
             .disabled(path.map { !session.canMoveChapter($0, by: -1) } ?? true) // greyed with no row, or when the chapter cannot move that way (first or last, or not in an ordered set)
@@ -4860,9 +4860,9 @@ struct ChapterEditorBody: View {
                 .disabled(!session.loaded || session.locked || session.busy).help("Add Chapter at Player Position: Option-Command-N, or N in the player") // greyed until the file is read, and while a job runs
             Button("Suggest Chapters…") { session.suggest = SuggestOpening(selection: session.selection) } // opens the Suggest Chapters sheet
                 .disabled(!session.canSuggest).help("Look through the file for good places to start chapters") // greyed until the file is read, and while a job runs
-            Button(compact ? "Pictures" : "Generate Chapter Pictures") { Task { await session.generateChapterPictures() } } // makes the frame at the start of each chapter that has no picture
+            Button(compact ? "Pictures" : "Generate Chapter Pictures") { Task { await session.generateChapterPictures() } } // makes a picture for each chapter that has none (first clear picture without text near its start)
                 .disabled(!session.generatePictures.enabled)
-                .help(session.generatePictures.reason ?? "Make a picture for each chapter that has none, from the frame at its start") // the reason it is greyed, when it is
+                .help(session.generatePictures.reason ?? "Make a picture for each chapter that has none, from the first clear picture without text near its start") // the reason it is greyed, when it is
             // While the pictures are being made, Stop ends the work and nothing is added.
             if session.picturesWorking { Button("Stop") { session.stopReading() }.help("Stop making pictures; none are added") }
             Menu("Edit") { ChapterMenuContent(session: session, model: model, path: session.selection) } // the Edit menu with the same items as the right-click menu

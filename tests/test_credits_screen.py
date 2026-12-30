@@ -57,7 +57,7 @@ class PageContent(unittest.TestCase):
         self.assertIn('Bitstream Vera Fonts licence (DejaVu changes are public domain) and SIL Open Font License 1.1', CREDITS)
         self.assertIn("each library's own (MIT, Apache-2.0 and similar)", CREDITS)
         self.assertIn('CC0 (no conditions)', CREDITS)
-        self.assertIn('MeedyaMuxer uses the FFmpeg you installed yourself', CREDITS)
+        self.assertIn('An FFmpeg you installed yourself', CREDITS)
         self.assertIn("Fraunhofer's own licence, which does not allow it to be given to others", CREDITS)
         self.assertIn('Button("Show Licence Files")', CREDITS)
         self.assertIn('activateFileViewerSelecting', CREDITS)

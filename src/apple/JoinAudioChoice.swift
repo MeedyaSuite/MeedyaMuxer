@@ -43,14 +43,14 @@ enum JoinAudioChoice {
     }
 
     /// The plain-English note under the Setting. It says what the Setting does and what it never does.
-    static let note = "Chooses which answer is already selected when the box \"Choose how to join the audio\" opens. The box is still shown every time, and you can pick another answer there."
+    static let note = "Chooses which answer is already selected under Sound formats in the review window. You are still asked every time, and can pick another answer there."
     /// The longer explanation under the Setting, with every term defined.
     static let noteDetail = "When clips have different sound, joining asks you how to make it match. \"Match the format of the longest clip\" "
         + "converts the other clips to the format the single longest clip already has (Dolby Digital, DTS, AAC, ALAC and FLAC can all be made); "
         + "a clip whose sound is already compressed is compressed a second time, so a little quality is lost for good. Lossless ALAC (Apple's lossless format), lossless FLAC and lossless PCM keep the sound exactly as it is, but ALAC and FLAC are "
         + "about half the size of PCM (uncompressed sound), and FLAC is for MKV only. PCM above 16 bits is stored as ALAC (MP4, MOV) or FLAC (MKV) when the join is finished, unless Settings, Audio says to keep it uncompressed. No lossless choice can hold small labels some tracks carry (for example a dialogue "
         + "level, which says how loud speech is meant to be). If the answer you chose here cannot be offered for this join, the answer the app "
-        + "recommends is selected instead and the box says why the other was not offered. When two or more sound tracks differ, the box has one menu "
+        + "recommends is selected instead and the window says why the other was not offered. When two or more sound tracks differ, the window has one menu "
         + "per track and this Setting chooses the selected answer of each menu in the same way."
 
     /// The position of the radio button to switch on when the box opens.

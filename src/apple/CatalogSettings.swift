@@ -540,13 +540,13 @@ enum BundledTool {
         // The language list.
         Entry(name: "Language list", use: "the IANA Language Subtag Registry", licence: "CC0 (no conditions)", notices: "Language Registry Notices"),
         // Our own LGPL FFmpeg (D-403). Shown only when its file is in the app.
-        Entry(name: "FFmpeg (our own LGPL build, with zimg and libopus)", use: "used only to make chapter pictures from HDR video", licence: "FFmpeg LGPL-2.1-or-later; zimg WTFPL; libopus BSD-3-Clause", notices: "FFmpeg Notices", onlyWithFile: ownFFmpegFile),
+        Entry(name: "FFmpeg (our own LGPL build, with zimg and libopus)", use: "reads and copies files, and does the sound and picture work", licence: "FFmpeg LGPL-2.1-or-later; zimg WTFPL; libopus BSD-3-Clause", notices: "FFmpeg Notices", onlyWithFile: ownFFmpegFile),
     ]
 
     /// The analysis helper's file inside the app (D-389).
     static let analysisHelperFile = "Contents/MacOS/meedya-analysis-block"
 
-    /// Our own LGPL FFmpeg's file inside the app (D-403); only a private copy has it.
+    /// Our own LGPL FFmpeg's file inside the app (D-403, D-432); absent only from a build made without one.
     static let ownFFmpegFile = "Contents/MacOS/ffmpeg-lgpl"
 
     /// The entries to show: those with no file condition, and those whose file really is in this app.
@@ -559,8 +559,8 @@ enum BundledTool {
         }
     }
 
-    /// The sentence about FFmpeg that is always shown: the app has none inside and uses the person's own (D-200).
-    static let ffmpegLine = "MeedyaMuxer uses the FFmpeg you installed yourself (for example with Homebrew). It is not part of this app, and its licence is the one chosen by whoever built it."
+    /// The sentence about FFmpeg that is always shown: when an FFmpeg the person installed themselves is used instead of the app's own.
+    static let ffmpegLine = "An FFmpeg you installed yourself (for example with Homebrew) is used only when it can do more than the one inside this app, or when you choose it in Settings, Remuxing. It is not part of this app, and its licence is the one chosen by whoever built it."
 
     /// The longer FDK line, shown with the marked line when the encoder file is in this copy (D-333).
     static let fdkLicenceLine = "FFmpeg with Fraunhofer FDK AAC. Licence: FFmpeg LGPL-2.1-or-later; FDK AAC: Fraunhofer's own licence, which does not allow it to be given to others. Licence texts: the FDK Licenses folder."
@@ -676,7 +676,7 @@ struct CatalogCredits: View {
                     .fixedSize(horizontal: false, vertical: true) // wraps onto as many lines as it needs
                     .frame(maxWidth: .infinity, alignment: .leading) // fills the width, left aligned
             }
-            // FFmpeg: the app has none of its own in the standard build; it uses the person's.
+            // FFmpeg: when the person's own FFmpeg is used instead of the one inside the app.
             Text("FFmpeg").font(.headline).accessibilityAddTraits(.isHeader)
             Text(BundledTool.ffmpegLine)
                 .font(.footnote) // small text

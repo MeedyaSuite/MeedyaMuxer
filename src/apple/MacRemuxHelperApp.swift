@@ -170,7 +170,7 @@ private struct AudioSettings: View {
                 Text("Apple AudioToolbox AAC").tag("aac_at")
             }
             // Tells the user the app falls back to the other encoder when the preferred one is missing.
-            SettingNote(summary: "The app uses the other encoder if your preferred encoder is unavailable. FFmpeg's own built-in AAC encoder is the last resort, used only when neither is available or Apple's fails while encoding, and for the four-speaker, 6.0 and 6.1 layouts, where Apple's encoder loses speakers.")
+            SettingNote(summary: "The app uses the other encoder if your preferred encoder is unavailable. FFmpeg's own built-in AAC encoder is the last resort, used only when neither is available or Apple's fails while encoding, and for quad, 4.0, 6.0, hexagonal, 6.1 and octagonal speaker layouts, where Apple's encoder loses speakers.")
             // One AAC quality for both encoders (D-384).
             Picker("AAC quality", selection: $vbrMode) {
                 // One entry per VBR mode 1 to 5; id: \.self uses the number itself as the identity.
@@ -263,7 +263,7 @@ private struct AudioSettings: View {
             // Explains Auro-3D (height sound hidden inside some lossless tracks) and what turning protection off risks.
             SettingNote(summary: "Keeps a lossless track that could not be checked for Auro-3D height sound from being converted.",
                         detail: "Auro-3D is extra height sound hidden inside some lossless tracks. When on, a lossless track that "
-                        + "could not be checked for it is only copied untouched or turned into 24-bit uncompressed sound. "
+                        + "could not be checked for it is only copied untouched or turned into 24-bit lossless sound. "
                         + "When off, it is converted as usual, and any such sound in it can be lost. Applies to work "
                         + "started after you change it, including jobs already in the queue.")
         }
@@ -589,7 +589,8 @@ struct RemuxSettings: View {
                         + "can start at once. It takes one extra pass over the file and needs about the file's size in free "
                         + "space; without room, the file is saved as it is and the Run Log says why. Saving an edit of an "
                         + "existing file (chapters, Metadata, track titles) follows this setting too, even if that means "
-                        + "rewriting the file once; with it off, edits keep the layout. MKV files need no such step.")
+                        + "rewriting the file once; with it off, edits keep the layout. MKV files need no such step. "
+                        + "To repair files you already have, use Jobs, Fix Streaming Layout.")
             // Second-eye check on cloud and network files (D-298).
             Toggle("Check cloud and network files for a missing second eye", isOn: $checkRemoteSecondViews)
             // Plain caption: what it does and the download warning.
@@ -612,7 +613,7 @@ struct RemuxSettings: View {
                         detail: "When the app reads text out of a picture subtitle (Blu-ray, DVD or digital TV), the reader often turns the "
                         + "music note into a letter or symbol such as J, s or &, or a square bracket into the letter I. A short list of "
                         + "careful rules puts the note or bracket back, only where one clearly belongs and never inside a word or a name. "
-                        + "The draft text and its review file show every change and the reader's own text, and your original "
+                        + "Your original "
                         + "subtitle file is never touched. Switch this off to keep exactly what the reader produced.")
             // Sing-along text for MKV (D-447).
             Toggle("Make sing-along text for MKV files", isOn: $singAlongText)
@@ -630,7 +631,7 @@ struct RemuxSettings: View {
             SettingNote(summary: "Makes the sing-along text brighter without changing its colours.",
                         detail: "The colours on the disc are dim. On (the default) raises their brightness, keeping each colour's hue and keeping "
                         + "the three (not yet sung, being sung, sung) clearly different from each other over bright video. Off writes the exact "
-                        + "disc colours. Either way the exact disc colours are recorded in the sing-along data file and the original picture "
+                        + "disc colours. Either way the original picture "
                         + "subtitles are kept.")
             // Data sidecar switch.
             Toggle("Keep data a copy cannot hold in a file beside it", isOn: $dataSidecar)
@@ -739,7 +740,7 @@ private struct JoiningSettings: View {
                 ForEach(JoinAudioChoice.all, id: \.self) { Text(JoinAudioChoice.title($0)).tag($0) }
             }
             // Says what it does and that the box is still shown.
-            .help("Chooses which answer is already selected in the \"Choose how to join the audio\" box. The box is always shown.")
+            .help("Chooses which answer is already selected under Sound formats in the review window. You are still asked every time.")
             // Plain caption with every term defined.
             SettingNote(summary: JoinAudioChoice.note, detail: JoinAudioChoice.noteDetail)
             // How far the sound of an MP4 or MOV join may drift from its pictures (D-496): a whole number the person types, 0 to 100.
@@ -877,7 +878,7 @@ private struct ChapterSettings: View {
                         detail: "When on, a time typed in the chapter editor is applied when you click or tab to another box, or choose another chapter, as well as when you press Return. A time that is not valid is not applied and shows the same message as Return does. Escape cancels the edit and puts the old time back. When off, only Return applies it and moving away puts the old time back. The Start and End boxes of a join apply what you type as you type, so they do not need this.")
             // Automatic chapter pictures switch.
             Toggle("Make chapter pictures automatically", isOn: $automatic)
-                .help("When a file with chapters becomes an MP4, M4V or MOV, each chapter without a picture gets the frame at its start. Pictures already there are kept. About 0.3 MB each.")
+                .help("When a file with chapters becomes an MP4, M4V or MOV, each chapter without a picture gets the first clear picture without text near its start. Pictures already there are kept. About 0.3 MB each.")
             // How far into a chapter the automatic picture looks (D-374).
             Stepper(value: $look, in: ChapterPictureSettings.lookMin...ChapterPictureSettings.lookMax) {
                 Text("Look up to \(look) second\(look == 1 ? "" : "s") into each chapter")
@@ -897,8 +898,8 @@ private struct ChapterSettings: View {
             // Whether the chapter list shows the thumbnails.
             Toggle("Show chapter pictures in the chapter list", isOn: $show)
             // Lists the formats that can and cannot hold chapter pictures.
-            SettingNote(summary: "Chapter pictures are kept in MP4, M4A, M4B, MOV and MP3 files.",
-                        detail: "Chapter pictures are kept in MP4, M4A, M4B, MOV and MP3 files. MKV, WebM, FLAC and Ogg cannot hold them, and the app lists each picture it leaves out before saving.")
+            SettingNote(summary: "Chapter pictures are kept in MP4, M4V, M4A, M4B, MOV and MP3 files.",
+                        detail: "Chapter pictures are kept in MP4, M4V, M4A, M4B, MOV and MP3 files. MKV, WebM, FLAC and Ogg cannot hold them, and the app lists each picture it leaves out before saving.")
             // The Suggest Chapters group: advanced flash distance, Reset to Defaults and Clear Analysis Cache (#294).
             SuggestChaptersSettingsGroup()
         }

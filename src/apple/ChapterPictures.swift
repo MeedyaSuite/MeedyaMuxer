@@ -580,7 +580,7 @@ extension ChapterSession {
         }
     }
 
-    /// "Add Pictures for the Others": the worker takes the frame at the start of each chapter that has no picture.
+    /// "Add Pictures for the Others": the worker takes the first clear picture without text near the start of each chapter that has no picture.
     /// Side effects: runs the worker's `first-frames` action; changes the document, as one undo step, only for chapters that
     /// still have no picture.
     func firstFramesForOthers() async {
@@ -723,7 +723,8 @@ extension ChapterSession {
                                    chapters: document.editions.first?.chapters ?? [], fileReason: pictureFileReason)
     }
 
-    /// "Generate Chapter Pictures": the worker takes the frame at the start of every chapter that has no picture, with a step line
+    /// "Generate Chapter Pictures": the worker takes the first clear picture without text near the start of every chapter that has no
+    /// picture, with a step line
     /// for each, and the pictures are added as ONE undo step. All or none: when a frame cannot be taken, nothing is added and the
     /// person is told why. Stop (the editor's Stop, or closing) discards everything. Works for an in-place edit too: nothing is
     /// written to the file until Save.
