@@ -231,3 +231,17 @@ Each repository got a note at `docs/notes/learnings-from-meedyamuxer.md` on bran
 | MeedyaSuite/MeedyaSubtitler | #28 | #19, #26 |
 
 Issue links are `https://github.com/<repository>/issues/<number>`. Public repositories (Core, Converter, DL, Subtitler) got a version written for public reading.
+
+### Posted again on 30 December 2026
+
+One comment with the new lessons (section F) on each issue above:
+
+- https://github.com/MWBMPartners/MeedyaSuite-core/issues/160#issuecomment-8224572284
+- https://github.com/MWBMPartners/MeedyaConverter/issues/578#issuecomment-8224572856
+- https://github.com/MeedyaSuite/MeedyaPlayer/issues/48#issuecomment-8224573335
+- https://github.com/MWBMPartners/MeedyaManager/issues/309#issuecomment-8224573924
+- https://github.com/MWBMPartners/NetPLAYERapp/issues/243#issuecomment-8224574481
+- https://github.com/MWBMPartners/MeedyaDL/issues/1639#issuecomment-8224575018
+- https://github.com/MeedyaSuite/MeedyaSubtitler/issues/28#issuecomment-8224575531
+
+The notes on branch `learnings-from-muxer` were updated too in MeedyaConverter, MeedyaDL, MeedyaManager, MeedyaPlayer and MeedyaSubtitler. Those in MeedyaSuite-core and NetPLAYERapp were not (no local working copy); their issue comments carry the new lessons.
