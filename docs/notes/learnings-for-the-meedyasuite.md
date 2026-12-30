@@ -1,6 +1,6 @@
 # What the other MeedyaSuite products can reuse from MeedyaMuxer
 
-Written 26 December 2026, from `b102-build` at `ca329a57` (the code of internal test build 109).
+Updated 30 December 2026, from `wip` (internal test build 115). First written 26 December 2026. What is new since then is in section F.
 
 MeedyaMuxer is the proof of concept for the suite, so what it learns is passed on (D-306). Work that reads, writes or converts sound, picture and subtitles is built once in MeedyaSuite-core where possible (D-307). "D-" numbers are MeedyaMuxer decisions, listed in `docs/decisions/README.md`. Code paths are in this repository; "engine" means `src/engine/` (the Python program that does the media work) and "app" means `src/apple/` (the Mac app).
 
@@ -9,7 +9,7 @@ MeedyaMuxer is the proof of concept for the suite, so what it learns is passed o
 | Mark | Meaning |
 |---|---|
 | **Published** | In build 88 or an earlier pre-release. Its automated tests pass |
-| **Test builds** | Only in internal builds after 88. Automated tests pass on the build 108 code, mostly with made-up files |
+| **Test builds** | Only in internal builds after 88. Automated tests passed on the build 108 code, mostly with made-up files; the result for build 115 is in the handoff (`docs/HANDOFF.md`) |
 
 Neither mark means that a person has tried it. Across the suite, take these as **not verified**:
 
@@ -18,12 +18,11 @@ Neither mark means that a person has tried it. Across the suite, take these as *
 - **Plex, Jellyfin and Synology** have not been tried with the files MeedyaMuxer makes.
 - **Real discs** have not been saved from end to end.
 - **No other company's AI tool has reviewed** the work done since build 88. Opus, from the same family as the builder, reviewed most of it.
-- **The full test run on the build 109 code** (which adds D-558 and D-559) had not finished when this was written.
 
 **Before copying any of this to another repository:**
 
-- MeedyaConverter, MeedyaDL, MeedyaSuite-core, MeedyaSubtitler and MeedyaSuite-tools are **public**. MeedyaMuxer is private, so links to it will not open for most readers.
-- Leave out the private Plus copy, libdvdcss, the names of real films used in testing, and anything about signing accounts.
+- MeedyaConverter, MeedyaDL, MeedyaSuite-core, MeedyaSubtitler and MeedyaSuite-tools are **public**. MeedyaMuxer is public since late December 2026 (confirmed 30 December), so links open. It still has no licence file, so its code may not be copied without the owner's yes.
+- Leave out the names of real films used in testing and anything about signing accounts.
 - MeedyaSuite-core and MeedyaDL use the MIT licence (anyone may reuse the code). MeedyaMuxer has no licence file. Moving its code there makes that code public, so it needs a licence check and the owner's yes each time (D-307).
 
 ## A. Features worth copying
@@ -34,7 +33,7 @@ Neither mark means that a person has tried it. Across the suite, take these as *
 |---|---|---|---|
 | Copy a film without re-encoding, then compare a fingerprint (SHA-256 checksum) of every packet, the small chunks sound and picture are stored in, with the original | D-044, D-093 | engine `remux_helper.py` (`packet_hashes`) | Published |
 | List every detail the new file cannot hold, with its value and effect; the person agrees to exactly that list | D-102, D-113 | engine `loss_items.py`, `inventory.py` | Published |
-| Write MP4 and MOV with the index first, so playback starts at once from a server | D-116 | engine `mp4_edits.py` (`make_fast_start`) | Published |
+| Write MP4 and MOV with the index first, so playback starts sooner from a server. Not enough on its own; see section F | D-116 | engine `mp4_edits.py` (`make_fast_start`) | Published |
 | The same step made fast for large files: 44 to 923 MB/s on a made-up 2.97 GB file | #718 | `71fb21dd`, `tests/test_b102_webopt.py` | Test builds |
 | Show the step, a percentage and a measured time left; never a made-up one | D-146 | engine `job_progress.py`, `check_steps.py` | Published |
 | Find working folders left by a crash and clear only those holding copies | D-147 | engine `leftovers.py`, `job_control.py` | Published |
@@ -86,12 +85,11 @@ Neither mark means that a person has tried it. Across the suite, take these as *
 ### FFmpeg builds
 
 - **Public apps** carry their own FFmpeg with a licence that allows sharing (D-403, D-432). Published.
-- **Internal test builds of every product** carry an FFmpeg with every part that can be built, and tests run against it (D-499 to D-501). The full builds belong in the private FFmpeg-complete repository (D-502 to D-509).
-- **The private Plus copy (D-333)** holds what may not be shared, including libdvdcss (D-508). It is never published. The normal app reads only unprotected discs.
+- Parts that may not be shared are never published.
 
 ## B. Ways of working that paid off
 
-1. **One file per decision, searched before asking.** `docs/decisions/` holds 517. A small check (`tools/audit-checks/check_decisions_recorded.py`) confirms each is well formed and listed. It cannot tell whether a decision still matches the code.
+1. **One file per decision, searched before asking.** `docs/decisions/` holds more than 600 (to D-615). A small check (`tools/audit-checks/check_decisions_recorded.py`) confirms each is well formed and listed. It cannot tell whether a decision still matches the code.
 2. **Strong model plans and reviews; cheaper model builds.** For Claude, Opus plans and reviews and Sonnet builds.
 3. **Internal builds first, checks after.** The full test run takes about 100 minutes, so the owner gets a test build at once, marked "not yet verified". Never do this for a published build.
 4. **Compile with the real build options.** `tests/real_app_compile_check.zsh` runs the build's own command and throws the result away. A plain type check misses some errors.
@@ -117,10 +115,10 @@ Neither mark means that a person has tried it. Across the suite, take these as *
 | The app counted its own hidden working folder as another film (D-557) | Skip hidden folders when judging what a folder holds |
 | A new module was left out of the app's copy list, so build 105 could not start its worker | Test by loading the program from a folder made only from that list |
 | Running Python inside a signed app left a `__pycache__` folder and broke the signature | Use `python3 -B` near a signed app, and check the signature last |
-| The notarisation profile disappeared from the keychain, more than once | Test the profile before a long build. Only the owner puts it back |
+| A saved signing setting disappeared before a release build, more than once | Test it before a long build |
 | FFmpeg kept a lone late chapter's own length, so "Credits" labelled the first 32 seconds (D-558) | Compare chapter starts and ends with the plan after writing |
 | FFmpeg reported success for Eclipsa Audio with its sound in the wrong order | Never take "finished without error" as proof; read the file back |
-| Helpers compiled when first used failed on a Mac without developer tools (#712) | Build and sign every helper into the app |
+| Helpers compiled when first used failed on a Mac without developer tools (#712) | Build and sign every helper into the app. Fixed; the helpers now ship ready-made |
 | Remembering every option froze old Settings values into new batches | Remember only what the person changed |
 | Test builds quietly took an old FFmpeg by default (#676) | Print which tool was used, and fail if it lacks a needed part |
 
@@ -144,6 +142,7 @@ The rule about quoting reserved words in database queries does not apply to Meed
 | Picture-shape signals and black bars | Core | #137, #153 |
 | HDR measuring and Dolby Vision rules | Core, once tried on real films | None found |
 | MP4 index and chapter writing | Core, later. Large and delicate; move it with all its tests | None found |
+| MP4 playing-order layout and repair (section F, 1 to 3) | Core, later, with all its tests | None found |
 | Disc reading | Core, later, after a real-disc test. MeedyaConverter has its own readers | None found |
 | Windows, wording and option layouts | Each app. Copy the pattern, not the code, outside Swift | None |
 | Queue, notifications, Dock and Finder features | Each app | None |
@@ -153,35 +152,69 @@ The rule about quoting reserved words in database queries does not apply to Meed
 ### MeedyaSuite-core (shared Rust library)
 - **Reuse:** the table above. Start with the subtitle writer, then the naming rules.
 - **Watch:** it is public. Its own rules for saving safely are newer and stricter than ours in places, so treat them as the starting point.
+- **New (section F):** MP4 playing-order layout (1, 3), AAC speaker loss (4, 5), large uncompressed sound (6, 7), checks that find nothing (10), public-repository settings (18).
 
 ### MeedyaConverter (Swift converter for video, sound and subtitles)
 - **Reuse:** the loss list, fingerprint checks for copied tracks, the option order (D-518), plain library names, and the one-window join review.
 - **Takes over from Muxer:** HLG to Dolby Vision 8.1 and Dolby Vision profile 5, which need re-encoding (D-550, D-551). Its engine already has HLG-to-Dolby-Vision code; compare the two before adding more. Profile 5 also needs libplacebo in FFmpeg (#711).
 - **Watch:** MeedyaConverter has its own disc, HDR and lookup code. Choose one version of each, rather than keeping two. It has a preservation plan (its #551) that these lessons fit into.
+- **New (section F):** layout and repair (1 to 3), AAC (4, 5), sound storage and choices (6 to 9), refusals, worker contract, logs and join levels (12 to 15), public repository and code scan (18, 20).
 
 ### MeedyaPlayer (Mac player; design documents only so far)
 - **Reuse:** the subtitle file names, so it finds `Film.en.srt` and `Film.en.2.srt` beside a film; chapter pictures; and the ready-made seek previews from a library package.
 - **Watch:** a joined MP4 may hide a few pictures at the start, and the player must respect that (D-042, its #40). MKV may need more than Apple's own playback software.
+- **New (section F):** files laid out in playing order (1; cope with the old layout too), hidden sound (9), logs (14), code scan (20).
 
 ### MeedyaManager (renames and organises media libraries)
 - **Reuse:** plain picture names, subtitle names, the "is this ours?" rule and the "(not published)" folder. Move every subtitle that belongs to a film with it, and keep `.idx` and `.sub` pairs together.
 - **Watch:** never put the video's name in front of `poster.jpg` or `folder.jpg` when renaming. In a folder holding several titles, plain pictures belong to no single one. Treat `.meedyameta` as a companion file (its #277).
+- **New (section F):** layout and repair (1, 2), hidden sound (9), empty checks (10), replacing on network drives (11), one list of refusals and logs (12, 14).
 
 ### NetPLAYERapp (streaming service: PHP server, web app first, device apps later)
 - **Reuse:** MP4 files with the index first, which start sooner over a network; seek-preview pictures; one language tag standard; and the loss list idea for any converted copy.
 - **Watch:** the desktop screens do not carry over. Its server runs on shared hosting, so do long media work elsewhere. Database quoting rules apply here.
+- **New (section F):** layout (1; check files already uploaded), AAC (4, 5), empty checks (10), workflows that fail to start (19).
 
 ### MeedyaDL (downloader for music and video; Rust and web technology)
 - **Reuse:** checking a finished download against what was expected, safe publishing, the option order, and plain names for music-video pictures.
 - **Watch:** its audience differs. Album folders follow music players' rules, so do not apply the film names to them without a decision. Our never-reset build number came from MeedyaDL.
+- **New (section F):** 1, 2, 4, 5, 9, 10, 11, 13, 14 and 18.
 
 ### MeedyaSubtitler (subtitle editor; planning stage)
-- **Reuse:** the subtitle writer, the text-reading lessons already in its #26, the correction table and the sing-along work (its #19).
+- **Reuse:** the subtitle writer, the text-reading lessons already in its #26, the correction table and the sing-along work (its #19). MeedyaMuxer does not currently save its sing-along text files (found by reading the code; see section F, 16).
 - **Watch:** MeedyaMuxer no longer saves its reading drafts or review files (D-554). MeedyaSubtitler must open the original `.sup` or `.idx` and `.sub` files and read them itself. "Forced" and "SDH" are not in the file names, so ask the person or read the video.
+- **New (section F):** subtitles stored at the end of MP4 files (1), sing-along files lost with a working folder (16), guide sentences (17), public-repository settings (18).
 
 ### Supporting repositories
 - **FFmpeg-complete and MeedyaSuite-tools:** list every part, its version and its licence with each release (D-507). Libplacebo is the next part wanted (#711).
 - **MeedyaDB, MusoViz and the MeedyaDL Docker wrapper:** only the ways of working in part B apply today.
+
+## F. New since 26 December 2026
+
+All of these are **Test builds**, and none has been tried on real players unless it says so.
+
+| # | Lesson | Where | For | Why |
+|---|---|---|---|---|
+| 1 | **Index first is not enough.** Subtitles, captions and chapters stored in one block at the end of an MP4 make a player jump there for nearly every line. Store every track in playing order. A 100-second clip over a simulated 100 Mbit/s link: 168 requests and 5.5 s before, 1 request and 1.7 s after | D-594, #747 | Core, Converter, DL, NetPLAYERapp, Player, Manager | They make or serve MP4 files |
+| 2 | **Offer a repair for existing files.** Check many files, say which need it, rewrite only the layout, compare every packet, then swap | D-596, D-600, #749 | Manager, DL, Converter | Libraries already hold such files |
+| 3 | **Re-ordering traps.** Take a sound sample's size from the sound description, not the raw table. Do not drop large blocks of data that nothing points to. Treat uncompressed sound in chunks (one hour: 22.6 s and 9.2 GB of memory, then 1.4 s and 61 MB). Leave trimmed uncompressed sound in its old order and say so | D-597, D-601, D-602, D-604, D-605, D-608 | Core, Converter | Whoever writes MP4 code will meet these |
+| 4 | **Apple's AAC encoder can leave speakers silent and still report success**: quad, 4.0, 6.0, hexagonal, 6.1 and octagonal. Use FFmpeg's own encoder there, and choose after any mix-down, not from the source | D-593, D-595, D-599, #748 | Core, Converter, DL, NetPLAYERapp | They make AAC |
+| 5 | **Test each speaker, not only the result code.** Encode a tone in each channel, decode it and measure it | `tests/test_aac_apple_lossy_layouts.py` | Core, Converter, DL, NetPLAYERapp | This is how number 4 was proved |
+| 6 | **Large uncompressed sound can be stored as ALAC (MP4, MOV) or FLAC (MKV)** with the same samples at less size. Each format names only some speaker layouts. Keep it uncompressed when the label would be wrong, when an editor's trim is stored in the file, or when floating-point sound goes over full scale | D-603, D-611 to D-613 | Core, Converter | Every converter faces this choice |
+| 7 | **MKV cannot say where the speakers of uncompressed sound are.** Carry the stated layout beside the file, put it back after every temporary copy, and refuse only what cannot be known | D-582 to D-589, D-591, D-592 | Core, Converter | Otherwise speakers swap or go silent |
+| 8 | **Never offer a choice that always fails.** Test every offered choice against the real job | D-587, D-588 | Converter, all apps | Wasted waits lose trust |
+| 9 | **Trimmed sound may still be in the file.** In MP4 and MOV an editor may only hide the cut part. Tell the person before they share it; it is a privacy matter | D-614, #756 | Converter, Player, Manager, DL | People share files they think are cut |
+| 10 | **A check that finds nothing to check must fail.** Ours passed when the tool listed no tracks | D-610 | All | Silent false passes |
+| 11 | **Replacing a file on a network drive:** set the original aside under a name that says what it is, put the new one in place, read it back, and only then remove the original. After any error look at the drive; do not assume. Skip files with two names (hard links) and cloud files that are not downloaded | D-606, D-609, #750, #754 | Manager, DL | Connections drop half-way |
+| 12 | **Find every reason a job would be refused at the start, in one list,** using the same code the job uses | D-566 | Converter, Manager | No more one failure at a time |
+| 13 | **A contract test between the app and its worker:** feed the worker's real lines to the app's reader | D-570, `tests/test_worker_app_contract.py` | Converter, DL, all with a helper program | A changed word broke the window silently |
+| 14 | **A log people can use:** version and settings at the top, each line once, the result at the end, and the failure reason also in the status line | D-560, D-561, D-575 | All apps | Support without screenshots |
+| 15 | **When clips are matched, carry the dialogue level of the longest one,** or the converted part plays louder or quieter | D-567 | Converter | Level jumps at the joins |
+| 16 | **Working files and results are different things.** We stopped saving a working folder (right) and also lost the sing-along text files kept in it (not noticed; found later by reading the code) | D-554 | All | List what each folder gives the person before removing it |
+| 17 | **Do not write a guide sentence nobody measured.** Ours said hidden sound was always kept; it is not | D-613, D-614 | All | Guide text needs evidence too |
+| 18 | **Going public changes the to-do list.** Private vulnerability reporting, secret scanning, push protection and branch rules may not switch themselves on. Check each one | GitHub repository settings | Core, Converter, DL, Subtitler, tools | A public repository needs them |
+| 19 | **A workflow can fail before it starts,** and then no check turns red. Look at the run list after merging | #765 | Every repository using the same backport workflow | Updates silently stop arriving |
+| 20 | **A local code scan can pass having read almost nothing.** Count the files it read. CodeQL's Swift reader is Intel-only on macOS 27, so rely on GitHub's run | `docs/security-automation.md` | Converter, Player, Manager where they use Swift | False comfort |
 
 ## Posted to sibling projects (26 December 2026)
 
@@ -197,4 +230,4 @@ Each repository got a note at `docs/notes/learnings-from-meedyamuxer.md` on bran
 | MWBMPartners/MeedyaDL | #1639 | none planned |
 | MeedyaSuite/MeedyaSubtitler | #28 | #19, #26 |
 
-Issue links are `https://github.com/<repository>/issues/<number>`. Public repositories (Core, Converter, DL, Subtitler) got a version with no mention of the private Plus copy, disc decryption, real titles or signing details.
+Issue links are `https://github.com/<repository>/issues/<number>`. Public repositories (Core, Converter, DL, Subtitler) got a version written for public reading.
