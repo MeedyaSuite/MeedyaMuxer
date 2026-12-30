@@ -8,7 +8,7 @@ Updated 30 December 2026.
 - The apps are in the main checkout's `build/test/`. Same app code as builds 113 and 114.
 - Build 115 carries the guide as it was before the documentation sweep of 30 December; the corrected guide and in-app text need build 116.
 - Newest published build: 88 (0.36.1, pre-release on `alpha`).
-- Full test suite on this code: <COORDINATOR: result, number of tests, failures, date>.
+- Full test suite on this code: passed, 5,865 tests, 0 failures, 5 skipped (30 December 2026).
 
 ## Not checked (nobody has done these)
 - Playing on Plex, Jellyfin, a television, QuickTime or Apple TV; a real network drive; a real disc; real HDR10+ or Dolby Vision films.
