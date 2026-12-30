@@ -16,6 +16,7 @@ sys.path.insert(0, str(ROOT / 'src' / 'engine'))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import singalong_fixtures as fx
 import singalong_step
+import test_singalong_fallback as fallback
 
 BUILD = (ROOT / 'BuildApp.command').read_text(encoding='utf-8')
 PICTURES = (ROOT / 'src' / 'apple' / 'ChapterPictures.swift').read_text(encoding='utf-8')
@@ -64,6 +65,84 @@ class SingAlongWiring(unittest.TestCase):
             self.assertEqual(said, [])
             # Only the compiled pixel reader was added to the folder.
             self.assertEqual(sorted(p.name for p in folder.iterdir()), sorted(before + ['pgs-states']))
+
+
+# Real jobs: the sing-along files end up beside the film, under its name (#768). Needs a Mac with clang, swiftc and ffmpeg.
+@unittest.skipUnless(fallback.READY, 'needs macOS with xcrun, clang and ffmpeg')
+class SingAlongFilesBesideTheFilm(unittest.TestCase):
+    ENDINGS = ('und.singalong.ass', 'und.singalong.vtt', 'und.singalong.ttml', 'und.singalong.json', 'und.singalong-notes.md')
+
+    @classmethod
+    def setUpClass(cls):
+        import remux_helper
+        cls.worker = remux_helper
+        cls.folder = tempfile.TemporaryDirectory()
+        cls.source = fallback.make_source(Path(cls.folder.name))
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.folder.cleanup()
+
+    # A new empty output folder for one job.
+    def out_folder(self, name):
+        path = Path(self.folder.name) / name
+        path.mkdir()
+        return path
+
+    def test_a_plain_mp4_job_saves_every_file(self):
+        out = self.out_folder('mp4')
+        status, text = fallback.run_job(self.worker, self.source, out / 'Film.mp4', [])
+        self.assertEqual(status, 0, text[-1500:])
+        names = sorted(p.name for p in out.iterdir())
+        for ending in self.ENDINGS:
+            self.assertIn('Film.' + ending, names, text[-1500:])
+        self.assertTrue((out / 'Film.und.sup').is_file())
+        self.assertFalse(any('03.' in name or 'ocr' in name for name in names))
+
+    def test_an_mkv_job_saves_the_text_files_and_no_picture_copy(self):
+        out = self.out_folder('mkv')
+        status, text = fallback.run_job(self.worker, self.source, out / 'Film.mkv', [])
+        self.assertEqual(status, 0, text[-1500:])
+        names = sorted(p.name for p in out.iterdir())
+        self.assertEqual(names, sorted(['Film.mkv'] + ['Film.' + ending for ending in self.ENDINGS]), text[-1500:])
+
+    # A library package (the job that tags and adds sidecars) carries the files through to their final names too.
+    def test_a_package_job_saves_the_text_files(self):
+        out = self.out_folder('package')
+        status, text = fallback.run_job(self.worker, self.source, out / 'Film.mkv', [], package=True)
+        self.assertEqual(status, 0, text[-1500:])
+        names = [p.name for p in out.iterdir()]
+        for ending in self.ENDINGS:
+            self.assertIn('Film.' + ending, names, text[-1500:])
+
+    # If the text files cannot be placed after the film is made, the film is kept and the Run Log names them.
+    def test_a_failure_to_place_the_files_keeps_the_film(self):
+        out = self.out_folder('failed')
+
+        def refuse(*args, **kwargs):
+            raise OSError('no room')
+        status, text = fallback.run_job(self.worker, self.source, out / 'Film.mkv', [(self.worker.subtitle_files, 'publish', {'side_effect': refuse})])
+        self.assertEqual(status, 0, text[-1500:])
+        self.assertEqual([p.name for p in out.iterdir()], ['Film.mkv'])
+        self.assertIn('these sing-along text files were not', text)
+        self.assertIn('Film.und.singalong.ass', text)
+
+    # A person's different file under one of our names stops the job before the main remux, so no film is made.
+    def test_a_taken_name_stops_the_job_before_the_remux(self):
+        for kind in ('mp4', 'mkv'):
+            out = self.out_folder('taken-' + kind)
+            (out / 'Film.und.singalong.ass').write_bytes(b'person')
+            reached = []
+
+            def remux(*args, **kwargs):
+                reached.append(True)
+                raise AssertionError('the main remux was reached')
+            status, text = fallback.run_job(self.worker, self.source, out / ('Film.' + kind), [(self.worker, 'remux', {'side_effect': remux})])
+            self.assertEqual(reached, [], text[-1500:])
+            self.assertNotEqual(status, 0)
+            self.assertIn('Film.und.singalong.ass already exists', text)
+            self.assertEqual(sorted(p.name for p in out.iterdir()), ['Film.und.singalong.ass'])
+            self.assertEqual((out / 'Film.und.singalong.ass').read_bytes(), b'person')
 
 
 if __name__ == '__main__':

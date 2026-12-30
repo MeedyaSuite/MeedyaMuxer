@@ -12889,6 +12889,16 @@ def check_subtitle_names_early(source, before, pgs_tracks, text_sidecars, destin
 subtitle_files.same_content = same_subtitle_file
 
 
+# Stop a job before its long work when a different file already sits where one of its sing-along files would be saved (#768, D-617).
+# Inputs: the working folder, its manifest entries (which list 'singalong_files') and the video's final path. Raises RuntimeError with
+# the same wording as check_subtitle_names_early. The final publish still checks every name, so this is only the early answer.
+def refuse_taken_singalong_names(folder, entries, destination):
+    planned = subtitle_files.plan(folder, destination.name, entries=entries)
+    clash = [name for name in subtitle_files.taken(planned, destination.parent) if '.singalong' in name]
+    if clash:
+        raise RuntimeError(f'{clash[0]} already exists beside the chosen name and is a different subtitle. Nothing was saved. Choose another name or move that file.')
+
+
 # Publish verified bitmap companions alongside media and roll back newly staged artifacts on failure.
 # Move the verified original subtitle files and the media file to their final place together, undoing the move on failure (D-554).
 # Inputs: media is the finished file, destination its final path, sidecars the working folder of companion files. Output: none.
@@ -25267,6 +25277,10 @@ def run_native_job(job, batch=False, nested=False):
                     PICTURE_TEXT_RESULT['reader_failed'] = str(error)
                     # Tell the user the originals are kept.
                     progress(f'Bitmap OCR could not finish. The original bitmap sidecars will be kept. {error}')
+                # A different file under a sing-along name stops the job now (#768). A package is not stopped here: its final publish
+                # numbers our files and keeps both (D-556). Outside the "try" above, which would hide the refusal.
+                if not job.get('package'):
+                    refuse_taken_singalong_names(ocr, manifest, destination)
                 # Each manifest entry.
                 for entry in manifest:
                     # A sing-along track has its own text files; its picture original is always kept beside them (D-445).
@@ -25329,7 +25343,10 @@ def run_native_job(job, batch=False, nested=False):
             # How many picture subtitle tracks became text (a disc save reads this, D-547).
             PICTURE_TEXT_RESULT['texts'] = len(drafts) + len(singalong_text)
             # MKV (D-447): with the setting on, an animated sing-along PGS track also gets a text track (ASS, with the disc colours and
-            # every colour change) beside its untouched picture original. Only the ASS goes into the file: an MKV job has no sidecar folder.
+            # every colour change) beside its untouched picture original. The ASS goes into the file, and every sing-along text file is
+            # also saved beside the film (D-617). The picture original is already inside the MKV, so it is not copied out.
+            # The entries that gave sing-along files, and the folder they were made in.
+            singalong_entries, exported_folder = [], None
             if not quicktime and include and bitmap and singalong_step.enabled(os.environ, singalong_step.MKV_ENV):
                 # Only Blu-ray picture subtitles can be sing-along tracks.
                 pgs_streams = [s for s in bitmap if s.get('codec_name') == 'hdmv_pgs_subtitle']
@@ -25348,18 +25365,30 @@ def run_native_job(job, batch=False, nested=False):
                                                            entry.get('language'), extension, progress, Path(__file__).resolve().parent)
                             # A sing-along track: its ASS is added next to the original.
                             if found:
-                                # The ASS file for the main run.
-                                singalong_text[entry['source_stream_index']] = {'ass': found['ass']}
-                                # Say what was made, in plain words.
-                                progress(f'Bitmap track {entry["source_stream_index"] + 1} is a sing-along track: a text track (ASS) with the disc '
-                                         f'colours and every colour change is added beside the picture original ({found["cues"]} lines, '
-                                         f'{found["review"]} listed as colours not recovered).')
+                                # The text files to save beside the film.
+                                entry['singalong_files'] = found['files']
+                                singalong_entries.append(entry)
+                                # An ASS file with no line in it (nothing could be read) cannot be checked in the MKV, so it is not added.
+                                if 'Dialogue:' in found['ass'].read_text(encoding='utf-8'):
+                                    # The ASS file for the main run.
+                                    singalong_text[entry['source_stream_index']] = {'ass': found['ass']}
+                                    # Say what was made, in plain words.
+                                    progress(f'Bitmap track {entry["source_stream_index"] + 1} is a sing-along track: a text track (ASS) with the '
+                                             f'disc colours and every colour change is added beside the picture original ({found["cues"]} lines, '
+                                             f'{found["review"]} listed as colours not recovered).')
+                                else:
+                                    progress(f'Bitmap track {entry["source_stream_index"] + 1} is a sing-along track, but none of its lines '
+                                             'could be read, so no text track is added. Its text files and the picture original are kept.')
                     # Any failure (a helper that could not run or timed out, a damaged file, a bad number): nothing is added.
                     except Exception as error:
                         # Say so; nothing is added.
-                        progress(f'The sing-along text could not be made ({error}). The picture subtitle tracks are copied unchanged.')
+                        progress(f'The sing-along text could not be made ({error}). No sing-along text files are saved, and the picture '
+                                 'subtitle tracks are copied unchanged.')
                         # Forget any partial result.
-                        singalong_text = {}
+                        singalong_text, singalong_entries = {}, []
+                    # A different file under one of the names stops the job now (#768); outside the "except" above, which would hide it.
+                    if singalong_entries and not job.get('package'):
+                        refuse_taken_singalong_names(exported_folder, singalong_entries, destination)
             # Whether any text subtitle (or draft) exists.
             has_text = bool(drafts) or any(s.get('codec_name') in {'subrip', 'ass', 'ssa', 'mov_text'} for s in subtitles)
             # CEA formats to make, only if there is text.
@@ -25459,6 +25488,24 @@ def run_native_job(job, batch=False, nested=False):
                             if afd.enabled() and not overwrite else None)
             # The remux is over: 90 percent of the bar for a plain remux (as before), 60 percent where a package follows.
             fraction(0.60 if package else 0.9)
+            # MKV sing-along files (D-617): only they and a manifest listing them go on. A working-file job (package, trim or replace)
+            # gets them in the "<name>.subtitles" folder, which the later steps publish; a plain job publishes them now.
+            if singalong_entries:
+                text_folder = target.with_name(target.name + '.subtitles') if target != destination else stage / 'singalong-text'
+                text_folder.mkdir(exist_ok=True)
+                entries = subtitle_files.manifest_entries(text_folder) + singalong_entries
+                for entry in singalong_entries:
+                    for name in entry['singalong_files']:
+                        shutil.copy2(exported_folder / name, text_folder / name)
+                (text_folder / 'manifest.json').write_text(json.dumps(entries, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
+                if target == destination:
+                    # The film is already in place, so a failure here keeps it and says which files are missing.
+                    try:
+                        with job_control.unstoppable():
+                            subtitle_files.publish(text_folder, destination, library.publish_file)
+                    except (OSError, RuntimeError) as error:
+                        missing = ', '.join(final for _, final in subtitle_files.plan(text_folder, destination.name))
+                        progress(f'The film was saved, but these sing-along text files were not: {missing}. {error}')
             # Read the chapter pictures an MKV or similar output cannot hold, while the source still exists, if the job's sidecar
             # setting wants a .meedyameta file (D-249, D-256). A source that cannot be read gives no plan and no pictures.
             # The original's black-bar notes (spec 13.6) follow the picture into the output: whole, or moved for a trim. Notes that

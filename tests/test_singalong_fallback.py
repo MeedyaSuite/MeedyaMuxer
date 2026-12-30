@@ -41,10 +41,11 @@ def make_source(folder):
 
 
 # Run one job through the worker with the sing-along step on. Output: (exit status, the printed text, the destination path).
-def run_job(worker, source, destination, patches):
+def run_job(worker, source, destination, patches, **changes):
     """Run run_native_job with the given patches and return (status, text)."""
     job = {'source': str(source), 'destination': str(destination), 'subtitles': True, 'aac': False, 'audio_changes': False, 'titles': '', 'package': False,
            'overwrite': False, 'lookup': False, 'trickplay': False, 'catalog_artwork': False, 'cea_formats': [], 'hdr_streams': []}
+    job.update(changes)
     printed, status = io.StringIO(), 0
     with patch.dict(os.environ, {'MEEDYA_SINGALONG_TEXT': '1'}), patch('sys.stdout', printed), patch('sys.stderr', printed), \
             patch.object(worker, 'check_dependencies', return_value=True):
