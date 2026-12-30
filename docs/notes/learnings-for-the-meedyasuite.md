@@ -1,6 +1,6 @@
 # What the other MeedyaSuite products can reuse from MeedyaMuxer
 
-Updated 30 December 2026, from `wip` (internal test build 115). First written 26 December 2026. What is new since then is in section F.
+Updated 30 December 2026, from `wip`. First written 26 December 2026. What is new since then is in section F. **The library file names changed on 30 December (D-616): the plain names passed on earlier are withdrawn.**
 
 MeedyaMuxer is the proof of concept for the suite, so what it learns is passed on (D-306). Work that reads, writes or converts sound, picture and subtitles is built once in MeedyaSuite-core where possible (D-307). "D-" numbers are MeedyaMuxer decisions, listed in `docs/decisions/README.md`. Code paths are in this repository; "engine" means `src/engine/` (the Python program that does the media work) and "app" means `src/apple/` (the Mac app).
 
@@ -55,7 +55,7 @@ Neither mark means that a person has tried it. Across the suite, take these as *
 |---|---|---|---|
 | Read unprotected DVD and Blu-ray folders and images: titles, angles, versions, scenes | D-469, D-478 to D-484 | engine `disc_dvd.py`, `disc_bluray.py`, `disc_save.py` | Test builds |
 | Read picture subtitles (PGS from Blu-ray, VobSub from DVD) into text, with a small table of proven corrections | D-300, D-391, D-446 | app `pgs_ocr.swift`; engine `ocr_corrections.py` | Published; keeping colour is Test builds |
-| Turn animated sing-along subtitles into timed text with their colours | D-445 to D-452 | engine `singalong.py`, `pgs_states.c` | Test builds |
+| Turn animated sing-along subtitles into timed text with their colours | D-445 to D-452, D-617 | engine `singalong.py`, `pgs_states.c` | Test builds |
 | One subtitle writer for SRT, WebVTT, TTML, ASS and MP4 text, with no ties to the app | D-449 | engine `subtitle_writer/` | Test builds |
 | DVD subtitles: MP4 keeps the pictures and adds text; MOV adds text and saves the pictures beside the film | D-547 | engine `remux_helper.py` (`run_disc_save_job`) | Test builds |
 | **Original subtitle files beside the video:** `<video name>.<language>.<ending>`, such as `Film.en.sup`; the second of one language is `Film.en.2.sup` | D-554 to D-557 | engine `subtitle_files.py`, `library_metadata.py` | Test builds |
@@ -64,8 +64,8 @@ Neither mark means that a person has tried it. Across the suite, take these as *
 
 | Feature | Decision | Code | State |
 |---|---|---|---|
-| **Plain library names:** `poster.jpg`, `folder.jpg`, `fanart.jpg`, `backdrop.jpg`, `landscape.jpg`, `manifest.json`, `movie.nfo`, never with the video's name in front | D-553, D-559 | engine `library_metadata.py` | Test builds |
-| A library package: tagged film, pictures, `.nfo` details file, `manifest.json` (the list of files made) and seek-preview pictures ("trickplay") | D-259, D-375, D-376 | engine `library_metadata.py`, `trickplay.py` | Published |
+| **Library names with the video's name in front:** `<name>-poster`, `<name>-fanart`, `<name>-clearlogo`, `<name>-thumb` (episode), `<name>.nfo`, `<name>.manifest.json`; see section F, 21 to 23 | D-616 | engine `library_metadata.py`, `tests/test_library_names.py` | On `wip`, newer than build 115 |
+| A library package: tagged film, pictures, `.nfo` details file, `<name>.manifest.json` (the list of files made) and seek-preview pictures ("trickplay") | D-259, D-375, D-376 | engine `library_metadata.py`, `trickplay.py` | Published |
 | Look up films and TV in several catalogues; apply a match silently only when it is clearly right, otherwise ask | D-213 to D-217 | engine `catalog_lookup.py` | Published |
 | The same by hand in one window | D-537 | app `LookUpWindow.swift`, `LookUpSession.swift` | Test builds |
 | MusicBrainz lookups for music and concerts | D-242 to D-246 | engine `music_catalog.py` | Published |
@@ -98,7 +98,7 @@ Neither mark means that a person has tried it. Across the suite, take these as *
 7. **One order for every option (D-518):** the choice for this file, then Settings, then the built-in default. A privacy permission is the exception: Settings is then a limit that one file cannot override (D-548).
 8. **Shared layout for option lists.** One set of measurements lines up every tick, label and note, and columns are added as the window widens (`OptionLayout` and `OptionGrid` in app `OptionColumns.swift`).
 9. **Publish in one safe step (D-395, D-399).** Keep the old files aside until everything has worked, then move them to the Trash last. If publishing fails, keep the finished work in a folder named "(not published)".
-10. **Replace a file only when it is provably ours (D-555, D-556).** Proof is a manifest that names this video, or a folder with no manifest and no other video. An `.nfo` or a similar file name proves nothing. In doubt, keep both and say so.
+10. **Replace a file only when it is provably ours (D-555, D-556, D-619).** Being listed in an earlier list of files made is not proof; keep a checksum of each file and check it still matches (section F, 24). An `.nfo` or a similar file name proves nothing. In doubt, keep both and say so.
 11. **Refuse early.** Find name clashes and lack of space before the long copy starts (D-142, D-555).
 12. **Send one grouped pull request for dependency updates** per target (D-406).
 13. **Tag blocked work** `blocked: no decoder or encoder` or `blocked: licence or patent`, in every project (D-308).
@@ -134,7 +134,7 @@ The rule about quoting reserved words in database queries does not apply to Meed
 | Picture-subtitle clean-up and correction table | Core. Reading the letters stays in each app, because it uses Apple Vision | #142 |
 | Packet fingerprint comparison | Core, beside its existing file check (`docs/checking.md` there), which does not say it compares with an original | #142 |
 | Safe publishing of new files | Core. It already has its own rules (its decisions 015 and 035 to 037). Compare the two sets; do not port ours over them | #125 |
-| Library names, subtitle names and "is this file ours?" | Core, so that every app makes and recognises the same names | #117 |
+| Library names, subtitle names and "is this file ours?" | Core, with the per-player names of section F, so that every app makes and recognises the same names | #117 |
 | Match ranking for lookups | Core, `meedya-providers` | #142 |
 | `.meedyameta` reader and writer | Core, using the shared examples in `tests/vectors/meedyameta/` | #140 |
 | Immersive sound tags and Auro-3D detection | Core | #136 |
@@ -153,22 +153,26 @@ The rule about quoting reserved words in database queries does not apply to Meed
 - **Reuse:** the table above. Start with the subtitle writer, then the naming rules.
 - **Watch:** it is public. Its own rules for saving safely are newer and stricter than ours in places, so treat them as the starting point.
 - **New (section F):** MP4 playing-order layout (1, 3), AAC speaker loss (4, 5), large uncompressed sound (6, 7), checks that find nothing (10), public-repository settings (18).
+- **New, file names and picture safety (section F):** 21 to 27.
 
 ### MeedyaConverter (Swift converter for video, sound and subtitles)
-- **Reuse:** the loss list, fingerprint checks for copied tracks, the option order (D-518), plain library names, and the one-window join review.
+- **Reuse:** the loss list, fingerprint checks for copied tracks, the option order (D-518), the per-player library names (section F, 21 to 23), and the one-window join review.
 - **Takes over from Muxer:** HLG to Dolby Vision 8.1 and Dolby Vision profile 5, which need re-encoding (D-550, D-551). Its engine already has HLG-to-Dolby-Vision code; compare the two before adding more. Profile 5 also needs libplacebo in FFmpeg (#711).
 - **Watch:** MeedyaConverter has its own disc, HDR and lookup code. Choose one version of each, rather than keeping two. It has a preservation plan (its #551) that these lessons fit into.
 - **New (section F):** layout and repair (1 to 3), AAC (4, 5), sound storage and choices (6 to 9), refusals, worker contract, logs and join levels (12 to 15), public repository and code scan (18, 20).
+- **New, file names and picture safety (section F):** 21, 25, 27.
 
 ### MeedyaPlayer (Mac player; design documents only so far)
 - **Reuse:** the subtitle file names, so it finds `Film.en.srt` and `Film.en.2.srt` beside a film; chapter pictures; and the ready-made seek previews from a library package.
 - **Watch:** a joined MP4 may hide a few pictures at the start, and the player must respect that (D-042, its #40). MKV may need more than Apple's own playback software.
 - **New (section F):** files laid out in playing order (1; cope with the old layout too), hidden sound (9), logs (14), code scan (20).
+- **New, file names and picture safety (section F):** 21, 22 and 27: find the pictures and sing-along files under these names.
 
 ### MeedyaManager (renames and organises media libraries)
-- **Reuse:** plain picture names, subtitle names, the "is this ours?" rule and the "(not published)" folder. Move every subtitle that belongs to a film with it, and keep `.idx` and `.sub` pairs together.
-- **Watch:** never put the video's name in front of `poster.jpg` or `folder.jpg` when renaming. In a folder holding several titles, plain pictures belong to no single one. Treat `.meedyameta` as a companion file (its #277).
+- **Reuse:** the per-player picture names (section F, 21 to 23), subtitle names, the "is this ours?" rule and the "(not published)" folder. Move every subtitle that belongs to a film with it, and keep `.idx` and `.sub` pairs together.
+- **Watch:** when renaming a film or episode, rename the files that carry its name with it, including pictures such as `<name>-poster.jpg`. Leave fixed names (`folder.jpg`, `Season01.jpg`, `season01-poster.jpg`, `.plexmatch`) as they are. Treat `.meedyameta` as a companion file (its #277).
 - **New (section F):** layout and repair (1, 2), hidden sound (9), empty checks (10), replacing on network drives (11), one list of refusals and logs (12, 14).
+- **New, file names and picture safety (section F):** 21 to 26.
 
 ### NetPLAYERapp (streaming service: PHP server, web app first, device apps later)
 - **Reuse:** MP4 files with the index first, which start sooner over a network; seek-preview pictures; one language tag standard; and the loss list idea for any converted copy.
@@ -176,14 +180,16 @@ The rule about quoting reserved words in database queries does not apply to Meed
 - **New (section F):** layout (1; check files already uploaded), AAC (4, 5), empty checks (10), workflows that fail to start (19).
 
 ### MeedyaDL (downloader for music and video; Rust and web technology)
-- **Reuse:** checking a finished download against what was expected, safe publishing, the option order, and plain names for music-video pictures.
+- **Reuse:** checking a finished download against what was expected, safe publishing, the option order, and for pictures beside music videos, the names each player documents (section F, 21).
 - **Watch:** its audience differs. Album folders follow music players' rules, so do not apply the film names to them without a decision. Our never-reset build number came from MeedyaDL.
 - **New (section F):** 1, 2, 4, 5, 9, 10, 11, 13, 14 and 18.
+- **New, file names and picture safety (section F):** 21 to 26.
 
 ### MeedyaSubtitler (subtitle editor; planning stage)
-- **Reuse:** the subtitle writer, the text-reading lessons already in its #26, the correction table and the sing-along work (its #19). MeedyaMuxer does not currently save its sing-along text files (found by reading the code; see section F, 16).
+- **Reuse:** the subtitle writer, the text-reading lessons already in its #26, the correction table and the sing-along work (its #19). The sing-along text files are saved beside the film again (section F, 27).
 - **Watch:** MeedyaMuxer no longer saves its reading drafts or review files (D-554). MeedyaSubtitler must open the original `.sup` or `.idx` and `.sub` files and read them itself. "Forced" and "SDH" are not in the file names, so ask the person or read the video.
 - **New (section F):** subtitles stored at the end of MP4 files (1), sing-along files lost with a working folder (16), guide sentences (17), public-repository settings (18).
+- **New, file names and picture safety (section F):** 27.
 
 ### Supporting repositories
 - **FFmpeg-complete and MeedyaSuite-tools:** list every part, its version and its licence with each release (D-507). Libplacebo is the next part wanted (#711).
@@ -191,7 +197,7 @@ The rule about quoting reserved words in database queries does not apply to Meed
 
 ## F. New since 26 December 2026
 
-All of these are **Test builds**, and none has been tried on real players unless it says so.
+Numbers 1 to 20 are **Test builds**. Numbers 21 to 27 are on `wip`, newer than internal build 115. None has been tried on real players unless it says so.
 
 | # | Lesson | Where | For | Why |
 |---|---|---|---|---|
@@ -210,11 +216,18 @@ All of these are **Test builds**, and none has been tried on real players unless
 | 13 | **A contract test between the app and its worker:** feed the worker's real lines to the app's reader | D-570, `tests/test_worker_app_contract.py` | Converter, DL, all with a helper program | A changed word broke the window silently |
 | 14 | **A log people can use:** version and settings at the top, each line once, the result at the end, and the failure reason also in the status line | D-560, D-561, D-575 | All apps | Support without screenshots |
 | 15 | **When clips are matched, carry the dialogue level of the longest one,** or the converted part plays louder or quieter | D-567 | Converter | Level jumps at the joins |
-| 16 | **Working files and results are different things.** We stopped saving a working folder (right) and also lost the sing-along text files kept in it (not noticed; found later by reading the code) | D-554 | All | List what each folder gives the person before removing it |
+| 16 | **Working files and results are different things.** We stopped saving a working folder (right) and also lost the sing-along text files kept in it (not noticed; found later by reading the code, and fixed by D-617) | D-554, D-617 | All | List what each folder gives the person before removing it |
 | 17 | **Do not write a guide sentence nobody measured.** Ours said hidden sound was always kept; it is not | D-613, D-614 | All | Guide text needs evidence too |
 | 18 | **Going public changes the to-do list.** Private vulnerability reporting, secret scanning, push protection and branch rules may not switch themselves on. Check each one | GitHub repository settings | Core, Converter, DL, Subtitler, tools | A public repository needs them |
 | 19 | **A workflow can fail before it starts,** and then no check turns red. Look at the run list after merging | #765 | Every repository using the same backport workflow | Updates silently stop arriving |
 | 20 | **A local code scan can pass having read almost nothing.** Count the files it read. CodeQL's Swift reader is Intel-only on macOS 27, so rely on GitHub's run | `docs/security-automation.md` | Converter, Player, Manager where they use Swift | False comfort |
+| 21 | **Name sidecar files the way each player documents.** Films: `<name>-poster.jpg`; episodes: `<name>-thumb.jpg` (Kodi, Jellyfin, Emby); the same picture again as `<name>.jpg` (Plex, Infuse), with a switch. `<name>-fanart`, `<name>-clearlogo`, `<name>.nfo`. Emby documents backgrounds only under plain names | D-616; documentation and source-code research, not tried in the players | Core, Manager, DL, Converter, Player | Plain `poster.jpg` in a shared folder belongs to no one title |
+| 22 | **One poster name does not suit every player, above all for seasons:** `Season01.jpg` in the season folder (Plex), `season01-poster.jpg` in the show folder (Kodi, Jellyfin, Emby), `<season folder name>-poster.jpg` in the show folder (Infuse). Write into the show folder only when it is clearly the show's, and replace nothing there. `folder.jpg` only in a folder of one title or one season | D-616 | Core, Manager, DL, Player | A player must look for all of them; a writer must not guess |
+| 23 | **`.plexmatch` has no prefix.** Plex does not read `<name>.plexmatch` | D-616 | Core, Manager, DL | We had written the unread name |
+| 24 | **A list of files made is not proof you made them.** Ours had also listed pictures it only kept. Record a checksum for each, and count a file as yours only while it matches | D-619 | All that replace or remove files | Otherwise a person's own picture is binned |
+| 25 | **Without a fresh lookup, never replace, rename or bin an existing picture; only add missing ones.** Three rounds of cleverer rules still found ways to bin a picture the person chose (owner's decision) | D-621 | Core, Manager, DL, Converter | Simple and safe beat clever |
+| 26 | **Even after a lookup, never replace a picture with a smaller one** | D-620 | Core, Manager, DL | Quality only goes down otherwise |
+| 27 | **Sing-along sidecar names:** `<name>.<language>[.N].singalong.` then `ass`, `vtt`, `ttml` or `json`; notes as `<name>.<language>[.N].singalong-notes.md`. A `.txt` with the video's name is read as a subtitle by Kodi and Infuse. Never replace a different subtitle file; a notes file never stops a job | D-617, D-619, #768 | Subtitler, Core, Converter, Player | Players list sidecars they recognise |
 
 ## Posted to sibling projects (26 December 2026)
 
