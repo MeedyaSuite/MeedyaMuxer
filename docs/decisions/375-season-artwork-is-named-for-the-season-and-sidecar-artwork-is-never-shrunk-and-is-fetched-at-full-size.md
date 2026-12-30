@@ -11,3 +11,4 @@
 **Supersedes:** none.
 **Superseded in part by:** [D-376](376-artwork-is-always-the-biggest-available-never-a-small-copy-it-is-embedded-too-and-a-new-lookup-replaces-earlier-sidecar-artwork.md) (the small-picture fall-back and "an existing season picture is kept").
 **Refined by:** D-553
+**Superseded in part by:** [D-616](616-library-files-take-the-videos-name-in-front-again-except-the-names-the-apps-fix-themselves.md)

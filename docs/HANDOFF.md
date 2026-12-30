@@ -8,7 +8,7 @@ Updated 30 December 2026.
 - The apps are in the main checkout's `build/test/`. Same app code as builds 113 and 114.
 - Build 115 carries the guide as it was before the documentation sweep of 30 December; the corrected guide and in-app text need build 116.
 - Newest published build: 88 (0.36.1, pre-release on `alpha`).
-- Full test suite on build 115's code, before the wording changes of 30 December: passed, 5,865 tests, 0 failures, 5 skipped. Not run since those changes.
+- Full test suite on build 115's code, before the wording changes of 30 December: passed, 5,865 tests, 0 failures, 5 skipped. Not run since those changes, or since the naming and sing-along changes.
 - Build 115's DMG is in `.claude/worktrees/b115-build-final/build/release/`.
 
 ## Not checked (nobody has done these)
@@ -18,7 +18,7 @@ Updated 30 December 2026.
 - The full list is #769.
 
 ## Next
-1. Sidecar file names (supersedes D-553) and saving all sing-along files (#768): being planned and built.
+1. Sidecar file names (D-616) and saving all sing-along files (D-617, #768): built and pushed, not yet reviewed. Run the full test suite and an independent review of them. Not tried in Plex, Jellyfin, Emby, Kodi or Infuse.
 2. Make build 116 with the corrected text.
 3. Codex review, starting with joins and uncompressed sound (D-560 to D-592), then the file layout and repair (D-594 to D-610).
 4. #765: the workflow that copies updates from `main` to the other branches does not start.

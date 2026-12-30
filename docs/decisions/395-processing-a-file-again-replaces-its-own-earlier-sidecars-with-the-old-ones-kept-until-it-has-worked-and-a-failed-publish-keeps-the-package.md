@@ -10,3 +10,4 @@
 **Refines:** [D-375](375-season-artwork-is-named-for-the-season-and-sidecar-artwork-is-never-shrunk-and-is-fetched-at-full-size.md), [D-376](376-artwork-is-always-the-biggest-available-never-a-small-copy-it-is-embedded-too-and-a-new-lookup-replaces-earlier-sidecar-artwork.md).
 **Refined by:** D-399
 **Refined by:** D-553
+**Refined by:** [D-616](616-library-files-take-the-videos-name-in-front-again-except-the-names-the-apps-fix-themselves.md)

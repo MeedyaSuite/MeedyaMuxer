@@ -30,3 +30,4 @@
 **Supersedes:** none.
 **Refines:** [D-445](445-the-sing-along-text-track-made-from-an-animated-pgs-track-keeps-the-original-colours-and-every-colour-swap.md), [D-446](446-colour-is-kept-when-any-bitmap-subtitle-format-is-read-into-text.md). The Brighten default is refined by D-448 and the package by D-449 (both recorded by the lead).
 **See also:** [D-450](450-a-sing-along-line-is-cut-in-two-only-when-the-new-picture-starts-afresh-not-when-a-bold-word-moves-its-edges.md) changes the edge rule and gives the corrected whole-track counts.
+**Refined by:** [D-617](617-every-sing-along-file-is-saved-beside-the-film.md)

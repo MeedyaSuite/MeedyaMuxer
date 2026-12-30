@@ -12,3 +12,5 @@
 **Refined by:** [D-556](556-a-subtitle-file-is-trashed-only-when-a-replacement-for-the-same-track-is-published-and-a-package-job-numbers-ours-instead-of-stopping.md) (a listed subtitle file is trashed only when a same-track replacement is published; a package job numbers ours instead of stopping).
 
 **Issue:** [#568](https://github.com/MeedyaSuite/MeedyaMuxer/issues/568)
+**Refined by:** [D-616](616-library-files-take-the-videos-name-in-front-again-except-the-names-the-apps-fix-themselves.md)
+**Refined by:** [D-617](617-every-sing-along-file-is-saved-beside-the-film.md)

@@ -12,3 +12,4 @@
 **Refined by:** [D-555](555-a-plain-library-file-is-this-titles-own-only-when-provable-subtitle-files-never-replace-a-persons-file-and-a-name-clash-stops-the-job-at-the-start.md)
 
 **Issue:** [#568](https://github.com/MeedyaSuite/MeedyaMuxer/issues/568)
+**Refined by:** [D-617](617-every-sing-along-file-is-saved-beside-the-film.md)

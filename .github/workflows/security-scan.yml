@@ -2,9 +2,9 @@
 #
 # WHY THIS EXISTS
 # ---------------
-# This repository is private on GitHub's Free plan, so GitHub's own code
-# scanning (CodeQL), secret scanning and branch rules are not available (see
-# docs/security-automation.md). These four jobs give most of that protection
+# These jobs were added while the repository was private on GitHub's Free plan,
+# without CodeQL, secret scanning or branch rules. It is public now (D-618); see
+# docs/security-automation.md for what is switched on. These four jobs give most of that protection
 # with free tools that run inside ordinary Actions minutes:
 #   * gitleaks  - looks for passwords, keys and tokens in the files and history
 #   * semgrep   - looks for risky patterns in the Python code and workflows

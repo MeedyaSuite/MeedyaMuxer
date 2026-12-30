@@ -11,3 +11,4 @@
 
 **Issue:** [#406](https://github.com/MeedyaSuite/MacRemuxHelper/issues/406)
 **Refined by:** D-553
+**Refined by:** [D-616](616-library-files-take-the-videos-name-in-front-again-except-the-names-the-apps-fix-themselves.md)

@@ -1,10 +1,10 @@
-# CodeQL: GitHub's own code scanner. SKIPPED while the repository is private.
+# CodeQL: GitHub's own code scanner. The repository is public (D-618), so it runs.
 #
 # WHY EVERY JOB HAS AN `if:` LINE
 # -------------------------------
 # CodeQL is free for public repositories only. On a private repository it needs
 # the paid GitHub Advanced Security add-on, and without it the upload step
-# fails and the run shows red. This repository is private on the Free plan, so
+# fails and the run shows red. So
 # each job below is skipped (it shows as "skipped", not as a failure) unless:
 #   * the repository has been made public, or
 #   * Advanced Security has been bought and the owner has set the repository

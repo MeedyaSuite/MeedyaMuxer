@@ -22,13 +22,14 @@ Version 0.38.0, internal test builds 89 to 115. Not published.
 
 - Sound, subtitles and chapters in MP4 and MOV files are stored in playing order.
 - Uncompressed sound of 24 bits and more is stored as ALAC or FLAC.
-- Library pictures use plain names.
+- Library pictures and lists of files have the video's name in front again, under the names Kodi, Jellyfin, Emby, Plex and Infuse look for. Season posters are saved where each of them looks. A switch in Settings, Catalogs, turns off the second copy for Plex and Infuse.
 - Original picture subtitles are saved beside the film, and there is no subtitle folder.
 - Replacing the original in the same format is now off by default. **Jobs queued in an older build keep the old choice** ([#715](https://github.com/MeedyaSuite/MeedyaMuxer/issues/715)).
 - The Run Log is at the bottom of each tab.
 
 ### Fixed
 
+- The sing-along text files are saved beside the film again.
 - Silent speakers in AAC copies of quad, 4.0, 6.0, hexagonal, 6.1 and octagonal sound.
 - Wrong or silent speakers in joins of uncompressed sound.
 - A single late chapter in MP4 and MOV.

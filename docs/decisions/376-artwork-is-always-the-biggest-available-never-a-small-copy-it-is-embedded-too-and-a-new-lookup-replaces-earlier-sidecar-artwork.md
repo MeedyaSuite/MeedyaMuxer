@@ -11,3 +11,4 @@
 **Supersedes:** none.
 **Refined by:** [D-380](380-an-old-picture-of-a-different-file-type-is-named-as-no-longer-used-and-never-deleted-applied-from-the-principles.md) (an old picture of a different file type is named as no longer used).
 **Refined by:** [D-381](381-an-mkv-gets-the-large-poster-as-its-attached-cover-and-a-cover-it-already-holds-is-swapped-for-it.md) (an MKV gets the cover too; an existing cover is swapped).
+**Refined by:** [D-616](616-library-files-take-the-videos-name-in-front-again-except-the-names-the-apps-fix-themselves.md)

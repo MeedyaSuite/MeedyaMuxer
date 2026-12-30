@@ -1,5 +1,7 @@
 # Run plan: known faults, exact joins and the format work (D-048)
 
+**Note (30 December 2026):** the repository is public (D-618). Where this plan calls it private, that was true when it was written.
+
 **Closed:** historical; open work is in GitHub issues.
 
 Status, 1 December 2026: the order of work for the autonomous run that D-048 describes. Written on Opus for builders on Sonnet or Haiku. Nothing below is built unless the package says so. P04 was redesigned after it was built (exact-starts E16); its rework, P04b, is built with open points (#122, #123). The designs live in [exact-starts.md](history/exact-starts.md) and [metadata-and-formats.md](history/metadata-and-formats.md); this file only orders and scopes the work. When the run ends, give this file one terminal line and move it to the history folder. **Changed after review R2 (1 December 2026):** MP4 and MOV joins move to the sound-led layout (exact-starts 4.12, E17); package P04c, next in the queue, replaces P04b's sound edits and level 3; items 1, 2 and 9 of section 2 are amended, and section 3 asks the owner for one viewing check.

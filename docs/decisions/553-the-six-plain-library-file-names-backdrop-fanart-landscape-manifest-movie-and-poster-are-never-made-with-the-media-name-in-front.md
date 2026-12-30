@@ -12,3 +12,4 @@
 **Refined by:** [D-555](555-a-plain-library-file-is-this-titles-own-only-when-provable-subtitle-files-never-replace-a-persons-file-and-a-name-clash-stops-the-job-at-the-start.md), [D-559](559-the-poster-alias-is-the-plain-folder-jpg-and-the-media-named-folder-and-poster-copies-are-no-longer-made.md) (adds `folder.jpg` as a seventh plain name and drops the `<name>.jpg` poster copy)
 
 **Issue:** [#568](https://github.com/MeedyaSuite/MeedyaMuxer/issues/568)
+**Superseded in part by:** [D-616](616-library-files-take-the-videos-name-in-front-again-except-the-names-the-apps-fix-themselves.md)
