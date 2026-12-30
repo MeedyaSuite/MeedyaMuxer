@@ -258,3 +258,13 @@ One comment with the new lessons (section F) on each issue above:
 - https://github.com/MeedyaSuite/MeedyaSubtitler/issues/28#issuecomment-8224575531
 
 The notes on branch `learnings-from-muxer` were updated too in MeedyaConverter, MeedyaDL, MeedyaManager, MeedyaPlayer and MeedyaSubtitler. Those in MeedyaSuite-core and NetPLAYERapp were not (no local working copy); their issue comments carry the new lessons.
+
+A second round the same day (the new file names and picture safety rules, section F 21 to 27), with the notes on `learnings-from-muxer` updated in the same five repositories:
+
+- https://github.com/MWBMPartners/MeedyaSuite-core/issues/160#issuecomment-8232164738
+- https://github.com/MWBMPartners/MeedyaConverter/issues/578#issuecomment-8232165158
+- https://github.com/MeedyaSuite/MeedyaPlayer/issues/48#issuecomment-8232165571
+- https://github.com/MWBMPartners/MeedyaManager/issues/309#issuecomment-8232165967
+- https://github.com/MWBMPartners/NetPLAYERapp/issues/243#issuecomment-8232166362
+- https://github.com/MWBMPartners/MeedyaDL/issues/1639#issuecomment-8232166775
+- https://github.com/MeedyaSuite/MeedyaSubtitler/issues/28#issuecomment-8232167135
