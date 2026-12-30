@@ -142,8 +142,8 @@ class SharedPlexMatchTests(unittest.TestCase):
         # The new episode line was appended.
         self.assertIn(b'ep: 2: Show S01E02.mkv\r\n', data)
 
-    # Scenario: an existing .plexmatch is for a different show. Expectation: it is left unchanged and this episode gets its own
-    # .plexmatch file. A failure means another show's hints are damaged.
+    # Scenario: an existing .plexmatch is for a different show. Expectation: it is left unchanged, and no prefixed hint file is made,
+    # because Plex reads only the exact name (D-616). A failure means another show's hints are damaged.
     def test_mismatched_header_leaves_existing_file_alone(self):
         # Another show's file.
         original = b'title: Other Show\nseason: 4\nep: 1: Other.mkv\n'
@@ -153,8 +153,8 @@ class SharedPlexMatchTests(unittest.TestCase):
         self.publish(self.out, 2)
         # The old file is untouched.
         self.assertEqual((self.out / '.plexmatch').read_bytes(), original)
-        # The episode's own hint file has its line.
-        self.assertIn('ep: 2: Show S01E02.mkv', (self.out / 'Show S01E02.plexmatch').read_text())
+        # No hint under another name.
+        self.assertEqual([p.name for p in self.out.iterdir() if p.name.endswith('.plexmatch')], ['.plexmatch'])
 
 
 # Helper that finds FFmpeg and builds generated clips (imported here because later classes need it).

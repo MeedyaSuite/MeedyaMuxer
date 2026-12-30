@@ -108,7 +108,7 @@ class MkvCoverEmbedTests(unittest.TestCase):
         # The Run Log says it was added.
         self.assertTrue(any('added' in line and 'cover picture' in line for line in self.notes), self.notes)
         # The sidecar poster is still written beside it.
-        self.assertEqual((packaged.parent / 'poster.jpg').read_bytes(), self.large)
+        self.assertEqual((packaged.parent / f'{packaged.stem}-poster.jpg').read_bytes(), self.large)
 
     # Scenario: the MKV already holds a small cover. A failure means the old one is kept, both are kept, or the swap is refused.
     def test_an_existing_cover_is_swapped_and_reported(self):
@@ -239,7 +239,7 @@ class MkvCoverEmbedTests(unittest.TestCase):
         # The package exists, without an embedded cover.
         self.assertEqual(attachments(packaged), {})
         # The sidecar poster is still saved beside the file.
-        self.assertEqual((packaged.parent / 'poster.jpg').read_bytes(), self.large)
+        self.assertEqual((packaged.parent / f'{packaged.stem}-poster.jpg').read_bytes(), self.large)
         # The Run Log says the poster was not put inside the file.
         self.assertTrue(any('not put inside the file' in line for line in self.notes), self.notes)
 
@@ -268,7 +268,7 @@ class MkvCoverEmbedTests(unittest.TestCase):
         # The file's own cover is still there, unchanged.
         self.assertEqual(attachments(output / self.source.name), {'cover.jpg': self.small})
         # The poster is still saved as a sidecar.
-        self.assertEqual((output / 'poster.jpg').read_bytes(), self.large)
+        self.assertEqual((output / f'{self.source.stem}-poster.jpg').read_bytes(), self.large)
 
     # Scenario (#560 item 1): the worker's check for a real swap. A failure means a loss could be hidden when no swap happened.
     def test_mkv_holds_new_cover_is_true_only_with_a_cover_attachment(self):

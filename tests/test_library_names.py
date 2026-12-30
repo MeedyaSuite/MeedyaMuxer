@@ -1,0 +1,315 @@
+# D-616: library files take the video's name in front, except the names the apps fix themselves (season posters, folder.jpg, .plexmatch).
+# Run with: PYTHONPATH=src/engine:src/apple:tests /usr/bin/python3 -B -m unittest test_library_names
+# Copyright © 2026 MWBM Partners. All rights reserved.
+"""Generated files only: no network and no real Trash are used."""
+# JSON for the staged manifest.
+import json
+# Path handles file locations.
+from pathlib import Path
+# shutil removes scratch folders.
+import shutil
+# struct builds picture headers.
+import struct
+# sys extends the import path.
+import sys
+# tempfile makes scratch folders.
+import tempfile
+# unittest is the test framework.
+import unittest
+
+# Make the application source and the test helpers importable.
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src' / 'engine'))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+# The library code under test.
+import library_metadata as library
+# Real-media helpers (skipped when the tools are missing).
+import picture_fixtures as pf
+import test_container_faults as base
+import remux_helper as worker
+
+# The media file used throughout, and its name without the ending.
+NAME = 'Film (2020).mp4'
+STEM = 'Film (2020)'
+
+
+# The start of a PNG of a given size: enough for the size to be read.
+def png(width, height, tag=b''):
+    return b'\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR' + struct.pack('>II', width, height) + tag
+
+
+# What a finished package would stage for a title: the pictures made from `art`, the NFO, the media and a manifest.
+def stage(root, tag, media=NAME, art=None, record=None, video_named=True, extra=()):
+    record = record or {'type': 'movie', 'title': 'Film'}
+    art = art if art is not None else {'poster.jpg': f'poster-{tag}'.encode(), 'fanart.jpg': f'fanart-{tag}'.encode()}
+    pictures = library.pictures_to_write(library.artwork_aliases(art), record, video_named)
+    folder = Path(tempfile.mkdtemp(dir=root))
+    for name, data in pictures.items():
+        (folder / name).write_bytes(data)
+    stem = Path(media).stem
+    (folder / f'{stem}.nfo').write_bytes(f'nfo-{tag}'.encode())
+    (folder / media).write_bytes(f'media-{tag}'.encode())
+    for name, data in extra:
+        (folder / name).write_bytes(data)
+    (folder / 'manifest.json').write_text(json.dumps({'media': media, 'metadata': record, 'artwork': sorted(pictures),
+                                                      'nfo_aliases': [f'{stem}.nfo']}))
+    return folder
+
+
+# A temporary root, a fake Trash and a publish helper.
+class Folders(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.root, ignore_errors=True)
+        self.out = self.folder('library')
+        self.trashed = []
+        self.notes = []
+
+    def folder(self, name):
+        path = self.root / name
+        path.mkdir(parents=True, exist_ok=True)
+        return path
+
+    def trash(self, path):
+        self.trashed.append(path.name)
+        path.unlink()
+
+    # Publish one staged title into a folder (the media name is removed first, as a real re-run does through the Trash).
+    def publish(self, tag, media=NAME, out=None, roles=(), **kwargs):
+        out = out or self.out
+        (out / media).unlink(missing_ok=True)
+        library.publish_flat_package(stage(self.root, tag, media, **kwargs), out, media, None, note=self.notes.append,
+                                     replace_roles=roles, trash=self.trash)
+
+    def names(self, out=None):
+        return sorted(path.name for path in (out or self.out).iterdir())
+
+    def manifest(self, stem=STEM, out=None):
+        return json.loads(((out or self.out) / f'{stem}.manifest.json').read_text())
+
+
+class NameRuleTests(unittest.TestCase):
+    def test_final_names(self):
+        for staged, final in (('poster.jpg', f'{STEM}-poster.jpg'), ('thumb.png', f'{STEM}-thumb.png'), ('videonamed.jpg', f'{STEM}.jpg'),
+                              ('clearlogo.png', f'{STEM}-clearlogo.png'), ('folder.jpg', 'folder.jpg'),
+                              ('season01-poster.jpg', 'season01-poster.jpg'), ('season-specials-poster.png', 'season-specials-poster.png'),
+                              (f'{STEM}-fanart.jpg', f'{STEM}-fanart.jpg')):
+            self.assertEqual(library.final_picture_name(staged, STEM), final)
+
+    def test_no_landscape_copy_of_the_fanart(self):
+        art = library.artwork_aliases({'poster.jpg': b'p', 'fanart.jpg': b'f'})
+        self.assertEqual(sorted(art), ['fanart.jpg', 'folder.jpg', 'poster.jpg'])
+        self.assertIn('landscape.jpg', library.artwork_aliases({'landscape.jpg': b'l'}))
+
+    def test_backdrop_and_logo_become_fanart_and_clearlogo(self):
+        self.assertEqual(sorted(library.artwork_aliases({'backdrop.jpg': b'b', 'logo.png': b'l'})), ['clearlogo.png', 'fanart.jpg'])
+        self.assertEqual(sorted(library.artwork_aliases({'backdrop.jpg': b'b', 'fanart.jpg': b'f'})), ['fanart.jpg'])
+
+    def test_episode_picture_shape(self):
+        record = {'type': 'episode', 'season': 1, 'episode': 2}
+        wide = library.pictures_to_write(library.artwork_aliases({'poster.png': png(1920, 1080)}), record, True)
+        self.assertEqual(sorted(wide), ['thumb.png', 'videonamed.png'])
+        for size in ((1000, 1500), (900, 900)):
+            tall = library.pictures_to_write(library.artwork_aliases({'poster.png': png(*size)}), record, True)
+            self.assertEqual(sorted(tall), ['folder.png', 'season01-poster.png'])
+        both = library.pictures_to_write(library.artwork_aliases({'poster.png': png(1920, 1080), 'season01-poster.jpg': b's'}), record, True)
+        self.assertEqual(both['folder.jpg'], b's')
+        self.assertEqual(sorted(both), ['folder.jpg', 'season01-poster.jpg', 'thumb.png', 'videonamed.png'])
+
+    def test_switch_off_leaves_out_the_copy_named_after_the_video(self):
+        art = library.artwork_aliases({'poster.jpg': b'p'})
+        self.assertNotIn('videonamed.jpg', library.pictures_to_write(art, {'type': 'movie'}, False))
+
+
+class FlatPublishTests(Folders):
+    def test_one_film(self):
+        self.publish('a')
+        self.assertEqual(self.names(), sorted([NAME, f'{STEM}.jpg', f'{STEM}-poster.jpg', f'{STEM}-fanart.jpg', 'folder.jpg',
+                                               f'{STEM}.nfo', f'{STEM}.manifest.json']))
+        self.assertEqual((self.out / f'{STEM}.jpg').read_bytes(), (self.out / f'{STEM}-poster.jpg').read_bytes())
+
+    def test_switch_off(self):
+        self.publish('a', video_named=False)
+        self.assertNotIn(f'{STEM}.jpg', self.names())
+
+    def test_two_versions_in_one_folder_have_two_full_sets(self):
+        out = self.folder('Film (2020)')
+        self.publish('a', 'Film (2020) - 1080p.mp4', out)
+        self.publish('b', 'Film (2020) - 2160p.mp4', out)
+        for version in ('1080p', '2160p'):
+            for end in ('-poster.jpg', '.jpg', '-fanart.jpg', '.manifest.json', '.nfo'):
+                self.assertIn(f'Film (2020) - {version}{end}', self.names(out))
+        self.assertIn('folder.jpg', self.names(out))
+        self.assertEqual(self.trashed, [])
+
+    def test_a_shared_folder_gets_no_folder_jpg(self):
+        (self.out / 'Other.mkv').write_bytes(b'x')
+        self.publish('a')
+        self.assertNotIn('folder.jpg', self.names())
+        self.assertNotIn('folder.jpg', self.manifest()['artwork'])
+
+    def test_a_season_folder_gets_the_season_poster_as_folder_jpg(self):
+        out = self.folder('Season 1')
+        (out / 'Show S01E01.mp4').write_bytes(b'x')
+        record = {'type': 'episode', 'season': 1, 'episode': 2, 'show': 'Show'}
+        self.publish('a', 'Show S01E02.mp4', out, record=record, art={'poster.png': png(1920, 1080), 'season01-poster.jpg': b'season'})
+        self.assertEqual((out / 'folder.jpg').read_bytes(), b'season')
+
+    def test_a_second_run_replaces_our_own_files(self):
+        self.publish('a')
+        self.publish('b')
+        self.assertEqual((self.out / f'{STEM}-poster.jpg').read_bytes(), b'poster-b')
+        self.assertIn(f'{STEM}-poster.jpg', self.trashed)
+        self.assertEqual(self.manifest()['media'], NAME)
+
+    def test_an_unlisted_picture_is_kept_without_a_lookup_and_not_listed(self):
+        (self.out / f'{STEM}-poster.jpg').write_bytes(b'theirs')
+        self.publish('a')
+        self.assertEqual((self.out / f'{STEM}-poster.jpg').read_bytes(), b'theirs')
+        self.assertNotIn(f'{STEM}-poster.jpg', self.manifest()['artwork'])
+        self.assertTrue(any('already in the folder' in line and f'{STEM}-poster.jpg' in line for line in self.notes), self.notes)
+        # A later run still treats it as theirs.
+        self.publish('b')
+        self.assertEqual((self.out / f'{STEM}-poster.jpg').read_bytes(), b'theirs')
+
+    def test_the_same_bytes_already_there_are_left_and_not_claimed(self):
+        (self.out / f'{STEM}-poster.jpg').write_bytes(b'poster-a')
+        self.publish('a')
+        self.assertEqual(self.trashed, [])
+        self.assertNotIn(f'{STEM}-poster.jpg', self.manifest()['artwork'])
+
+    def test_a_lookup_replaces_their_picture_only_when_not_smaller(self):
+        for theirs, ours, replaced in ((png(100, 100, b't'), png(200, 200), True), (png(300, 300, b't'), png(200, 200), False),
+                                       (b'unreadable', png(200, 200), False)):
+            self.trashed = []
+            out = self.folder(f'case-{len(theirs)}-{theirs[-1]}-{replaced}-{ours[-1]}-{theirs[16:20].hex()}')
+            (out / f'{STEM}-poster.png').write_bytes(theirs)
+            self.publish('a', out=out, roles=('poster',), art={'poster.png': ours})
+            self.assertEqual((out / f'{STEM}-poster.png').read_bytes(), ours if replaced else theirs)
+            self.assertEqual(f'{STEM}-poster.png' in self.trashed, replaced)
+
+    def test_their_folder_jpg_is_never_replaced_even_by_a_lookup(self):
+        (self.out / 'folder.png').write_bytes(png(10, 10, b'theirs'))
+        self.publish('a', roles=('poster',), art={'poster.png': png(2000, 3000)})
+        self.assertEqual((self.out / 'folder.png').read_bytes(), png(10, 10, b'theirs'))
+        self.assertNotIn('folder.png', self.trashed)
+
+    # The "Lion King" case: pictures other software made, which no manifest of ours lists, are never touched.
+    def test_unlisted_pictures_of_other_software_are_byte_for_byte_unchanged(self):
+        theirs = {f'{STEM}-{role}.{kind}': f'other {role}'.encode()
+                  for role, kind in (('backdrop', 'jpg'), ('landscape', 'jpg'), ('logo', 'png'), ('poster', 'jpg'))}
+        for name, data in theirs.items():
+            (self.out / name).write_bytes(data)
+        self.publish('a')
+        self.publish('b')
+        for name, data in theirs.items():
+            self.assertEqual((self.out / name).read_bytes(), data, name)
+            self.assertNotIn(name, self.trashed)
+
+    # The files builds 105 to 115 made, listed by the plain manifest, alone in the folder and replaced: to the Trash.
+    def test_old_plain_files_go_to_the_trash_when_ours_replaced_and_alone(self):
+        old = ['poster.jpg', 'fanart.jpg', 'backdrop.jpg', 'clearlogo.png', 'logo.png', 'landscape.jpg']
+        for name in old:
+            (self.out / name).write_bytes(b'old')
+        (self.out / 'manifest.json').write_text(json.dumps({'media': NAME, 'artwork': old}))
+        self.publish('a', art={'poster.jpg': b'p', 'fanart.jpg': b'f', 'clearlogo.png': b'c'})
+        self.assertEqual(sorted(self.trashed), sorted(['poster.jpg', 'fanart.jpg', 'backdrop.jpg', 'clearlogo.png', 'logo.png', 'manifest.json']))
+        # No landscape was supplied, so there is no replacement for it: kept and named.
+        self.assertIn('landscape.jpg', self.names())
+        self.assertTrue(any('Kept these older files' in line and 'landscape.jpg' in line for line in self.notes), self.notes)
+
+    def test_old_plain_files_stay_when_another_video_is_in_the_folder(self):
+        for name in ('poster.jpg', 'fanart.jpg'):
+            (self.out / name).write_bytes(b'old')
+        (self.out / 'manifest.json').write_text(json.dumps({'media': NAME, 'artwork': ['poster.jpg', 'fanart.jpg']}))
+        (self.out / 'Other.mkv').write_bytes(b'x')
+        self.publish('a')
+        self.assertEqual(self.trashed, [])
+        self.assertTrue(any('Kept these older files' in line and 'poster.jpg' in line for line in self.notes), self.notes)
+
+    def test_another_titles_plain_files_are_never_touched(self):
+        (self.out / 'poster.jpg').write_bytes(b'other')
+        (self.out / 'manifest.json').write_text(json.dumps({'media': 'Other.mp4', 'artwork': ['poster.jpg']}))
+        self.publish('a')
+        self.assertEqual((self.out / 'poster.jpg').read_bytes(), b'other')
+        self.assertEqual(json.loads((self.out / 'manifest.json').read_text())['media'], 'Other.mp4')
+        self.assertEqual(self.trashed, [])
+
+    def test_old_named_copies_go_only_when_listed_and_replaced(self):
+        old = [f'{STEM}-backdrop.jpg', f'{STEM}-logo.png', f'{STEM}-folder.jpg', f'{STEM}.plexmatch']
+        for name in old:
+            (self.out / name).write_bytes(b'old')
+        (self.out / f'{STEM}.manifest.json').write_text(json.dumps({'media': NAME, 'artwork': old[:3], 'plexmatch': old[3]}))
+        self.publish('a', art={'poster.jpg': b'p', 'fanart.jpg': b'f', 'clearlogo.png': b'c'})
+        self.assertEqual(sorted(name for name in self.trashed if name in old), sorted(old))
+
+    def test_the_copy_named_after_the_video_is_retired_only_when_listed_and_switched_off(self):
+        self.publish('a')
+        self.publish('b', video_named=False)
+        self.assertIn(f'{STEM}.jpg', self.trashed)
+        (self.out / f'{STEM}.jpg').write_bytes(b'mine')
+        self.trashed = []
+        self.publish('c', video_named=False)
+        self.assertEqual((self.out / f'{STEM}.jpg').read_bytes(), b'mine')
+
+    def test_without_a_trash_old_files_are_named_and_kept(self):
+        (self.out / f'{STEM}-backdrop.jpg').write_bytes(b'old')
+        (self.out / f'{STEM}.manifest.json').write_text(json.dumps({'media': NAME, 'artwork': [f'{STEM}-backdrop.jpg']}))
+        notes = []
+        library.publish_flat_package(stage(self.root, 'a'), self.out, NAME, None, note=notes.append)
+        self.assertTrue((self.out / f'{STEM}-backdrop.jpg').is_file())
+        self.assertTrue(any(f'{STEM}-backdrop.jpg' in line for line in notes), notes)
+
+    def test_a_prefixed_plexmatch_is_never_created_and_a_conflicting_one_keeps_its_bytes(self):
+        (self.out / '.plexmatch').write_bytes(b'title: Another Show\nseason: 2\n')
+        record = {'type': 'episode', 'season': 1, 'episode': 2, 'show': 'Show'}
+        self.publish('a', 'Show S01E02.mp4', record=record, extra=(('.plexmatch', b'title: Show\nseason: 1\nep: 2: Show S01E02.mp4\n'),))
+        self.assertEqual((self.out / '.plexmatch').read_bytes(), b'title: Another Show\nseason: 2\n')
+        self.assertFalse([name for name in self.names() if name.endswith('.plexmatch') and name != '.plexmatch'])
+        self.assertNotIn('plexmatch', self.manifest('Show S01E02'))
+        self.assertTrue(any(".plexmatch belongs to another show or season" in line for line in self.notes), self.notes)
+
+    def test_another_titles_kept_picture_is_never_in_our_manifest(self):
+        (self.out / f'{STEM}-poster.jpg').write_bytes(b'theirs')
+        (self.out / 'folder.jpg').write_bytes(b'theirs too')
+        self.publish('a')
+        self.assertNotIn(f'{STEM}-poster.jpg', self.manifest()['artwork'])
+        self.assertNotIn('folder.jpg', self.manifest()['artwork'])
+
+
+# The real package folder.
+@unittest.skipUnless(base.FFMPEG and pf.MAGICK and pf.SWIFTC, 'FFmpeg, ImageMagick and the Swift compiler are needed')
+class PackageFolderTests(base.GeneratedFileTests):
+    source = base.CoverPackageTests.source
+
+    @classmethod
+    def setUpClass(cls):
+        pf.helper()
+
+    # A package in its own folder holds the video-named files, and the original subtitles beside the video.
+    def test_package_has_video_named_files(self):
+        source, _ = self.source(1)
+        target = source.parent / 'pkg' / 'The Film.mp4'
+        target.parent.mkdir()
+        worker.remux(source, target, lambda _: None, sort_tracks=True)
+        record = worker.library.from_embedded(target, worker.probe, None)
+        record.update(type='movie', title='The Film')
+        jpg = pf.make('big.jpg', '1200x800', 'rgb(200,60,20)', folder=self.folder).read_bytes()
+        work = target.with_name(target.name + '.subtitles')
+        work.mkdir()
+        (work / '03.en.sup').write_bytes(b'PGS en')
+        (work / 'manifest.json').write_text(json.dumps([{'file': '03.en.sup', 'source_stream_index': 2, 'language': 'en'}]))
+        folder = source.parent / 'out'
+        worker.library.package(target, folder, record, worker.probe, {'poster.jpg': jpg, 'fanart.jpg': jpg},
+                               faststart=worker.layout_step(True), subtitle_sidecars=work)
+        names = sorted(path.name for path in folder.iterdir())
+        for name in ('The Film-poster.jpg', 'The Film.jpg', 'The Film-fanart.jpg', 'folder.jpg', 'The Film.manifest.json', 'The Film.nfo',
+                     'The Film.en.sup', 'The Film.mp4.vsmeta'):
+            self.assertIn(name, names)
+        for name in ('movie.nfo', 'manifest.json', 'poster.jpg', 'fanart.jpg', 'backdrop.jpg', 'landscape.jpg', 'The Film-backdrop.jpg'):
+            self.assertNotIn(name, names)
+        listed = json.loads((folder / 'The Film.manifest.json').read_text())['artwork']
+        self.assertEqual(sorted(listed), ['The Film-fanart.jpg', 'The Film-poster.jpg', 'The Film.jpg', 'folder.jpg'])
+
+
+if __name__ == '__main__':
+    unittest.main()

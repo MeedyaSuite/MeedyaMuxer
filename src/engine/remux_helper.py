@@ -25647,6 +25647,8 @@ def run_native_job(job, batch=False, nested=False):
                                 faststart=layout_step() if quicktime else None,
                                 matroska_tools=matroska_tools,
                                 subtitle_sidecars=target.with_name(target.name + '.subtitles'),
+                                # The files are placed beside other titles afterwards, which gives them their names (D-616).
+                                flat=True,
                                 # An MKV's cover picture swap is reported in the Run Log (D-381).
                                 note=progress,
                                 update_progress=lambda value: fraction(0.60 + 0.30 * value))

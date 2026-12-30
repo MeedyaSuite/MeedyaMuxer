@@ -669,7 +669,7 @@ class CoverPackageTests(GeneratedFileTests):
                 # The large poster is the file's only cover now: it swapped the earlier covers (D-381).
                 self.assertEqual(self.covers(packaged), ([poster], ['cover.jpg']))
                 # The poster file beside the media has the original bytes.
-                self.assertEqual((packaged.parent / 'poster.jpg').read_bytes(), poster)
+                self.assertEqual((packaged.parent / f'{packaged.stem}-poster.jpg').read_bytes(), poster)
 
     # Scenario: a cover held second in the MP4 list moves to the front exactly once. Failure means covers duplicate or are lost.
     def test_a_poster_held_further_back_moves_to_the_front_once(self):

@@ -102,9 +102,9 @@ class RepublishTests(unittest.TestCase):
         self.assertEqual((self.out / f'{STEM}.jpg').read_bytes(), f'{STEM}.jpg-two'.encode())
         # The folder too.
         self.assertEqual((self.out / f'{STEM}.trickplay' / 'a.jpg').read_bytes(), b'trick-two')
-        # The manifest is the new one, under its plain name (D-553).
-        self.assertTrue((self.out / 'manifest.json').is_file())
-        self.assertFalse((self.out / f'{STEM}.manifest.json').exists())
+        # The manifest is the new one, under the video's name (D-616).
+        self.assertTrue((self.out / f'{STEM}.manifest.json').is_file())
+        self.assertFalse((self.out / 'manifest.json').exists())
         # Old versions were handed to the Trash, with their old bytes.
         self.assertIn((f'{STEM}.jpg', f'{STEM}.jpg-one'.encode()), self.trashed)
         # The old folder went too.
@@ -212,25 +212,20 @@ class RepublishTests(unittest.TestCase):
     def test_other_titles_file_is_kept(self):
         # Another title's video is in the folder, so the folder is shared and a plain poster is not provably ours (D-555).
         (self.out / 'Other (2019).mkv').write_bytes(b'x')
-        # Another title's bare poster.
-        (self.out / 'poster.jpg').write_bytes(b'theirs')
+        # A file of the name this run would use, which no manifest of ours lists.
+        (self.out / f'{STEM}-poster.jpg').write_bytes(b'theirs')
         # Publish.
         self.publish('one')
         # Theirs is untouched.
-        self.assertEqual((self.out / 'poster.jpg').read_bytes(), b'theirs')
-        # Ours is left out, and is NOT made with the stem in front (D-553).
-        self.assertFalse((self.out / f'{STEM}-poster.jpg').exists())
+        self.assertEqual((self.out / f'{STEM}-poster.jpg').read_bytes(), b'theirs')
 
-    # Scenario (D-555): a loose poster.jpg in a folder that holds only this one title is this title's own (the usual one-folder-per-film layout), so it is replaced and the old one goes to the Trash.
-    def test_lone_title_folder_poster_is_replaced(self):
-        # A poster that is in the folder alone with no other video and no manifest.
+    # Scenario (D-616): a loose plain poster.jpg that no manifest of ours lists is the person's: it stays, and ours takes its own name.
+    def test_unlisted_plain_poster_is_left_alone(self):
         (self.out / 'poster.jpg').write_bytes(b'old poster')
-        # Publish.
         self.publish('one')
-        # Replaced.
-        self.assertEqual((self.out / 'poster.jpg').read_bytes(), b'poster.jpg-one')
-        # The old one went to the Trash, not deleted for good.
-        self.assertIn(('poster.jpg', b'old poster'), self.trashed)
+        self.assertEqual((self.out / 'poster.jpg').read_bytes(), b'old poster')
+        self.assertEqual((self.out / f'{STEM}-poster.jpg').read_bytes(), b'poster.jpg-one')
+        self.assertEqual(self.trashed, [])
 
     # Scenario: the media file itself is never replaced by this rule; an existing one still stops the publish and is restored.
     def test_existing_media_still_refused(self):
@@ -321,9 +316,9 @@ class RepublishTests(unittest.TestCase):
         library.publish_flat_package(self.stage('two'), self.out, NAME, None, note=lambda line: None,
                                      replace_roles={'poster'}, trash=self.trash)
         # The old manifest was handed to the Trash under its own name.
-        self.assertIn('manifest.json', [name for name, _ in self.trashed])
+        self.assertIn(f'{STEM}.manifest.json', [name for name, _ in self.trashed])
         # The new one is in place.
-        self.assertTrue((self.out / 'manifest.json').is_file())
+        self.assertTrue((self.out / f'{STEM}.manifest.json').is_file())
 
     # Scenario: an old picture replaced under the lookup rule (D-376) goes to the Trash with its old bytes, never deleted for good (review finding).
     def test_replaced_picture_goes_to_trash(self):
@@ -335,9 +330,9 @@ class RepublishTests(unittest.TestCase):
         library.publish_flat_package(self.stage('two'), self.out, NAME, None, note=lambda line: None,
                                      replace_roles={'poster'}, trash=self.trash)
         # The old poster went to the Trash under its own name, with the first run's bytes.
-        self.assertIn(('poster.jpg', b'poster.jpg-one'), self.trashed)
+        self.assertIn((f'{STEM}-poster.jpg', b'poster.jpg-one'), self.trashed)
         # The new poster is in place.
-        self.assertEqual((self.out / 'poster.jpg').read_bytes(), b'poster.jpg-two')
+        self.assertEqual((self.out / f'{STEM}-poster.jpg').read_bytes(), b'poster.jpg-two')
 
     # Scenario: a package kept after a failed publish holds .plexignore and .ignore files and takes the next free number.
     def test_unpublished_folder_has_ignore_files(self):
@@ -387,7 +382,7 @@ class DuplicateNameTests(unittest.TestCase):
         # Gone from where it was.
         path.unlink()
 
-    # Stages a package holding both "logo.jpg" and "<stem>-logo.jpg" (the same picture). Since D-553 and D-559 the plain picture names are no longer prefixed, so the guard is tested with logo.jpg, which still is.
+    # Stages a package holding both "logo.jpg" and "<stem>-logo.jpg" (the same picture): both get the final name "<stem>-logo.jpg".
     def stage(self, tag):
         # A fresh staging folder.
         stage = Path(tempfile.mkdtemp(dir=self.root))
@@ -396,7 +391,7 @@ class DuplicateNameTests(unittest.TestCase):
             # Content that says which run made it.
             (stage / name).write_bytes(f'{name}-{tag}'.encode())
         # The manifest.
-        (stage / 'manifest.json').write_text(json.dumps({'artwork': ['logo.jpg', f'{STEM}-logo.jpg'], 'nfo_aliases': []}))
+        (stage / 'manifest.json').write_text(json.dumps({'media': NAME, 'artwork': ['logo.jpg', f'{STEM}-logo.jpg'], 'nfo_aliases': []}))
         # Its path.
         return stage
 
@@ -413,7 +408,7 @@ class DuplicateNameTests(unittest.TestCase):
         # The media was published.
         self.assertTrue((self.out / NAME).is_file())
         # The saved manifest lists the name once.
-        saved = json.loads((self.out / f'manifest.json').read_text())
+        saved = json.loads((self.out / f'{STEM}.manifest.json').read_text())
         # Once.
         self.assertEqual(saved['artwork'], [f'{STEM}-logo.jpg'])
         # The Run Log says it.
@@ -436,21 +431,15 @@ class DuplicateNameTests(unittest.TestCase):
         # Another title untouched.
         self.assertEqual((self.out / 'Other-logo.jpg').read_bytes(), b'other')
 
-    # Scenario: another title's file with the name is never replaced, and the message names the file in plain words.
-    def test_other_titles_file_is_refused_with_plain_message(self):
-        # A file of that name that is not this title's (a link, so the earlier-run rule skips it).
+    # Scenario (D-616): a link with the picture's name is never replaced: the picture is left out and named, the rest is saved.
+    def test_a_link_under_a_picture_name_is_left_alone_and_named(self):
         (self.root / 'x').write_bytes(b'x')
-        # The link.
         (self.out / f'{STEM}-logo.jpg').symlink_to(self.root / 'x')
-        # The publish refuses.
-        with self.assertRaises(FileExistsError) as caught:
-            library.publish_flat_package(self.stage('one'), self.out, NAME, None, trash=self.trash)
-        # The message names the file.
-        self.assertIn(f'{STEM}-logo.jpg', str(caught.exception))
-        # Plain words.
-        self.assertIn('already has', str(caught.exception))
-        # The link is untouched.
+        notes = []
+        library.publish_flat_package(self.stage('one'), self.out, NAME, None, note=notes.append, trash=self.trash)
         self.assertTrue((self.out / f'{STEM}-logo.jpg').is_symlink())
+        self.assertTrue((self.out / NAME).is_file())
+        self.assertTrue(any('already in the folder' in line and f'{STEM}-logo.jpg' in line for line in notes), notes)
 
 
 # Run when called directly.

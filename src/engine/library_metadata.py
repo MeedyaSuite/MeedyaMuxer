@@ -4923,28 +4923,78 @@ def local_artwork(source):
     return result
 
 
-# artwork_aliases(art): add the extra names common libraries look for, without losing the source artwork roles.
-# Provide names recognized by common libraries without losing source artwork roles.
-# art is {sidecar name: bytes}. Returns a new dict (the input is not changed) in which poster also exists as folder,
-# fanart as backdrop and landscape, and clearlogo as logo, unless the alias is already present. The bytes are shared, not copied.
+# artwork_aliases(art): settle the artwork roles before a package is written.
+# art is {sidecar name: bytes}. Returns a new dict (the input is not changed) in which a supplied "backdrop" is the "fanart" and a
+# supplied "logo" the "clearlogo" (one copy of each is saved, D-616; the second name is dropped), and the poster also exists as
+# "folder", the folder's own picture. No landscape picture is made from the fanart. The bytes are shared, not copied.
 def artwork_aliases(art):
     # Work on a copy so the caller's dictionary is not changed.
     art = dict(art)
-    # Each role with the alias names other software expects for the same picture.
-    for role, aliases in [('poster', ('folder',)), ('fanart', ('backdrop', 'landscape')),
-                          ('clearlogo', ('logo',))]:
-        # Find the file for this role: rsplit('.', 1)[0] removes the extension so 'poster.jpg' matches 'poster'.
-        original = next((name for name in art if name.rsplit('.', 1)[0] == role), None)
-        # Nothing to alias when this role has no picture.
-        if original:
-            # Try each alias name.
-            for alias in aliases:
-                # Never overwrite a picture the source already supplied under the alias name.
-                if not any(name.rsplit('.', 1)[0] == alias for name in art):
-                    # Same bytes, same extension as the original, new name.
-                    art[alias + Path(original).suffix] = art[original]
+    # The older role names, renamed to the one that is saved.
+    for old, new in (('backdrop', 'fanart'), ('logo', 'clearlogo')):
+        supplied = next((name for name in art if name.rsplit('.', 1)[0] == old), None)
+        if supplied:
+            if not any(name.rsplit('.', 1)[0] == new for name in art):
+                art[new + Path(supplied).suffix] = art[supplied]
+            del art[supplied]
+    # The folder's own picture is the poster, unless the source supplied one.
+    poster = next((name for name in art if name.rsplit('.', 1)[0] == 'poster'), None)
+    if poster and not any(name.rsplit('.', 1)[0] == 'folder' for name in art):
+        art['folder' + Path(poster).suffix] = art[poster]
     # The enlarged dictionary.
     return art
+
+
+# pictures_to_write(art, record, video_named): the pictures a package really holds, under the names it stages them with (D-616).
+# art is the result of artwork_aliases; record the metadata; video_named whether to add the copy named exactly after the video,
+# which Plex and Infuse look for. Returns a new dict. A film keeps "poster" (published as "<name>-poster") and "videonamed"
+# ("<name>.jpg"). An episode's picture counts as one only when it is wider than it is tall or its size cannot be read: it is staged
+# as "thumb" ("<name>-thumb") and "videonamed". A square or tall one is season art: it becomes the season poster when there is
+# none, and no per-episode copy is made. An episode's "folder" picture is the season poster, never an episode still.
+def pictures_to_write(art, record, video_named):
+    def role(name):
+        return name.rsplit('.', 1)[0]
+    episode = record.get('type') == 'episode'
+    poster = next((name for name in art if role(name) == 'poster'), None)
+    pictures = {name: data for name, data in art.items() if role(name) not in ('poster',) and not (episode and role(name) == 'folder')}
+    if poster:
+        data, ending = art[poster], Path(poster).suffix
+        if not episode:
+            pictures[poster] = data
+            if video_named:
+                pictures['videonamed' + ending] = data
+        else:
+            size = picture_size(data)
+            if size is None or size[0] > size[1]:
+                pictures['thumb' + ending] = data
+                if video_named:
+                    pictures['videonamed' + ending] = data
+    if episode:
+        season = next((name for name in pictures if role(name).startswith('season')), None)
+        if not season and poster and not any(role(name) == 'thumb' for name in pictures):
+            number = int(record['season'])
+            season = (f'season{number:02d}-poster' if number else 'season-specials-poster') + Path(poster).suffix
+            pictures[season] = art[poster]
+        if season:
+            pictures['folder' + Path(season).suffix] = pictures[season]
+    return pictures
+
+
+# MANIFEST_SUFFIX: a package's manifest is "<video name>.manifest.json", so several titles can share a folder (D-616).
+MANIFEST_SUFFIX = '.manifest.json'
+
+
+# final_picture_name(staged, stem): the name a staged picture has beside the video (D-616). Season posters and the folder's own picture
+# keep their name; "videonamed.<ending>" becomes "<stem>.<ending>"; a name already starting with "<stem>-" or "<stem>." stays; every
+# other role becomes "<stem>-<role>.<ending>".
+def final_picture_name(staged, stem):
+    if re.fullmatch(r'season(?:[0-9]{2,3}|-specials)-poster\.(?:jpg|png)', staged) or staged.rsplit('.', 1)[0] == 'folder':
+        return staged
+    if staged.startswith('videonamed.'):
+        return stem + staged[len('videonamed'):]
+    if staged.startswith((stem + '-', stem + '.')):
+        return staged
+    return f'{stem}-{staged}'
 
 
 # vsmeta_varint(value): write a variable-length integer used by the Video Station sidecar.
@@ -5517,18 +5567,6 @@ def package(*arguments, update_progress=None, **named):
         return _package(*arguments, update_progress=update_progress, **named)
 
 
-# media_name_prefixed(name, stem): whether a picture, manifest or movie-file name is one of the six plain names with the media's
-# own name in front ("Film-poster.jpg", "Film.fanart.jpg", "Film_manifest.json"). Those six (backdrop, fanart, landscape, manifest,
-# movie, poster) are only ever written under their plain names (D-553). Inputs: a file name and the media name without its ending.
-# "folder" (the poster's alias) joined the six in D-559: it is plain too, and the media-name copies of it are never made.
-SIX_PLAIN_ROLES = ('backdrop', 'fanart', 'folder', 'landscape', 'manifest', 'movie', 'poster')
-
-
-def media_name_prefixed(name, stem):
-    # The media name, one of the separators, one of the six names, then a picture, JSON or NFO ending.
-    return re.fullmatch(re.escape(stem) + r'[-._](?:' + '|'.join(SIX_PLAIN_ROLES) + r')\.(?:jpe?g|png|webp|json|nfo)', name, re.IGNORECASE) is not None
-
-
 # package(source, output, record, probe, ...): build one library package folder: the tagged media file plus sidecars.
 # Stages everything in a private scratch folder next to output, verifies it, and only then moves it into place, so a failure or a
 # stop never leaves a half-made package. Steps: copy the source (a clone with cp -c), write the native tags (MKVToolNix for MKV,
@@ -5546,7 +5584,11 @@ def media_name_prefixed(name, stem):
 # takes the front cover out and puts none in. Every other picture, track and tag is kept. A picture the rules refuse stops the job before anything is written.
 # Returns the video size dict from dimensions(). Raises ValueError with a plain sentence for any refusal or failed verification,
 # RuntimeError for APAC audio. Side effects: writes files in the scratch folder and finally in output; runs cp and MKVToolNix.
-def _package(source, output, record, probe, artwork=None, preview=None, faststart=None, transform=None, *, subtitle_sidecars=None, matroska_tools=None, update_progress=None, track_names=None, edited_fields=(), track_properties=None, verify_track_properties=None, media_only=False, custom=None, note=None, embed_mkv_cover=True, cover_change=None):
+def _package(source, output, record, probe, artwork=None, preview=None, faststart=None, transform=None, *, subtitle_sidecars=None, matroska_tools=None, update_progress=None, track_names=None, edited_fields=(), track_properties=None, verify_track_properties=None, media_only=False, custom=None, note=None, embed_mkv_cover=True, cover_change=None, flat=False, video_named=None):
+    # flat: the files are published straight beside other titles by publish_flat_package, which gives them their final names; otherwise
+    # this package is its own folder and names them here. video_named: whether to add the "<name>.jpg" copy (None reads the setting).
+    if video_named is None:
+        video_named = os.environ.get('MEEDYA_VIDEO_NAMED_PICTURE', '1') != '0'
     # Accept str or Path for both arguments.
     source, output = Path(source), Path(output)
     # Never write into a name that is taken, including a broken symlink (exists() is False for those, is_symlink() catches them).
@@ -5967,40 +6009,15 @@ def _package(source, output, record, probe, artwork=None, preview=None, faststar
         steps.next()
         # The NFO is named after the media file, e.g. "Film.nfo".
         filename_nfo = target.stem + '.nfo'
-        # Names of pictures left out because they carry the media name in front of a plain name (D-553).
-        del_names = []
         # Write the NFO bytes.
         (staging / filename_nfo).write_bytes(nfo(record))
-        # Names written so far, for the manifest.
+        # Names written so far, for the manifest (no generic "movie.nfo": it clashes when films share a folder, D-616).
         nfo_names = [filename_nfo]
-        # Movie folders are also read by their generic "movie.nfo", so write that copy too (unless it is already the same name).
-        if record['type'] == 'movie' and filename_nfo != 'movie.nfo':
-            # Same content under the generic name.
-            (staging / 'movie.nfo').write_bytes(nfo(record))
-            # Record it in the manifest.
-            nfo_names.append('movie.nfo')
-        # Library software prefers the "-logo" picture named after the media file. The plain backdrop, fanart, folder, landscape and poster
-        # names are never also made with the media name in front, and there is no "<name>.jpg" copy of the poster any more (D-553, D-559).
-        for role, pattern in [('clearlogo', '-logo')]:
-            # The picture for this role, matched by file name without extension.
-            filename = next((name for name in art if Path(name).stem == role), None)
-            # When there is one, add the file-specific name pointing at the same bytes.
-            if filename:
-                # Same extension as the original.
-                art[target.stem + pattern + Path(filename).suffix] = art[filename]
-        # Write every picture into the package.
-        for name, contents in art.items():
-            # A name with the media name in front of one of the six plain names is never written (D-553).
-            if media_name_prefixed(name, target.stem):
-                # Left out of the package and of its manifest.
-                del_names.append(name)
-                continue
-            # Names were validated above, so they cannot contain a path.
+        # The pictures this package holds, under their staged names (the final names are given when the files are placed).
+        pictures = pictures_to_write(art, record, video_named)
+        # Write every picture into the package (names were validated above, so they cannot contain a path).
+        for name, contents in pictures.items():
             (staging / name).write_bytes(contents)
-        # The left-out names are not listed as published artwork.
-        for name in del_names:
-            # Forget it.
-            art.pop(name, None)
         # Synology Video Station sidecar, named "<media file>.vsmeta".
         synology = target.name + '.vsmeta'
         # Write its bytes (embeds the JPEG poster when there is one).
@@ -6020,7 +6037,7 @@ def _package(source, output, record, probe, artwork=None, preview=None, faststar
         preview_info = preview(target, staging / (target.stem + '.trickplay'), after) if preview else None
         # The manifest records what the package holds so later tools can check it.
         manifest = {'schema_version': 1, 'media': target.name, 'metadata': record,
-                    'video': resolution, 'artwork': sorted(art), 'nfo_aliases': nfo_names, 'vsmeta': synology}
+                    'video': resolution, 'artwork': sorted(pictures), 'nfo_aliases': nfo_names, 'vsmeta': synology}
         # Layout facts (fast-start, index offset) exist for MP4 only.
         if not matroska:
             # movie_layout raises for fragmented MP4.
@@ -6045,6 +6062,15 @@ def _package(source, output, record, probe, artwork=None, preview=None, faststar
                 # Rewrite the manifest with the list added.
                 manifest['subtitle_files'] = subtitle_names
                 (staging / 'manifest.json').write_text(json.dumps(manifest, ensure_ascii=False, indent=2)+'\n', encoding='utf-8')
+        # A package in its own folder gets its final names here; a flat one is named by publish_flat_package.
+        if not flat:
+            renamed = {name: final_picture_name(name, target.stem) for name in pictures}
+            for name, final in renamed.items():
+                if final != name:
+                    (staging / name).rename(staging / final)
+            manifest['artwork'] = sorted(set(renamed.values()))
+            (staging / (target.stem + MANIFEST_SUFFIX)).write_text(json.dumps(manifest, ensure_ascii=False, indent=2)+'\n', encoding='utf-8')
+            (staging / 'manifest.json').unlink()
         # Every check of the package is over; the bar stands at the end of its share.
         steps.done()
         # Reserve the output directory without ever replacing existing files.
@@ -6138,57 +6164,52 @@ def keep_unpublished_package(package, parent, stem):
     return saved, failed
 
 
-# plain_picture(name): whether a file name is one of the four plain picture names that are published without the media name in
-# front (backdrop, fanart, folder, landscape, poster; D-553, D-559). Input: a file name. Output: True or False.
-def plain_picture(name):
-    return re.fullmatch(r'(?:backdrop|fanart|folder|landscape|poster)\.(?:jpe?g|png)', name) is not None
-
-
 # VIDEO_ENDINGS: file endings counted as "a video" when deciding whether a shared folder holds only one title (D-555).
 VIDEO_ENDINGS = ('.mkv', '.mp4', '.m4v', '.mov', '.avi', '.ts', '.m2ts', '.mts', '.webm', '.wmv', '.mpg', '.mpeg', '.flv', '.ogv', '.iso',
                  '.vob', '.3gp', '.mk3d', '.divx', '.rmvb', '.m2v', '.mxf', '.asf')
 
 
-# folder_is_own(output, stem, media_name): whether a plain-named file of the folder (poster.jpg, fanart.jpg, manifest.json) is provably THIS
-# title's own (D-555, which refines D-553). It is only when the plain manifest.json names this media file (the same name without its ending,
-# so the same film saved as MP4 and then MOV still matches), or when there is no manifest.json at all and no other video is in the folder.
-# A folder with a manifest.json that names another title is never this title's, and neither is a folder with another video in it:
-# nothing in it is replaced or sent to the Trash. A "<stem>.nfo" alone proves nothing (another title's package can sit beside it).
-# Inputs: the folder, the media name without its ending, the media file name. A damaged manifest counts as "not own". Never raises.
-def folder_is_own(output, stem, media_name):
-    # The plain manifest decides when there is one.
-    plain = output / 'manifest.json'
-    # Only a plain file (never a link) is read.
-    if os.path.lexists(plain):
-        # A link or a folder of that name is not proof of anything.
-        if plain.is_symlink() or not plain.is_file():
-            # Not proven own.
-            return False
-        # A damaged or odd file is simply not this title's.
-        try:
-            # The media file name it names.
-            named = json.loads(plain.read_text(encoding='utf-8')).get('media')
-        # Not readable: not proven own.
-        except (OSError, ValueError, AttributeError):
-            # Not proven.
-            return False
-        # The same title (same name without its ending), whatever the container.
-        return isinstance(named, str) and Path(named).stem == stem
-    # No manifest: this title's own only when it is the only video in the folder (other videos mean a shared folder).
+# holds_other_titles(output, stem, media_name): whether a folder holds another title's video, directly or in a sub-folder (a library root
+# of several titles). The same film under another ending is this title. Hidden folders (this run's own working folder ".meedya-job-...")
+# are not other titles. An unreadable folder counts as True, so nothing is ever replaced or removed on a guess. Never raises.
+def holds_other_titles(output, stem, media_name):
     try:
-        # Every name in the folder.
         names = os.listdir(output)
-    # An unreadable folder proves nothing.
     except OSError:
-        # Not proven.
+        return True
+    if any(name.lower().endswith(VIDEO_ENDINGS) and name != media_name and Path(name).stem != stem and not (output / name).is_dir() for name in names):
+        return True
+    return any(holds_videos(output / name) for name in names if not name.startswith('.') and (output / name).is_dir() and not (output / name).is_symlink())
+
+
+# folder_is_one_title(output, stem, media_name, record): whether "folder.jpg" may be written, because the folder belongs to one title or one
+# season (D-616): this is the only video there; or, for a film, the folder's name holds a year in brackets and every video's name starts
+# with it (versions of one film); or, for an episode, the folder is this season's folder.
+def folder_is_one_title(output, stem, media_name, record):
+    if not holds_other_titles(output, stem, media_name):
+        return True
+    if record.get('type') == 'episode':
+        try:
+            season = int(record.get('season'))
+        except (TypeError, ValueError):
+            return False
+        return season_folder_name(output.name, season)
+    if not re.search(r'\((?:19|20)[0-9]{2}\)', output.name):
         return False
-    # Any video that is not this media file means a shared folder.
-    if any(name.lower().endswith(VIDEO_ENDINGS) and name != media_name and Path(name).stem != stem for name in names):
-        # Shared.
+    try:
+        videos = [name for name in os.listdir(output) if name.lower().endswith(VIDEO_ENDINGS) and not (output / name).is_dir()]
+    except OSError:
         return False
-    # A subfolder that holds videos means the folder is a library root of several titles: its plain files are not this title's.
-    # Hidden folders (this run's own working folder ".meedya-job-..." sits in the destination folder) are not other titles.
-    return not any(holds_videos(output / name) for name in names if not name.startswith('.') and (output / name).is_dir() and not (output / name).is_symlink())
+    return all(name.lower().startswith(output.name.lower()) for name in videos + [media_name])
+
+
+# season_folder_name(name, season): whether a folder name says it is this season: "Season N" or "Series N" (with or without leading zeros,
+# capitals ignored); "Specials" or "Season 0" / "Season 00" for season 0.
+def season_folder_name(name, season):
+    if season == 0 and name.strip().lower() == 'specials':
+        return True
+    found = re.fullmatch(r'(?:season|series) *([0-9]+)', name.strip(), re.IGNORECASE)
+    return bool(found) and int(found.group(1)) == season
 
 
 # holds_videos(folder): whether a folder holds a video file directly inside it or in any folder below it (D-556). Input: a folder. Output: True
@@ -6250,6 +6271,32 @@ def earlier_subtitle_names(output, stem):
             pass
     # The names.
     return found
+
+
+# earlier_manifests(output, stem): the data of this title's earlier manifests: "<stem>.manifest.json" and the plain "manifest.json"
+# (builds 105 to 115), each only when it is a plain file that names this media file. Output: a dict of file name -> data. Never raises.
+def earlier_manifests(output, stem):
+    found = {}
+    for file_name in ('manifest.json', stem + MANIFEST_SUFFIX):
+        path = output / file_name
+        if not path.is_file() or path.is_symlink():
+            continue
+        try:
+            data = json.loads(path.read_text(encoding='utf-8'))
+        except (OSError, ValueError):
+            continue
+        if isinstance(data, dict) and isinstance(data.get('media'), str) and Path(data['media']).stem == stem:
+            found[file_name] = data
+    return found
+
+
+# listed_files(data): the picture and match-hint names one manifest says it saved.
+def listed_files(data):
+    names = data.get('artwork', [])
+    names = {name for name in names if isinstance(name, str)} if isinstance(names, list) else set()
+    if isinstance(data.get('plexmatch'), str):
+        names.add(data['plexmatch'])
+    return names
 
 
 # SUBTITLE_NAME_PATTERN: the part of a subtitle file name of ours after "<stem>.": language code, optional number, optional crop-adjusted or
@@ -6402,99 +6449,66 @@ def plan_subtitle_names(staging, output, stem, listed_before):
     return final, skip, renumbered
 
 
-# retired_names(output, stem, published): the names an EARLIER build wrote for this title with the media name in front of one of the
-# plain names (and the bare "<stem>.jpg" poster copy, D-559) ("<stem>-fanart.jpg", "<stem>.manifest.json", ...) that may now go to the Trash (D-555, which refines D-553). A file
-# is retired only when (1) this title's earlier "<stem>.manifest.json" lists it (or it is that manifest) and (2) its plain replacement
-# was really published in this run. Anything else that looks like it is KEPT and named in the Run Log: "<name>-poster.jpg" is a common
-# Plex and Kodi name and may be the person's own, and a title whose name starts the same way ("Scary" and "Scary.Movie") is another title.
-# The "movie" role is not retired: earlier flat publishes never wrote a "<stem>.movie.nfo".
-# Inputs: the folder, the media name without its ending, the plain names this run really publishes. Output: (retire, keep): lists of file
-# names. The name must be in the folder under exactly that spelling, so capitals never make another title's file match.
-def retired_names(output, stem, published):
-    # Which role each plain replacement belongs to, and the endings an old prefixed file could have.
-    endings = {'manifest': ('json',)}
-    # Names that are in the folder, with their exact spelling.
+# retired_names(output, stem, media_name, saved): the files earlier builds saved for this title under names no longer used that may now
+# go to the Trash (D-616). Nothing is ever retired unless an earlier manifest of this title lists it and its replacement is saved.
+# (1) The plain pictures and "manifest.json" of builds 105 to 115 need ALL of: the plain manifest names this media file, lists the file
+#     (the manifest itself need not), the replacement was saved this run, and no other title's video is in the folder.
+# (2) "<stem>-backdrop", "<stem>-logo", "<stem>-folder" and "<stem>.plexmatch": listed by this title's manifest and, for pictures, the
+#     replacement saved.
+# (3) "<stem>.<ending>": listed, not wanted by this run (the setting is off), and the "-poster" or "-thumb" picture saved.
+# Anything else is KEPT and, when it looks like ours, named in the Run Log. A name the folder does not hold under exactly that spelling is
+# ignored. Inputs: the folder, the media name without its ending, the media file name, the set of names this run saves or keeps as its own.
+# Output: (retire, keep): lists of file names.
+def retired_names(output, stem, media_name, saved):
     try:
-        # The listing.
         present = set(os.listdir(output))
-    # Unreadable folder: nothing is retired.
     except OSError:
-        # Nothing.
         return [], []
-    # What this title's earlier manifest lists (empty when there is none or it is damaged).
-    listed = set()
-    # The earlier manifest, a plain file only.
-    earlier = output / f'{stem}.manifest.json'
-    # Read it.
-    if f'{stem}.manifest.json' in present and earlier.is_file() and not earlier.is_symlink():
-        # A damaged manifest lists nothing.
-        try:
-            # The data.
-            data = json.loads(earlier.read_text(encoding='utf-8'))
-            # It must be about this title.
-            if isinstance(data, dict) and isinstance(data.get('media'), str) and Path(data['media']).stem == stem:
-                # Its artwork, plus itself (which proves the title).
-                listed = {name for name in data.get('artwork', []) if isinstance(name, str)} | {f'{stem}.manifest.json'}
-        # Not readable.
-        except (OSError, ValueError, AttributeError):
-            # Lists nothing.
-            listed = set()
-    # Since D-553 an earlier run's manifest is the plain "manifest.json"; it counts as this title's own only when it names this media file (D-559).
-    plain_earlier = output / 'manifest.json'
-    # Read it too.
-    if 'manifest.json' in present and plain_earlier.is_file() and not plain_earlier.is_symlink():
-        # A damaged manifest lists nothing.
-        try:
-            # The data.
-            data = json.loads(plain_earlier.read_text(encoding='utf-8'))
-            # It must be about this title.
-            if isinstance(data, dict) and isinstance(data.get('media'), str) and Path(data['media']).stem == stem:
-                # Its artwork.
-                listed |= {name for name in data.get('artwork', []) if isinstance(name, str)}
-        # Not readable.
-        except (OSError, ValueError, AttributeError):
-            # Adds nothing.
-            pass
-    # Names to retire and names to keep.
+    manifests = earlier_manifests(output, stem)
+    listed = set().union(*(listed_files(data) for data in manifests.values())) if manifests else set()
+    plain_listed = listed_files(manifests['manifest.json']) if 'manifest.json' in manifests else set()
     retire, keep = [], []
-    # Each of the plain names that may have had the media name in front (the "movie" role is not one of them).
-    for role in SIX_PLAIN_ROLES:
-        # Not retired at all.
-        if role == 'movie':
-            # Next role.
-            continue
-        # Each separator an earlier build or another tool may have used.
-        for separator in ('-', '.', '_'):
-            # Each ending that role can have.
-            for ending in endings.get(role, ('jpg', 'jpeg', 'png', 'webp')):
-                # The exact name.
-                name = f'{stem}{separator}{role}.{ending}'
-                # Not in the folder under exactly this spelling, or a link or a folder: nothing to do.
-                if name not in present or not (output / name).is_file() or (output / name).is_symlink():
-                    # Next.
-                    continue
-                # Its plain replacement ("poster.jpg", "manifest.json") really published in this run.
-                # A picture's replacement is the plain picture of the same role in any picture type (the poster of this run, whatever its type).
-                replaced = (any(f'{role}.{kind}' in published for kind in ('jpg', 'jpeg', 'png', 'webp')) if role != 'manifest'
-                            else 'manifest.json' in published)
-                if name in listed and replaced:
-                    # Safe to retire.
+    endings = ('jpg', 'jpeg', 'png', 'webp')
+
+    def here(name):
+        return name in present and name not in saved and (output / name).is_file() and not (output / name).is_symlink()
+
+    def saved_as(*bases):
+        return any(f'{base}.{ending}' in saved for base in bases for ending in endings)
+
+    # (1) Builds 105 to 115: plain names.
+    alone = not holds_other_titles(output, stem, media_name)
+    for role, replacements in (('poster', ('-poster', '-thumb')), ('fanart', ('-fanart',)), ('backdrop', ('-fanart',)),
+                               ('landscape', ('-landscape',)), ('clearlogo', ('-clearlogo',)), ('logo', ('-clearlogo',))):
+        for ending in endings:
+            name = f'{role}.{ending}'
+            if here(name) and name in plain_listed:
+                if alone and saved_as(*(stem + suffix for suffix in replacements)):
                     retire.append(name)
-                # Anything else is kept and named.
                 else:
-                    # Kept.
                     keep.append(name)
-    # The bare poster copy "<stem>.jpg" an earlier build made (D-559): retired only when this title's earlier manifest lists it and the plain
-    # poster was published in this run. One the manifest does not list may be the person's own, so it is left alone and not even named.
-    for ending in ('jpg', 'jpeg', 'png', 'webp'):
-        # The exact name.
+    if here('manifest.json') and 'manifest.json' in manifests:
+        if alone and stem + MANIFEST_SUFFIX in saved:
+            retire.append('manifest.json')
+        else:
+            keep.append('manifest.json')
+    # (2) Media-named copies that are no longer made.
+    for suffix, replacement in (('-backdrop', stem + '-fanart'), ('-logo', stem + '-clearlogo'), ('-folder', 'folder')):
+        for ending in endings:
+            name = f'{stem}{suffix}.{ending}'
+            if here(name):
+                if name in listed and saved_as(replacement):
+                    retire.append(name)
+                else:
+                    keep.append(name)
+    name = stem + '.plexmatch'
+    if here(name):
+        (retire if name in listed else keep).append(name)
+    # (3) The copy named exactly after the video, when this run no longer wants it.
+    for ending in endings:
         name = f'{stem}.{ending}'
-        # Listed by this title's earlier manifest, still there as a plain file, not written again by this run, and its plain replacement was published.
-        if (name in listed and name in present and name not in published and (output / name).is_file() and not (output / name).is_symlink()
-                and any(f'poster.{kind}' in published for kind in ('jpg', 'jpeg', 'png', 'webp'))):
-            # Safe to retire.
+        if here(name) and name in listed and saved_as(stem + '-poster', stem + '-thumb'):
             retire.append(name)
-    # The two lists.
     return retire, keep
 
 
@@ -6518,12 +6532,9 @@ def publish_flat_package(staging, output, media_name, publish_media=None, note=N
     # Pictures a new lookup replaces (D-376): names of the folder's pictures that are swapped for the new ones, and the old ones
     # kept because they have more pixels. `replace_roles` are the roles fetched by this run's lookup; each also covers its aliases.
     roles = set(replace_roles)
-    # Alias names common libraries look for, made from the same picture.
-    for role, aliases in (('poster', ('folder',)), ('fanart', ('backdrop', 'landscape')), ('clearlogo', ('logo',))):
-        # An alias follows its role.
-        if role in roles:
-            # Add them.
-            roles.update(aliases)
+    # The other pictures made from the poster follow it.
+    if 'poster' in roles:
+        roles.update(('folder', 'thumb', 'videonamed'))
     # Final names of pictures to swap in whole (staged name -> final name).
     swaps = {}
     # Final names of old pictures kept because they have more pixels.
@@ -6543,11 +6554,12 @@ def publish_flat_package(staging, output, media_name, publish_media=None, note=N
     names = {}
     # Staged season pictures that were not published because the folder already had them.
     kept_names = {}
-    # Plain-named pictures and manifests that were already in the folder and belong to something else, so they were kept (D-553).
-    kept_plain = []
-    # Whether this folder already holds this media file's own earlier package (its "<name>.nfo", an earlier manifest.json that names
-    # this media file, or an earlier "<name>.manifest.json"). Only then is a plain-named file of the folder treated as this title's own.
-    own = folder_is_own(output, stem, media_name)
+    # Pictures already in the folder that this title did not save, so they were kept (D-616).
+    kept_theirs = []
+    # Pictures and match hints this title's earlier manifests list: only these are this title's own (D-616).
+    listed_art = set().union(*(listed_files(data) for data in earlier_manifests(output, stem).values()), set())
+    # Set when a .plexmatch of another show or season is there, so this episode's hint is not saved.
+    plex_left_out = False
     # Becomes (path, old bytes, merged bytes) when an existing .plexmatch is to be extended.
     plex_update = None
     # The subtitle files this title's earlier packages listed (its own, so replaceable), and where each staged subtitle file will go (D-555).
@@ -6578,15 +6590,14 @@ def publish_flat_package(staging, output, media_name, publish_media=None, note=N
             names[item.name] = name
             # Next item.
             continue
-        # Every name keeps its plain form: the manifest is "manifest.json" and backdrop, fanart, landscape and poster keep their bare
-        # names; they never get the media name in front (D-553). A name that is already taken is handled below, never replaced blindly.
-        name = item.name
-        # Artwork that is not already named after the media gets the stem as a prefix, except a season picture and the four plain
-        # picture names, which keep their bare names.
-        if (item.name in manifest['artwork'] and not season_art.fullmatch(item.name) and not plain_picture(item.name)
-                and not item.name.startswith((stem + '.', stem + '-'))):
-            # e.g. "poster.jpg" becomes "Film-poster.jpg".
-            name = f'{stem}-{item.name}'
+        # A picture, and the name it has beside the video (D-616). The manifest is "<name>.manifest.json".
+        picture = item.name in manifest['artwork']
+        if item == manifest_path:
+            name = stem + MANIFEST_SUFFIX
+        elif picture:
+            name = final_picture_name(item.name, stem)
+        else:
+            name = item.name
         # A .plexmatch already in the output folder may belong to other episodes: merge instead of replace.
         if item.name == '.plexmatch' and os.path.lexists(output / name):
             # The existing file.
@@ -6629,49 +6640,52 @@ def publish_flat_package(staging, output, media_name, publish_media=None, note=N
                         plex_update = target, previous, merged
                     # The staged .plexmatch is handled; do not publish it as a file of its own.
                     continue
-            # Not mergeable (different show or season, or not a plain file): keep this package's hints under its own name.
-            name = f'{stem}.plexmatch'
-        # An artwork file already in the folder that this run's lookup replaces (D-376): swapped in whole, unless the old one has more pixels.
-        # A plain-named picture is swapped only when it is provably this title's own (D-555); in a shared folder it is never replaced.
-        if (item.name in manifest['artwork'] and item.name.rsplit('.', 1)[0] in roles and os.path.lexists(output / name)
-                and (own or not plain_picture(name)) and (output / name).is_file() and not (output / name).is_symlink()):
-            # Compare the pixel counts from the headers.
-            old_size, new_size = picture_size((output / name).read_bytes()), picture_size(item.read_bytes())
-            # The old picture has more pixels: it stays.
-            if old_size and new_size and old_size[0] * old_size[1] > new_size[0] * new_size[1]:
-                # Remember it for the notes and the manifest.
-                kept_larger.append(name)
-                # Still listed under its name.
-                kept_names[item.name] = name
-                # Not published.
-                continue
-            # Otherwise the new one replaces it.
-            swaps[item.name] = name
-            # The old picture is kept aside and then goes to the Trash like the other old files, never deleted for good (D-395, D-399).
-            earlier_run.append(name)
-            # Published by the swap below.
-            names[item.name] = name
-            # Next item.
+            # Not mergeable (different show or season, or not a plain file): Plex reads only the exact name ".plexmatch", so there is no
+            # other name to give it. The existing file is left as it is (D-616).
+            plex_left_out = True
             continue
-        # A plain-named manifest or picture already in the folder (D-553). Without the media name in front it may belong to another title
-        # in a shared folder, so it is replaced only when the folder holds this media file's own earlier package, and then the old one goes
-        # to the Trash like the other old files (D-395, D-399). Otherwise the one in the folder is kept and this package leaves its own out.
-        if ((item == manifest_path or plain_picture(item.name)) and os.path.lexists(output / name)):
-            # Only a plain file (never a link) of this title's own can be swapped.
-            if own and (output / name).is_file() and not (output / name).is_symlink():
-                # Swapped in whole, like a picture.
+        # The folder's own picture only where the folder belongs to one title or one season (D-616).
+        if picture:
+            role = item.name.rsplit('.', 1)[0]
+            if role == 'folder' and not folder_is_one_title(output, stem, media_name, manifest.get('metadata') or {}):
+                continue
+            target = output / name
+            if os.path.lexists(target):
+                # A link or a folder is never replaced.
+                if not target.is_file() or target.is_symlink():
+                    kept_theirs.append(name)
+                    continue
+                # The same picture: nothing to do (listed again only when it was already this title's).
+                if filecmp.cmp(item, target, shallow=False):
+                    kept_names[item.name] = name
+                    continue
+                ours, fetched = name in listed_art, role in roles
+                season = bool(season_art.fullmatch(item.name))
+                # A season picture is shared by the season's episodes: only a lookup done now changes it (D-376).
+                if season and not fetched:
+                    kept.append(name)
+                    kept_names[item.name] = name
+                    continue
+                # A file this title did not save is replaced only by a lookup's picture; the folder's own picture never is.
+                if not ours and (not fetched or role == 'folder'):
+                    kept_theirs.append(name)
+                    continue
+                if fetched:
+                    old_size, new_size = picture_size(target.read_bytes()), picture_size(item.read_bytes())
+                    known = bool(old_size and new_size)
+                    smaller = known and old_size[0] * old_size[1] > new_size[0] * new_size[1]
+                    # A larger old picture stays; one that is not ours also stays when the sizes cannot be compared.
+                    if smaller or (not ours and not known):
+                        if smaller:
+                            kept_larger.append(name)
+                        else:
+                            kept_theirs.append(name)
+                        kept_names[item.name] = name
+                        continue
+                # Replaced: swapped in whole, and the old one goes to the Trash (D-395, D-399).
                 swaps[item.name] = name
-                # The old file is kept aside and then goes to the Trash like the other old files (D-399).
                 earlier_run.append(name)
-                # Published by the swap below.
-                names[item.name] = name
-            # Not this title's own: kept, and named in the Run Log.
-            else:
-                # Remember it for the notes.
-                kept_plain.append(name)
-                # Still listed in the manifest under its name.
-                kept_names[item.name] = name
-            # Next item.
+            names[item.name] = name
             continue
         # This media file's own sidecar from an earlier run (D-395): the name starts with this file's stem, and what is there is a
         # plain file or a plain folder (never a link) of the same kind as the new one. The new one replaces it; the old one is kept
@@ -6745,18 +6759,23 @@ def publish_flat_package(staging, output, media_name, publish_media=None, note=N
             twin = f'{base}.{other}'
             # Test it.
             # A name this run publishes itself is never an old twin, so a new picture can never be sent to the Trash (#581).
-            # A plain-named twin (poster.png) is another title's when the folder is shared, so it is only this title's own when provable (D-555).
-            if (other != extension.lower() and twin not in different_type and twin not in names.values() and (own or not plain_picture(twin))
+            # Only a twin this title's earlier manifest lists is this title's own (D-616).
+            if (other != extension.lower() and twin not in different_type and twin not in names.values() and twin in listed_art
                     and (output / twin).is_file() and not (output / twin).is_symlink()):
                 # Remember it; it is named but never touched.
                 different_type.append(twin)
-    # This title's earlier files named with the media name in front of one of the six plain names are no longer made (D-553).
-    retired, retired_kept = retired_names(output, stem, set(names.values()))
+    # Files earlier builds saved under names no longer used (D-616).
+    retired, retired_kept = retired_names(output, stem, media_name,
+                                          set(names.values()) | {name for name in kept_names.values() if name in listed_art})
     # The staged picture names, before they are rewritten, so only pictures are listed as replaced pictures.
     staged_art = set(manifest['artwork'])
     # Rewrite the manifest's file lists with the final names.
     # dict.fromkeys keeps the order and lists a name once, even when two staged pictures share a final name.
-    manifest['artwork'] = list(dict.fromkeys(names.get(name) or kept_names[name] for name in manifest['artwork']))
+    # The manifest lists only files this app saved, now or earlier (D-616): a kept file that is not this title's own is never listed.
+    saved_names = set(names.values())
+    manifest['artwork'] = list(dict.fromkeys(
+        name for name in (names.get(staged) or kept_names.get(staged) for staged in manifest['artwork'])
+        if name and (name in saved_names or name in listed_art)))
     # The manifest lists the subtitle files under the names they really have (numbered ones). A file left as it was because the SAME file was
     # already there is not listed: it may be the person's own, and a later run must never send it to the Trash (D-556).
     made_subtitles = list(dict.fromkeys(subtitle_final.get(name, name) for name in manifest.get('subtitle_files', []) if name not in subtitle_skip))
@@ -6835,10 +6854,9 @@ def publish_flat_package(staging, output, media_name, publish_media=None, note=N
         manifest['kept_existing_artwork'] = list(kept)
     # NFO files not published (generic movie.nfo) are dropped from the list.
     manifest['nfo_aliases'] = [names[name] for name in manifest['nfo_aliases'] if name in names]
-    # The Plex file may have been renamed.
-    if '.plexmatch' in names:
-        # Point the manifest at the name used.
-        manifest['plexmatch'] = names['.plexmatch']
+    # No hint was saved for this episode: the manifest does not claim one.
+    if plex_left_out:
+        manifest.pop('plexmatch', None)
     # Save the updated manifest back in staging, to be published with the rest.
     manifest_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
     # A hidden name in `folder` that nothing uses yet (so an earlier run's kept copy is never overwritten).
@@ -7093,13 +7111,13 @@ def publish_flat_package(staging, output, media_name, publish_media=None, note=N
             if note and kept_pictures:
                 # Sentence.
                 say('Could not move the old picture to the Trash, so it was kept where it was (it is no longer used, and you can delete it): ' + ', '.join(kept_pictures) + '.')
-        # This title's earlier files named with the media name in front of a plain name are no longer made (D-553): to the Trash, never deleted.
+        # Files earlier builds saved under names no longer used (D-616): to the Trash, never deleted.
         if trash and retired:
             # Move them.
             trashed_old, kept_old, left_old = send_to_trash(retired)
             # Said once each way.
             if note and trashed_old:
-                say('Moved files that an earlier version named with the media name in front (these names are no longer used) to the Trash (you can get them back from the Trash): ' + ', '.join(trashed_old) + '.')
+                say('Moved files that an earlier version saved under names that are no longer used to the Trash (you can get them back from the Trash): ' + ', '.join(trashed_old) + '.')
             # Ones that changed or vanished.
             if note and left_old:
                 say('Left these old files alone because they had changed or gone before they could be moved to the Trash: ' + ', '.join(left_old) + '.')
@@ -7135,11 +7153,14 @@ def publish_flat_package(staging, output, media_name, publish_media=None, note=N
         # Old prefixed names that may be the person's own or another title's, and so were not touched (D-555).
         if note and retired_kept:
             # Sentence.
-            say('Kept these files with the media name in front, because this title\'s earlier package does not list them or the new plain file was not published (they may be yours): ' + ', '.join(retired_kept) + '.')
-        # Plain-named files that were already in the folder and were kept (D-553).
-        if note and kept_plain:
-            # Sentence.
-            say('Kept the file that was already in the folder under the same name and did not replace it (it may belong to another title): ' + ', '.join(kept_plain) + '.')
+            say('Kept these older files, because this title\'s earlier package does not list them, their replacement was not saved, or the folder holds another title (they may be yours): ' + ', '.join(retired_kept) + '.')
+        # Pictures already in the folder that were kept (D-616).
+        if note and kept_theirs:
+            say('Kept the file that was already in the folder under the same name and did not replace it (it may be yours): ' + ', '.join(kept_theirs) + '.')
+        # The Plex hint that could not be added.
+        if note and plex_left_out:
+            say('The folder\'s .plexmatch belongs to another show or season, or could not be extended, so it was left as it is and this '
+                'episode\'s hint was not added.')
         # Old ones that could not be moved to the Trash.
         if note and leftover:
             # Sentence; the work is finished, so a failure to write it down is ignored by say().

@@ -129,7 +129,7 @@ class CoverLimits(base.GeneratedFileTests):
         self.assertEqual((info['width'], info['height']), (5000, 3333))
         # It is not the original bytes, so it really was re-encoded.
         self.assertNotEqual(front, poster)
-        self.assertEqual((packaged.parent / 'poster.jpg').read_bytes(), poster)     # sidecar: byte for byte
+        self.assertEqual((packaged.parent / f'{packaged.stem}-poster.jpg').read_bytes(), poster)     # sidecar: byte for byte
         # Apple's reader returns the front cover, the same bytes
         # The same size and SHA-256 must be reported by Apple's reader.
         self.assertIn((len(front), hashlib.sha256(front).hexdigest()), apple_covers(packaged))
@@ -180,7 +180,7 @@ class CoverLimits(base.GeneratedFileTests):
         # The embedded cover is the converted bytes.
         self.assertEqual(front, data)
         # The poster file saved beside the media is the same JPEG.
-        self.assertEqual((packaged.parent / 'poster.jpg').read_bytes(), data)
+        self.assertEqual((packaged.parent / f'{packaged.stem}-poster.jpg').read_bytes(), data)
 
     # Scenario: every accepted format can be a poster; JPEG and PNG pass through unchanged. Failure means a supported format is rejected or good files are altered.
     def test_every_accepted_format_can_be_a_poster_and_jpeg_and_png_are_not_changed(self):

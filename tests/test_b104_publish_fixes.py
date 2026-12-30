@@ -66,7 +66,7 @@ class SharedFolderTests(unittest.TestCase):
         publish(self.root, out, 'A.mkv', '1', roles=('poster', 'fanart'))
         trashed, notes = publish(self.root, out, 'B.mkv', '1', roles=('poster', 'fanart'))
         self.assertEqual(trashed, [])
-        self.assertEqual((out / 'poster.jpg').read_bytes(), b'A.mkv-poster.jpg-1')
+        self.assertEqual((out / 'A-poster.jpg').read_bytes(), b'A.mkv-poster.jpg-1')
 
     # S3b: publishing A, B and then B again must not trash A's pictures or manifest.
     def test_second_run_of_the_second_title_keeps_the_first_titles_files(self):
@@ -74,55 +74,53 @@ class SharedFolderTests(unittest.TestCase):
         publish(self.root, out, 'A.mkv', '1')
         publish(self.root, out, 'B.mkv', '1')
         trashed, _ = publish(self.root, out, 'B.mkv', '2')
-        self.assertNotIn('poster.jpg', trashed)
-        self.assertNotIn('fanart.jpg', trashed)
-        self.assertNotIn('manifest.json', trashed)
-        self.assertEqual(json.loads((out / 'manifest.json').read_text())['media'], 'A.mkv')
+        self.assertEqual([name for name in trashed if name.startswith('A')], [])
+        self.assertEqual(json.loads((out / 'A.manifest.json').read_text())['media'], 'A.mkv')
 
     # S3 (own rule): a title alone in its folder, with a manifest that names it, still replaces its own pictures with a lookup.
     def test_own_pictures_are_still_replaced(self):
         out = self.folder()
         publish(self.root, out, 'A.mkv', '1')
         trashed, _ = publish(self.root, out, 'A.mkv', '2', roles=('poster', 'fanart'))
-        self.assertIn('poster.jpg', trashed)
-        self.assertEqual((out / 'poster.jpg').read_bytes(), b'A.mkv-poster.jpg-2')
+        self.assertIn('A-poster.jpg', trashed)
+        self.assertEqual((out / 'A-poster.jpg').read_bytes(), b'A.mkv-poster.jpg-2')
 
-    # S3 (file type step): another title's poster.png is never trashed because this title's lookup made a poster.jpg.
+    # S3 (file type step): a poster of another type that no manifest of this title lists is never trashed because a lookup made a jpg.
     def test_other_titles_poster_of_another_type_is_kept(self):
         out = self.folder()
-        publish(self.root, out, 'A.mkv', '1', art=('poster.png',))
+        (out / 'B-poster.png').write_bytes(b'someone else')
         trashed, _ = publish(self.root, out, 'B.mkv', '1', art=('poster.jpg',), roles=('poster',))
         self.assertEqual(trashed, [])
-        self.assertTrue((out / 'poster.png').exists())
+        self.assertTrue((out / 'B-poster.png').exists())
 
     # S4: an old prefixed picture that nothing replaces is the only copy and stays; it is named in the Run Log.
     def test_old_prefixed_pictures_stay_when_nothing_replaces_them(self):
         out = self.folder()
-        (out / 'A-poster.jpg').write_bytes(b'only poster')
-        (out / 'A-fanart.jpg').write_bytes(b'only fanart')
+        (out / 'A-backdrop.jpg').write_bytes(b'only backdrop')
+        (out / 'A-logo.png').write_bytes(b'only logo')
         trashed, notes = publish(self.root, out, 'A.mkv', '1', art=())
         self.assertEqual(trashed, [])
-        self.assertTrue((out / 'A-poster.jpg').exists() and (out / 'A-fanart.jpg').exists())
-        self.assertTrue(any('A-poster.jpg' in line for line in notes))
+        self.assertTrue((out / 'A-backdrop.jpg').exists() and (out / 'A-logo.png').exists())
+        self.assertTrue(any('A-backdrop.jpg' in line for line in notes))
 
-    # S4: a prefixed picture the earlier manifest lists and a plain one replaces is retired to the Trash.
+    # S4: an old name the earlier manifest lists, and whose replacement is saved, is retired to the Trash.
     def test_listed_prefixed_picture_with_a_published_replacement_is_retired(self):
         out = self.folder()
-        (out / 'A-poster.jpg').write_bytes(b'old')
-        (out / 'A.manifest.json').write_text(json.dumps({'media': 'A.mkv', 'artwork': ['A-poster.jpg']}))
-        trashed, _ = publish(self.root, out, 'A.mkv', '1', art=('poster.jpg',))
-        self.assertIn('A-poster.jpg', trashed)
-        self.assertEqual((out / 'poster.jpg').read_bytes(), b'A.mkv-poster.jpg-1')
+        (out / 'A-backdrop.jpg').write_bytes(b'old')
+        (out / 'A.manifest.json').write_text(json.dumps({'media': 'A.mkv', 'artwork': ['A-backdrop.jpg']}))
+        trashed, _ = publish(self.root, out, 'A.mkv', '1', art=('fanart.jpg',))
+        self.assertIn('A-backdrop.jpg', trashed)
+        self.assertEqual((out / 'A-fanart.jpg').read_bytes(), b'A.mkv-fanart.jpg-1')
 
-    # S4: "<name>-fanart.jpg" is kept when another title's plain fanart.jpg stays and so nothing replaced it.
+    # S4: "<name>-backdrop.jpg" is kept when its replacement is someone else's file, so nothing of ours replaced it.
     def test_prefixed_fanart_stays_when_the_plain_one_is_not_ours(self):
         out = self.folder()
-        publish(self.root, out, 'B.mkv', '1')
-        (out / 'A-fanart.jpg').write_bytes(b'A only fanart')
-        (out / 'A.manifest.json').write_text(json.dumps({'media': 'A.mkv', 'artwork': ['A-fanart.jpg']}))
+        (out / 'A-fanart.jpg').write_bytes(b'theirs')
+        (out / 'A-backdrop.jpg').write_bytes(b'A only backdrop')
+        (out / 'A.manifest.json').write_text(json.dumps({'media': 'A.mkv', 'artwork': ['A-backdrop.jpg']}))
         trashed, _ = publish(self.root, out, 'A.mkv', '1')
-        self.assertNotIn('A-fanart.jpg', trashed)
-        self.assertTrue((out / 'A-fanart.jpg').exists())
+        self.assertNotIn('A-backdrop.jpg', trashed)
+        self.assertTrue((out / 'A-backdrop.jpg').exists())
 
     # S4: another title whose name starts with this one ("Scary.Movie" and "Scary") keeps its NFO.
     def test_another_titles_nfo_is_never_taken_for_ours(self):
@@ -141,7 +139,7 @@ class SharedFolderTests(unittest.TestCase):
         self.assertEqual(trashed, [])
         self.assertEqual((out / 'A.en.sup').read_bytes(), b'user file')
         self.assertEqual((out / 'A.en.2.sup').read_bytes(), b'1')
-        self.assertIn('A.en.2.sup', json.loads((out / 'manifest.json').read_text())['subtitle_files'])
+        self.assertIn('A.en.2.sup', json.loads((out / 'A.manifest.json').read_text())['subtitle_files'])
         self.assertTrue(any('A.en.2.sup' in line for line in notes))
 
     # M3 (changed by D-556): this title's own earlier file (listed in its manifest) is replaced; a track this run merely does not make is NOT
@@ -154,7 +152,7 @@ class SharedFolderTests(unittest.TestCase):
         self.assertNotIn('A.en.2.sup', trashed)
         self.assertEqual((out / 'A.en.sup').read_bytes(), b'2')
         self.assertTrue((out / 'A.en.2.sup').exists())
-        self.assertIn('A.en.2.sup', json.loads((out / 'manifest.json').read_text())['subtitle_files'])
+        self.assertIn('A.en.2.sup', json.loads((out / 'A.manifest.json').read_text())['subtitle_files'])
 
     # M3: a file with the same bytes already there is simply left (nothing numbered, nothing trashed).
     def test_identical_subtitle_file_already_there_is_left_alone(self):
@@ -181,7 +179,7 @@ class RecheckTests(unittest.TestCase):
             trashed, notes = publish(self.root, self.out, media, '2', art=())
             self.assertEqual(subtitles_only(trashed), [])
             self.assertTrue((self.out / 'Out.und.sup').is_file())
-            self.assertIn('Out.und.sup', json.loads((self.out / 'manifest.json').read_text())['subtitle_files'])
+            self.assertIn('Out.und.sup', json.loads((self.out / 'Out.manifest.json').read_text())['subtitle_files'])
             self.assertTrue(any('Out.und.sup' in line for line in notes))
 
     # A track replaced under another ending is still sent to the Trash (the replacement is published).
@@ -195,7 +193,7 @@ class RecheckTests(unittest.TestCase):
     def test_identical_persons_file_is_not_listed_as_ours(self):
         (self.out / 'A.en.sup').write_bytes(b'1')
         publish(self.root, self.out, 'A.mkv', '1', art=(), files=('A.en.sup',), subtitles=('A.en.sup',))
-        self.assertNotIn('A.en.sup', json.loads((self.out / 'manifest.json').read_text()).get('subtitle_files', []))
+        self.assertNotIn('A.en.sup', json.loads((self.out / 'A.manifest.json').read_text()).get('subtitle_files', []))
         trashed, _ = publish(self.root, self.out, 'A.mkv', '2', art=())
         self.assertEqual(subtitles_only(trashed), [])
         self.assertTrue((self.out / 'A.en.sup').is_file())
@@ -216,8 +214,7 @@ class RecheckTests(unittest.TestCase):
             folder = self.root / f'f-{ending}'
             folder.mkdir()
             (folder / f'B.{ending}').write_bytes(b'x')
-            (folder / 'poster.jpg').write_bytes(b'B poster')
-            self.assertFalse(library.folder_is_own(folder, 'A', 'A.mkv'), ending)
+            self.assertTrue(library.holds_other_titles(folder, 'A', 'A.mkv'), ending)
 
     # A library root with films in subfolders: its own poster.jpg is not this title's and is never sent to the Trash.
     def test_videos_in_subfolders_make_a_folder_shared(self):
@@ -257,7 +254,7 @@ class SingAlongPublishTests(unittest.TestCase):
         self.assertEqual([name for name in trashed if 'singalong' in name], [])
         for name in first[1:]:
             self.assertEqual((self.out / name).read_bytes(), b'1')
-            self.assertIn(name, json.loads((self.out / 'manifest.json').read_text())['subtitle_files'])
+            self.assertIn(name, json.loads((self.out / 'A.manifest.json').read_text())['subtitle_files'])
 
     # An identical ".sup" already there does not push the sing-along files to a second number.
     def test_identical_sup_present_adds_the_sing_along_files_without_a_number(self):
@@ -330,9 +327,11 @@ class ThirdReviewTests(unittest.TestCase):
         work.mkdir(parents=True)
         (work / 'A.mkv').write_bytes(b'x')
         (self.out / 'poster.jpg').write_bytes(b'old')
-        self.assertTrue(library.folder_is_own(self.out, 'A', 'A.mkv'))
+        (self.out / 'manifest.json').write_text(json.dumps({'media': 'A.mkv', 'artwork': ['poster.jpg']}))
+        self.assertFalse(library.holds_other_titles(self.out, 'A', 'A.mkv'))
         trashed, _ = publish(self.root, self.out, 'A.mkv', 'new', art=('poster.jpg',), roles=('poster',))
-        self.assertEqual((self.out / 'poster.jpg').read_bytes(), b'A.mkv-poster.jpg-new')
+        self.assertIn('poster.jpg', trashed)
+        self.assertEqual((self.out / 'A-poster.jpg').read_bytes(), b'A.mkv-poster.jpg-new')
 
 
 # Tests of the subtitle file names themselves.

@@ -205,6 +205,10 @@ class FlatSeasonPicture(unittest.TestCase):
         # Create it.
         self.out.mkdir()
 
+    # An earlier manifest of this title that lists the name, so the file is this title's own (D-616).
+    def ours(self, name, episode=12):
+        (self.out / f'Show S39E{episode:02d}.manifest.json').write_text(json.dumps({'media': f'Show S39E{episode:02d}.mp4', 'artwork': [name]}))
+
     # Stages one episode with a poster and a season poster, then publishes it flat. Returns the notes and the manifest.
     def publish(self, episode, season_bytes=None, fail_media=False, replace=()):
         # Default season picture: 1000x1000.
@@ -249,13 +253,12 @@ class FlatSeasonPicture(unittest.TestCase):
         _, manifest = self.publish(12)
         # Bare season name and bare poster name.
         self.assertTrue((self.out / 'season39-poster.jpg').is_file())
-        # The poster has its plain name, with no file name in front (D-553).
-        self.assertTrue((self.out / 'poster.jpg').is_file())
-        # No prefixed season file, and no prefixed poster.
+        # The episode's own poster has the video's name in front (D-616).
+        self.assertTrue((self.out / 'Show S39E12-poster.jpg').is_file())
+        # No prefixed season file.
         self.assertFalse((self.out / 'Show S39E12-season39-poster.jpg').exists())
-        self.assertFalse((self.out / 'Show S39E12-poster.jpg').exists())
         # The manifest lists the names used.
-        self.assertEqual(manifest['artwork'], ['poster.jpg', 'season39-poster.jpg'])
+        self.assertEqual(manifest['artwork'], ['Show S39E12-poster.jpg', 'season39-poster.jpg'])
 
     # Scenario: no new lookup (no replace roles). Expectation: the existing season picture stays untouched and the notes say so.
     def test_without_a_lookup_nothing_is_replaced(self):
@@ -314,8 +317,8 @@ class FlatSeasonPicture(unittest.TestCase):
         self.publish(12, jpeg_of(3000, 3000), fail_media=True, replace={'season39-poster'})
         # The old picture is back.
         self.assertEqual((self.out / 'season39-poster.jpg').read_bytes(), old)
-        # The first episode's plain poster is still there, untouched (this run kept it, so an undo has nothing of it to remove) (D-553).
-        self.assertEqual((self.out / 'poster.jpg').read_bytes(), JPEG)
+        # The first episode's own poster is still there, untouched.
+        self.assertEqual((self.out / 'Show S39E11-poster.jpg').read_bytes(), JPEG)
         # No temporary files.
         self.assertEqual([p.name for p in self.out.iterdir() if p.name.endswith('.new')], [])
 
@@ -356,17 +359,18 @@ class FlatSeasonPicture(unittest.TestCase):
     # Scenario: an old poster.png is in the folder and the new lookup writes a .jpg poster, with no Trash available. Expectation: the old png is untouched and named as no longer used.
     def test_old_picture_of_a_different_type_is_named_when_there_is_no_trash(self):
         # The old picture of another file type, with the name this run's poster will get.
-        (self.out / 'poster.png').write_bytes(PNG)
+        (self.out / 'Show S39E12-poster.png').write_bytes(PNG)
+        self.ours('Show S39E12-poster.png')
         # Publish with a new lookup for the poster role.
         notes, manifest = self.publish(12, replace={'poster'})
         # The new jpg poster is written.
-        self.assertEqual((self.out / 'poster.jpg').read_bytes(), JPEG)
+        self.assertEqual((self.out / 'Show S39E12-poster.jpg').read_bytes(), JPEG)
         # The old png is exactly as it was.
-        self.assertEqual((self.out / 'poster.png').read_bytes(), PNG)
+        self.assertEqual((self.out / 'Show S39E12-poster.png').read_bytes(), PNG)
         # The Run Log names it as no longer used.
-        self.assertTrue(any('No longer used' in line and 'poster.png' in line for line in notes), notes)
+        self.assertTrue(any('No longer used' in line and 'Show S39E12-poster.png' in line for line in notes), notes)
         # The manifest lists it too.
-        self.assertEqual(manifest['unused_old_artwork'], ['poster.png'])
+        self.assertEqual(manifest['unused_old_artwork'], ['Show S39E12-poster.png'])
 
     # Stage a package with a new poster.jpg by hand and publish it with a Trash that is given.
     def publish_with_trash(self, trash):
@@ -388,7 +392,8 @@ class FlatSeasonPicture(unittest.TestCase):
     # Scenario (D-417): old poster.png, new poster.jpg, a Trash is available. Expectation: only the old png goes to the Trash, the new jpg stays, other files are untouched.
     def test_old_picture_of_a_different_type_goes_to_the_trash(self):
         # The old picture, a neighbour of another role and an unrelated file.
-        (self.out / 'poster.png').write_bytes(PNG)
+        (self.out / 'Show S39E12-poster.png').write_bytes(PNG)
+        self.ours('Show S39E12-poster.png')
         (self.out / 'fanart.png').write_bytes(b'fan')
         (self.out / 'other.png').write_bytes(b'other')
         # A pretend Trash that records and removes what it is given.
@@ -398,38 +403,40 @@ class FlatSeasonPicture(unittest.TestCase):
             path.unlink()
         notes = self.publish_with_trash(trash)
         # Only the old png was given to the Trash.
-        self.assertIn(('poster.png', PNG), sent)
-        self.assertFalse((self.out / 'poster.png').exists())
+        self.assertIn(('Show S39E12-poster.png', PNG), sent)
+        self.assertFalse((self.out / 'Show S39E12-poster.png').exists())
         # The new poster is there, and no other role's picture or unrelated file was touched.
-        self.assertEqual((self.out / 'poster.jpg').read_bytes(), JPEG)
+        self.assertEqual((self.out / 'Show S39E12-poster.jpg').read_bytes(), JPEG)
         self.assertEqual((self.out / 'fanart.png').read_bytes(), b'fan')
         self.assertEqual((self.out / 'other.png').read_bytes(), b'other')
-        self.assertEqual([name for name, _ in sent if name.endswith('.png')], ['poster.png'])
+        self.assertEqual([name for name, _ in sent if name.endswith('.png')], ['Show S39E12-poster.png'])
         # The Run Log says so, and does not say "you can delete it" for it.
-        self.assertTrue(any('Moved the old picture to the Trash' in line and 'poster.png' in line for line in notes), notes)
-        self.assertFalse(any(line.startswith('No longer used') and 'poster.png' in line for line in notes), notes)
+        self.assertTrue(any('Moved the old picture to the Trash' in line and 'Show S39E12-poster.png' in line for line in notes), notes)
+        self.assertFalse(any(line.startswith('No longer used') and 'Show S39E12-poster.png' in line for line in notes), notes)
 
     # Scenario (#581): one run stages a poster in two file types and the folder already holds an old poster.png. Expectation: the new png
     # is a name this run publishes, so it is never treated as an old twin and never sent to the Trash.
     def test_a_picture_published_by_this_run_is_never_trashed(self):
-        (self.out / 'poster.png').write_bytes(b'old')
+        (self.out / 'Show S39E12-poster.png').write_bytes(b'old')
+        self.ours('Show S39E12-poster.png')
         stage = Path(tempfile.mkdtemp(dir=self.base))
         (stage / 'Show S39E12.mp4').write_bytes(b'x')
         (stage / 'poster.jpg').write_bytes(JPEG)
-        (stage / 'poster.png').write_bytes(PNG)
-        (stage / 'manifest.json').write_text(json.dumps({'artwork': ['poster.jpg', 'poster.png'], 'nfo_aliases': []}))
+        (stage / 'Show S39E12-poster.png').write_bytes(PNG)
+        (stage / 'manifest.json').write_text(json.dumps({'artwork': ['poster.jpg', 'Show S39E12-poster.png'], 'nfo_aliases': []}))
         sent = []
         library.publish_flat_package(stage, self.out, 'Show S39E12.mp4', None, note=lambda line: None, replace_roles={'poster'}, trash=sent.append)
         # The swapped-out old png may go to the Trash from its holder folder, but nothing is taken from the published names.
         self.assertEqual([path for path in sent if path.parent == self.out], [])
-        self.assertEqual((self.out / 'poster.jpg').read_bytes(), JPEG)
-        self.assertEqual((self.out / 'poster.png').read_bytes(), PNG)
+        self.assertEqual((self.out / 'Show S39E12-poster.jpg').read_bytes(), JPEG)
+        self.assertEqual((self.out / 'Show S39E12-poster.png').read_bytes(), PNG)
 
     # Scenario (#581 point 4): the old picture is removed by someone else between the look and the Trash step. Expectation: nothing is
     # sent to the Trash and the Run Log says it was left alone.
     def test_an_old_picture_that_vanishes_is_named_in_the_log(self):
-        old = self.out / 'poster.png'
+        old = self.out / 'Show S39E12-poster.png'
         old.write_bytes(PNG)
+        self.ours('Show S39E12-poster.png')
         stage = Path(tempfile.mkdtemp(dir=self.base))
         (stage / 'Show S39E12.mp4').write_bytes(b'x')
         (stage / 'poster.jpg').write_bytes(JPEG)
@@ -437,45 +444,54 @@ class FlatSeasonPicture(unittest.TestCase):
         notes, sent = [], []
         # The media step runs before the Trash step; it removes the old picture.
         library.publish_flat_package(stage, self.out, 'Show S39E12.mp4', lambda media: old.unlink(), note=notes.append, replace_roles={'poster'}, trash=sent.append)
-        self.assertEqual(sent, [])
-        self.assertTrue(any('Left the old picture alone' in line and 'poster.png' in line for line in notes), notes)
+        self.assertEqual([path.name for path in sent if path.name.endswith('.png')], [])
+        self.assertTrue(any('Left the old picture alone' in line and 'Show S39E12-poster.png' in line for line in notes), notes)
 
     # Scenario (D-417): the Trash refuses. Expectation: the old png stays exactly as it was and the Run Log says it was kept; the publish still works.
     def test_a_refusing_trash_keeps_the_old_picture(self):
         # The old picture.
-        (self.out / 'poster.png').write_bytes(PNG)
+        (self.out / 'Show S39E12-poster.png').write_bytes(PNG)
+        self.ours('Show S39E12-poster.png')
         # A Trash that always refuses.
         def refuse(path):
             raise OSError('no trash here')
         notes = self.publish_with_trash(refuse)
         # Kept untouched, and the new one is in place.
-        self.assertEqual((self.out / 'poster.png').read_bytes(), PNG)
-        self.assertEqual((self.out / 'poster.jpg').read_bytes(), JPEG)
+        self.assertEqual((self.out / 'Show S39E12-poster.png').read_bytes(), PNG)
+        self.assertEqual((self.out / 'Show S39E12-poster.jpg').read_bytes(), JPEG)
         # The Run Log says it was kept.
-        self.assertTrue(any('Could not move the old picture to the Trash' in line and 'poster.png' in line for line in notes), notes)
+        self.assertTrue(any('Could not move the old picture to the Trash' in line and 'Show S39E12-poster.png' in line for line in notes), notes)
 
     # Scenario (D-417): a symbolic link with the old picture's name. Expectation: it is not given to the Trash.
     def test_a_link_is_never_sent_to_the_trash(self):
         # A target outside the folder and a link to it with the old name.
         target = self.base / 'elsewhere.png'
         target.write_bytes(PNG)
-        (self.out / 'poster.png').symlink_to(target)
+        (self.out / 'Show S39E12-poster.png').symlink_to(target)
         sent = []
         self.publish_with_trash(sent.append)
         # Nothing was given to the Trash.
-        self.assertEqual(sent, [])
-        self.assertTrue((self.out / 'poster.png').is_symlink())
+        self.assertEqual([path.name for path in sent if path.name.endswith('.png')], [])
+        self.assertTrue((self.out / 'Show S39E12-poster.png').is_symlink())
 
     # Scenario: the same old png but no new lookup. Expectation: nothing is said about it.
     def test_no_lookup_no_different_type_note(self):
         # The old picture.
-        (self.out / 'poster.png').write_bytes(PNG)
+        (self.out / 'Show S39E12-poster.png').write_bytes(PNG)
         # Publish without a lookup.
         notes, manifest = self.publish(12)
         # Still untouched.
-        self.assertEqual((self.out / 'poster.png').read_bytes(), PNG)
+        self.assertEqual((self.out / 'Show S39E12-poster.png').read_bytes(), PNG)
         # Not named.
         self.assertFalse(any('No longer used' in line for line in notes), notes)
+
+    # Scenario (D-616): a picture of another type that no manifest of this title lists is never sent to the Trash.
+    def test_an_unlisted_picture_of_another_type_is_never_trashed(self):
+        (self.out / 'Show S39E12-poster.png').write_bytes(PNG)
+        sent = []
+        self.publish_with_trash(sent.append)
+        self.assertEqual(sent, [])
+        self.assertEqual((self.out / 'Show S39E12-poster.png').read_bytes(), PNG)
 
 
 # Skip unless the picture tools exist.
@@ -515,8 +531,11 @@ class FolderPackagePictures(base.GeneratedFileTests):
         folder = source.parent / 'out'
         # Package it.
         worker.library.package(target, folder, record, worker.probe, dict(art), faststart=worker.layout_step(True))
-        # Each role, with its aliases, is identical to what was given.
-        for name, data in art.items():
+        # Each picture, under the name it has beside the video (the wide poster is the episode's picture), is identical to what was given.
+        stem = 'The Show s39e12'
+        given = {f'{stem}-thumb.jpg': jpg, f'{stem}.jpg': jpg, f'{stem}-fanart.jpg': jpg, f'{stem}-landscape.png': png,
+                 f'{stem}-clearlogo.png': png, 'season39-poster.jpg': jpg, 'folder.jpg': jpg}
+        for name, data in given.items():
             # Name the case.
             with self.subTest(name):
                 # Same bytes.

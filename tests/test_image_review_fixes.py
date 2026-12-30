@@ -100,7 +100,7 @@ class Posters(base.GeneratedFileTests):
         # The packaged MKV itself must exist.
         self.assertTrue((out / 'Movie (2020).mkv').is_file())
         # The poster copy must equal the original bytes, proving no conversion happened.
-        self.assertEqual((out / 'poster.jpg').read_bytes(), tiff)
+        self.assertEqual(next(out.glob('*-poster.jpg')).read_bytes(), tiff)
         # The picture cannot be an embedded cover, so the Run Log says it stays beside the file only (D-381).
         self.assertIn('was not put inside the file as its cover picture', printed)
 
@@ -111,7 +111,7 @@ class Posters(base.GeneratedFileTests):
         # Package an MKV with that poster.
         out, printed = self.package('.mkv', 'poster.png', big)
         # The poster must be copied unchanged.
-        self.assertEqual((out / 'poster.png').read_bytes(), big)
+        self.assertEqual(next(out.glob('*-poster.png')).read_bytes(), big)
         # The embedded cover is made smaller for the 5000 pixel ceiling, and the Run Log says so, as for an MP4.
         self.assertIn('Cover picture: Converted', printed)
 
@@ -124,7 +124,7 @@ class Posters(base.GeneratedFileTests):
         # The conversion message must be printed for an MP4.
         self.assertIn('Cover picture: Converted', printed)
         # The sidecar poster copy is still byte for byte the original.
-        self.assertEqual((out / 'poster.png').read_bytes(), big)
+        self.assertEqual(next(out.glob('*-poster.png')).read_bytes(), big)
 
 
 # Tests that the Swift app passes the picture settings to the queue inspection worker. They protect the link between app and worker;
