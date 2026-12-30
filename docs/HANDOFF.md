@@ -1,8 +1,19 @@
 # Handoff (current state only; overwritten, not appended)
 
-Written 27 December 2026, evening. "Reported" means an earlier session said so and it was not checked again for this page.
+Updated 30 December 2026. "Reported" means an earlier session said so and it was not checked again for this page.
 
-Note: this page is the b110 state. The older build-87 handoff text that `wip` (7adea2b1) carried was superseded and dropped in the consolidation merge (branch `consolidate-b110`).
+## Now: build 115 (30 December 2026): made, notarised, NOT yet verified
+
+- Branch `wip` holds all current work. Main LLM: Claude Code. Next build number: 116.
+- Version 0.38.0, build 115, from the commit that set `app_build=115`. Normal app and private Plus app are in the main checkout's `build/test/` (114 moved to `build/test/build114/`). The DMG and `.sha256` are in `.claude/worktrees/b115-build-final/build/release/`.
+- The build script's checks passed: Developer ID signed, notarised (Accepted), stapled, accepted by Gatekeeper. Nothing published, tagged or released.
+- Same app code as builds 113 and 114.
+- Full test suite on this code: running; result not yet recorded here.
+- NOT RUN: real Plex/TV playback, QuickTime, a real NAS, the app's windows, the Codex cross-review.
+- The build printed Swift concurrency warnings in `MacRemuxHelperApp.swift`; one says it becomes an error in Swift 6 language mode. Not filed.
+- Open: #765 (backport workflow fails to start). Waiting on the owner: try build 115; confirm the repository is meant to be public.
+
+Older sections below are history and may be out of date.
 
 ## After build 114 (29 December 2026)
 
