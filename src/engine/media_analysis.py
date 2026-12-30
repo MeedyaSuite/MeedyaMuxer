@@ -1439,7 +1439,10 @@ def pq_brightness(level):
 def software_frames(path, stream, report_progress):
     # ffprobe -show_frames decodes every frame; -threads 0 uses all processor cores; the entries are picture type,
     # interlacing flags and a timestamp (https://ffmpeg.org/ffprobe.html).
-    command = (find('ffprobe'), '-v', 'error', '-threads', '0', '-select_streams', str(stream['index']),
+    # 'repeat+' prints every message on its own line. Without it, identical messages that happen to arrive together are
+    # folded into 'Last message repeated N times', and whether they arrive together depends on thread timing, so the
+    # count differed between runs (https://ffmpeg.org/ffprobe.html#Generic-options, -loglevel).
+    command = (find('ffprobe'), '-v', 'repeat+error', '-threads', '0', '-select_streams', str(stream['index']),
                '-show_frames', '-show_entries',
                'frame=pict_type,interlaced_frame,top_field_first,best_effort_timestamp_time',
                '-of', 'compact=p=0', path)

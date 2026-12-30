@@ -29,6 +29,7 @@ Version 0.38.0, internal test builds 89 to 115. Not published.
 
 ### Fixed
 
+- Check Video: the number of decoding messages for a damaged file no longer changes from one run to the next.
 - The sing-along text files are saved beside the film again.
 - Saving again without looking the title up no longer replaces, renames or removes any picture already beside a video; only missing ones are added.
 - Silent speakers in AAC copies of quad, 4.0, 6.0, hexagonal, 6.1 and octagonal sound.

@@ -261,6 +261,14 @@ class SameFindings(unittest.TestCase):
                 # Figure for figure and word for word.
                 self.assertEqual(normal, software)
 
+    # A folded message ('Last message repeated N times') would make the message count depend on thread timing.
+    def test_software_decoding_asks_for_every_message(self):
+        with mock.patch.object(analysis, 'start', side_effect=OSError('not run')) as started:
+            with self.assertRaises(OSError):
+                analysis.software_frames('any.ts', {'index': 0}, lambda seconds: None)
+        command = started.call_args[0][0]
+        self.assertEqual(command[command.index('-v') + 1], 'repeat+error')
+
     # Runs all three stages on a real clip.
     def test_a_clean_hevc_clip_really_uses_the_hardware(self):
         path = next(clip for clip in self.clips if clip.name == 'progressive.mkv')

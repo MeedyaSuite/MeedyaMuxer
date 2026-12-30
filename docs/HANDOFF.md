@@ -8,7 +8,7 @@ Updated 30 December 2026.
 - The apps are in the main checkout's `build/test/`. Same app code as builds 113 and 114.
 - Build 115 carries the guide as it was before the documentation sweep of 30 December; the corrected guide and in-app text need build 116.
 - Newest published build: 88 (0.36.1, pre-release on `alpha`).
-- Full test suite on build 115's code, before the wording changes of 30 December: passed, 5,865 tests, 0 failures, 5 skipped. Not run since those changes, or since the naming and sing-along changes.
+- Full test suite at commit `81a7ff6c` (all naming, sing-along and wording changes): 5,927 tests, 1 failure, 5 skipped. The failure was a random one: the decoding-message count for a damaged file depended on thread timing. Fixed in the commit that carries this page; the analysis tests pass (the once-failing one 20 times in a row). The full suite has not been run again since that fix or the damaged-checksum-list fix (`fe8ad8d0`).
 - Build 115's DMG is in `.claude/worktrees/b115-build-final/build/release/`.
 
 ## Not checked (nobody has done these)
@@ -18,7 +18,7 @@ Updated 30 December 2026.
 - The full list is #769.
 
 ## Next
-1. Sidecar file names (D-616) and saving all sing-along files (D-617, #768): built and pushed. A review found four serious faults, fixed under D-619 and D-620, and D-621 (the owner: never touch existing pictures without a lookup) was built after them. The D-621 change had no separate re-review. Run the full test suite. Not tried in Plex, Jellyfin, Emby, Kodi or Infuse.
+1. Sidecar file names (D-616) and saving all sing-along files (D-617, #768): built and pushed; review faults fixed (D-619, D-620), then D-621 (the owner: never touch existing pictures without a lookup), which had a focused review with nothing serious. Not tried in Plex, Jellyfin, Emby, Kodi or Infuse (#778). Smaller items: #776, #777, #781, #782. Possible faults still to check: #783 to #786.
 2. Make build 116 with the corrected text.
 3. Codex review, starting with joins and uncompressed sound (D-560 to D-592), then the file layout and repair (D-594 to D-610).
 4. #765: the workflow that copies updates from `main` to the other branches does not start.
@@ -29,7 +29,8 @@ Updated 30 December 2026.
 - Which licence the project has (#774).
 - Button questions (#770), the stray file and old branches (#771), the shared rules folder (#772).
 - Try build 115.
+- The shared side-file standard: seven questions in MeedyaSuite-specs pull request 20, then merging it. Muxer differs from the agreed safe file writing standard until they are answered. HDR burn-in rules are specs issue 19.
 
 ## Where things are
-- Decisions: `docs/decisions/README.md` (search before asking). Plan: `docs/PROJECT_PLAN.md`. Building and its traps: `docs/BUILDING.md`. File map: `docs/LAYOUT.md`. Changes: `CHANGELOG.md`. Project rules: `.claude/CLAUDE.md`. Open work: GitHub issues.
+- Decisions: `docs/decisions/README.md` (search before asking). Plan: `docs/PROJECT_PLAN.md`. Building and its traps: `docs/BUILDING.md`. File map: `docs/LAYOUT.md`. Changes: `CHANGELOG.md`. Project rules: `.claude/CLAUDE.md`. Open work: GitHub issues. Sing-along burn-in design and related checks: MeedyaConverter #580 to #596.
 - Standards that apply: B1, B2, B4, B5, B6, B9, B11, B12, B14. Not: B3, B7, B8, B10, B13. No scheduled check has a recorded date.
