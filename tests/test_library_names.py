@@ -213,7 +213,8 @@ class FlatPublishTests(Folders):
         old = ['poster.jpg', 'fanart.jpg', 'backdrop.jpg', 'clearlogo.png', 'logo.png', 'landscape.jpg']
         for name in old:
             (self.out / name).write_bytes(b'old')
-        (self.out / 'manifest.json').write_text(json.dumps({'media': NAME, 'artwork': old}))
+        # The listing alone is not proof (D-619): the earlier run also says it replaced them.
+        (self.out / 'manifest.json').write_text(json.dumps({'media': NAME, 'artwork': old, 'replaced_artwork': old}))
         self.publish('a', art={'poster.jpg': b'p', 'fanart.jpg': b'f', 'clearlogo.png': b'c'})
         self.assertEqual(sorted(self.trashed), sorted(['poster.jpg', 'fanart.jpg', 'backdrop.jpg', 'clearlogo.png', 'logo.png', 'manifest.json']))
         # No landscape was supplied, so there is no replacement for it: kept and named.
@@ -241,7 +242,8 @@ class FlatPublishTests(Folders):
         old = [f'{STEM}-backdrop.jpg', f'{STEM}-logo.png', f'{STEM}-folder.jpg', f'{STEM}.plexmatch']
         for name in old:
             (self.out / name).write_bytes(b'old')
-        (self.out / f'{STEM}.manifest.json').write_text(json.dumps({'media': NAME, 'artwork': old[:3], 'plexmatch': old[3]}))
+        (self.out / f'{STEM}.manifest.json').write_text(json.dumps({'media': NAME, 'artwork': old[:3], 'replaced_artwork': old[:3],
+                                                                   'plexmatch': old[3]}))
         self.publish('a', art={'poster.jpg': b'p', 'fanart.jpg': b'f', 'clearlogo.png': b'c'})
         self.assertEqual(sorted(name for name in self.trashed if name in old), sorted(old))
 
@@ -277,6 +279,100 @@ class FlatPublishTests(Folders):
         self.publish('a')
         self.assertNotIn(f'{STEM}-poster.jpg', self.manifest()['artwork'])
         self.assertNotIn('folder.jpg', self.manifest()['artwork'])
+
+
+# Faults found in review (D-619): a listing is not proof, a changed picture is the person's, and an unreadable or clashing file never
+# fails the save.
+class OwnershipTests(Folders):
+    def plain_manifest(self, out, **lists):
+        (out / 'manifest.json').write_text(json.dumps({'media': NAME, **lists}))
+
+    def test_a_listed_but_unproven_plain_picture_is_kept(self):
+        theirs = {'poster.jpg': png(2000, 3000, b'USER'), 'folder.jpg': png(2000, 3000, b'USERF')}
+        for name, data in theirs.items():
+            (self.out / name).write_bytes(data)
+        self.plain_manifest(self.out, artwork=sorted(theirs))
+        self.publish('a', art={'poster.jpg': png(1000, 1500, b'APP')})
+        for name, data in theirs.items():
+            self.assertEqual((self.out / name).read_bytes(), data, name)
+            self.assertNotIn(name, self.trashed)
+        self.assertTrue(any('poster.jpg' in line and 'Kept' in line for line in self.notes), self.notes)
+
+    def test_a_larger_old_plain_picture_is_not_binned_for_a_smaller_one(self):
+        old = png(4000, 6000, b'BIG')
+        (self.out / 'poster.jpg').write_bytes(old)
+        self.plain_manifest(self.out, artwork=['poster.jpg'], replaced_artwork=['poster.jpg'])
+        self.publish('a', art={'poster.jpg': png(1000, 1500, b'small')}, roles=('poster',))
+        self.assertEqual((self.out / 'poster.jpg').read_bytes(), old)
+        self.assertTrue(any('poster.jpg' in line for line in self.notes), self.notes)
+
+    def rerun_after_a_hand_swap(self, swapped, other):
+        self.publish('a', art={'poster.jpg': png(1000, 1500, b'APP')})
+        chosen = png(2000, 3000, b'CHOICE')
+        (self.out / swapped).write_bytes(chosen)
+        (self.out / NAME).write_bytes(b'video')
+        self.publish('b', art=library.local_artwork(self.out / NAME))
+        self.assertEqual((self.out / swapped).read_bytes(), chosen)
+        self.assertEqual((self.out / other).read_bytes(), chosen)
+        # A third run still keeps the person's picture.
+        (self.out / NAME).write_bytes(b'video')
+        self.publish('c', art=library.local_artwork(self.out / NAME))
+        self.assertEqual((self.out / swapped).read_bytes(), chosen)
+
+    def test_a_hand_swapped_poster_wins(self):
+        self.rerun_after_a_hand_swap(f'{STEM}-poster.jpg', f'{STEM}.jpg')
+
+    def test_a_hand_swapped_video_named_picture_wins(self):
+        self.rerun_after_a_hand_swap(f'{STEM}.jpg', f'{STEM}-poster.jpg')
+
+    def test_a_changed_picture_is_not_replaced_without_a_lookup(self):
+        self.publish('a')
+        (self.out / f'{STEM}-fanart.jpg').write_bytes(b'mine now')
+        self.publish('b')
+        self.assertEqual((self.out / f'{STEM}-fanart.jpg').read_bytes(), b'mine now')
+        self.assertNotIn(f'{STEM}-fanart.jpg', self.manifest()['artwork'])
+
+    def test_a_type_change_without_a_lookup_removes_our_stale_picture_quietly(self):
+        self.publish('a', art={'poster.jpg': png(10, 15, b'A')})
+        self.publish('b', art={'poster.png': png(20, 30, b'B')})
+        self.assertNotIn(f'{STEM}-poster.jpg', self.names())
+        self.assertNotIn(f'{STEM}.jpg', self.names())
+        self.assertFalse(any('changed or gone' in line for line in self.notes), self.notes)
+
+    def test_an_unreadable_picture_does_not_fail_the_save(self):
+        season = self.folder('Show/Season 1')
+        series = season.parent / 'season01-poster.jpg'
+        series.write_bytes(png(10, 15, b'X'))
+        for path in (series, self.out / f'{STEM}-poster.jpg'):
+            path.write_bytes(png(10, 15, b'X'))
+            path.chmod(0)
+            self.addCleanup(path.chmod, 0o644)
+        self.publish('a', art={'poster.jpg': png(10, 15, b'Y')}, roles=('poster',))
+        record = {'type': 'episode', 'season': 1, 'episode': 1, 'show': 'Show'}
+        self.publish('b', 'Show S01E01.mkv', out=season, record=record,
+                     art={'poster.jpg': png(16, 9, b'A'), 'season01-poster.jpg': png(10, 15, b'S')})
+        self.assertIn('Show S01E01.mkv', self.names(season))
+
+    def test_a_video_named_like_a_fixed_name_still_saves(self):
+        self.publish('a', 'Folder.mkv', out=self.folder('one'), art={'poster.jpg': png(10, 15, b'A')})
+        season = self.folder('Show/Season 1')
+        record = {'type': 'episode', 'season': 1, 'episode': 1, 'show': 'Show'}
+        self.publish('b', 'Season01.mkv', out=season, record=record,
+                     art={'poster.jpg': png(16, 9, b'A'), 'season01-poster.jpg': png(10, 15, b'S')})
+        self.assertIn('Folder.mkv', self.names(self.root / 'one'))
+        self.assertIn('Season01.mkv', self.names(season))
+
+    def test_a_different_notes_file_is_kept_and_does_not_number_the_track(self):
+        (self.out / 'Film (2020).en.singalong-notes.md').write_bytes(b'earlier notes')
+        staged = stage(self.root, 'a', extra=((f'{STEM}.en.sup', b'PG'), (f'{STEM}.en.singalong-notes.md', b'ours')))
+        data = json.loads((staged / 'manifest.json').read_text())
+        data['subtitle_files'] = [f'{STEM}.en.sup', f'{STEM}.en.singalong-notes.md']
+        (staged / 'manifest.json').write_text(json.dumps(data))
+        library.publish_flat_package(staged, self.out, NAME, None, note=self.notes.append, trash=self.trash)
+        self.assertEqual((self.out / f'{STEM}.en.singalong-notes.md').read_bytes(), b'earlier notes')
+        self.assertIn(f'{STEM}.en.sup', self.names())
+        self.assertFalse([name for name in self.names() if '.en.2.' in name])
+        self.assertTrue(any('singalong-notes.md' in line and 'kept' in line.lower() for line in self.notes), self.notes)
 
 
 # Season posters (D-616): in a season folder inside a folder named after the show, each player's name, once per season.

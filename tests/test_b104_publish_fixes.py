@@ -107,7 +107,7 @@ class SharedFolderTests(unittest.TestCase):
     def test_listed_prefixed_picture_with_a_published_replacement_is_retired(self):
         out = self.folder()
         (out / 'A-backdrop.jpg').write_bytes(b'old')
-        (out / 'A.manifest.json').write_text(json.dumps({'media': 'A.mkv', 'artwork': ['A-backdrop.jpg']}))
+        (out / 'A.manifest.json').write_text(json.dumps({'media': 'A.mkv', 'artwork': ['A-backdrop.jpg'], 'replaced_artwork': ['A-backdrop.jpg']}))
         trashed, _ = publish(self.root, out, 'A.mkv', '1', art=('fanart.jpg',))
         self.assertIn('A-backdrop.jpg', trashed)
         self.assertEqual((out / 'A-fanart.jpg').read_bytes(), b'A.mkv-fanart.jpg-1')
@@ -327,7 +327,7 @@ class ThirdReviewTests(unittest.TestCase):
         work.mkdir(parents=True)
         (work / 'A.mkv').write_bytes(b'x')
         (self.out / 'poster.jpg').write_bytes(b'old')
-        (self.out / 'manifest.json').write_text(json.dumps({'media': 'A.mkv', 'artwork': ['poster.jpg']}))
+        (self.out / 'manifest.json').write_text(json.dumps({'media': 'A.mkv', 'artwork': ['poster.jpg'], 'replaced_artwork': ['poster.jpg']}))
         self.assertFalse(library.holds_other_titles(self.out, 'A', 'A.mkv'))
         trashed, _ = publish(self.root, self.out, 'A.mkv', 'new', art=('poster.jpg',), roles=('poster',))
         self.assertIn('poster.jpg', trashed)

@@ -617,3 +617,4 @@ machine-detectable:
 | [D-616](616-library-files-take-the-videos-name-in-front-again-except-the-names-the-apps-fix-themselves.md) | 2026-12-30 | Library files take the video's name in front again, except the names the apps fix themselves (supersedes D-553, and D-559 and D-375 in part) | in force |
 | [D-617](617-every-sing-along-file-is-saved-beside-the-film.md) | 2026-12-30 | Every sing-along file is saved beside the film (refines D-447, D-554, D-555) | in force |
 | [D-618](618-the-meedyamuxer-repository-stays-public.md) | 2026-12-30 | The MeedyaMuxer repository stays public | in force |
+| [D-619](619-a-picture-counts-as-the-apps-own-only-while-proven-and-unchanged-and-the-notes-file-never-blocks.md) | 2026-12-30 | A picture counts as the app's own only while proven and unchanged, and the notes file never blocks a job (refines D-555, D-616, D-617) | in force |

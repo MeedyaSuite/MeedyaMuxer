@@ -26,6 +26,16 @@ NUMBERED = re.compile(r'^\d+\.(?P<code>[A-Za-z0-9_-]+)\.(?P<ending>sup|mks|idx|s
 SINGALONG_PART = re.compile(r'\.singalong\.(?:ass|vtt|ttml|srt|json)|\.singalong-notes\.txt')
 
 
+# The ending of the published sing-along notes. The notes only explain the other files, so a different file of that name never stops a
+# job: it is kept and ours is left out (D-619).
+NOTES = '.singalong-notes.md'
+
+
+# How a skipped file is reported. The worker replaces this with its Run Log function. Input: one plain sentence.
+def say(message):
+    pass
+
+
 # The manifest entries of the working folder, in track order. Input: folder. Output: a list of dicts; empty when there is no
 # readable manifest.json. Never raises for a missing or damaged file (a damaged manifest means the file-name fallback is used).
 def manifest_entries(folder):
@@ -142,7 +152,7 @@ def taken(files, directory):
     clashes = []
     for path, final in files:
         target = Path(directory) / final
-        if not os.path.lexists(target):
+        if not os.path.lexists(target) or final.endswith(NOTES):
             continue
         same = target.is_file() and not target.is_symlink() and same_content(path, target)
         if not same:
@@ -158,7 +168,7 @@ def exists_beside(destination):
     destination = Path(destination)
     stem = Path(destination.name).stem
     pattern = re.compile(re.escape(stem) + r'\.[A-Za-z0-9_-]+(?:\.\d+)?'
-                         r'(?:(?:\.crop-adjusted)?\.(?:sup|mks|idx|sub)|\.singalong\.(?:ass|vtt|ttml|srt|json)|\.singalong-notes\.md)$')
+                         r'(?:(?:\.crop-adjusted)?\.(?:sup|mks|idx|sub)|\.singalong\.(?:ass|vtt|ttml|srt|json))$')
     try:
         return any(pattern.match(name) for name in os.listdir(destination.parent))
     except OSError:
@@ -195,8 +205,15 @@ def publish_files(files, directory, publisher):
     try:
         for path, final in files:
             target = Path(directory) / final
-            # Already there with the same bytes (the same film saved under another ending): nothing to place.
+            # Already there with the same bytes (the same film saved under another ending): nothing to place. A different notes
+            # file is kept as well, and said.
             if os.path.lexists(target):
+                try:
+                    differs = final.endswith(NOTES) and not filecmp.cmp(path, target, shallow=False)
+                except OSError:
+                    differs = True
+                if differs:
+                    say(f'{final} was already there and is different, so it was kept and the new sing-along notes were not saved.')
                 continue
             publisher(path, target)
             placed.append(target)

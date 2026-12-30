@@ -205,9 +205,9 @@ class FlatSeasonPicture(unittest.TestCase):
         # Create it.
         self.out.mkdir()
 
-    # An earlier manifest of this title that lists the name, so the file is this title's own (D-616).
+    # An earlier manifest of this title that lists the name and says it replaced it: a listing alone is not proof (D-619).
     def ours(self, name, episode=12):
-        (self.out / f'Show S39E{episode:02d}.manifest.json').write_text(json.dumps({'media': f'Show S39E{episode:02d}.mp4', 'artwork': [name]}))
+        (self.out / f'Show S39E{episode:02d}.manifest.json').write_text(json.dumps({'media': f'Show S39E{episode:02d}.mp4', 'artwork': [name], 'replaced_artwork': [name]}))
 
     # Stages one episode with a poster and a season poster, then publishes it flat. Returns the notes and the manifest.
     def publish(self, episode, season_bytes=None, fail_media=False, replace=()):

@@ -4,6 +4,7 @@
 """Generated files only: no network, no real disc, no real drive."""
 # JSON for the working manifest.
 import json
+from unittest import mock
 # Path handles file locations.
 from pathlib import Path
 # shutil removes scratch folders.
@@ -155,6 +156,22 @@ class SubtitleFileTests(unittest.TestCase):
                 self.assertIn(f'Film.en{number}{ending}', finals)
         self.assertNotIn('Film.en.singalong-notes.txt', finals)
 
+    # A different notes file never blocks the save: it is kept, ours is skipped, and the caller is told (D-619).
+    def test_a_different_notes_file_never_blocks(self):
+        folder = working_folder(self.root, [(2, 'en', 'pgs')])
+        (folder / '03.en.singalong-notes.txt').write_bytes(b'ours')
+        manifest = json.loads((folder / 'manifest.json').read_text())
+        manifest[0]['singalong_files'] = ['03.en.singalong-notes.txt']
+        (folder / 'manifest.json').write_text(json.dumps(manifest))
+        (self.out / 'Film.en.singalong-notes.md').write_bytes(b'earlier')
+        said = []
+        with mock.patch.object(subtitle_files, 'say', said.append):
+            subtitle_files.publish(folder, self.out / 'Film.mp4', library.publish_file)
+        self.assertEqual((self.out / 'Film.en.singalong-notes.md').read_bytes(), b'earlier')
+        self.assertTrue((self.out / 'Film.en.sup').is_file())
+        self.assertTrue(any('Film.en.singalong-notes.md' in line for line in said), said)
+        self.assertEqual(subtitle_files.taken(subtitle_files.plan(folder, 'Film.mp4'), self.out), [])
+
     # A name the working folder did not make (a path, a hidden name, another kind, a link) is never published.
     def test_odd_sing_along_names_are_ignored(self):
         folder = working_folder(self.root, [(2, 'en', 'pgs')])
@@ -182,7 +199,8 @@ class SubtitleFileTests(unittest.TestCase):
         self.assertTrue(subtitle_files.exists_beside(self.out / 'Film.mp4'))
         (self.out / 'Film.en.singalong.ass').unlink()
         (self.out / 'Film.en.2.singalong-notes.md').write_bytes(b'x')
-        self.assertTrue(subtitle_files.exists_beside(self.out / 'Film.mp4'))
+        # Notes alone never stop a job (D-619).
+        self.assertFalse(subtitle_files.exists_beside(self.out / 'Film.mp4'))
 
     # The quick check a disc save makes before its long work.
     def test_exists_beside(self):

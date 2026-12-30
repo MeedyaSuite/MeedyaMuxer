@@ -13,3 +13,4 @@ Chosen from the research and the owner's principles, not the owner's own words: 
 **Supersedes:** D-553; D-559 in part (its plain names, and its dropping of `<name>.jpg`; plain `folder.jpg` stays); D-375 in part (the season poster's place, when the series folder is known).
 **Refines:** D-555 (its open point 6 is solved, because each title has its own manifest), D-259 (the manifest's name), D-376, D-395.
 **Issue:** #568
+**Refined by:** [D-619](619-a-picture-counts-as-the-apps-own-only-while-proven-and-unchanged-and-the-notes-file-never-blocks.md)

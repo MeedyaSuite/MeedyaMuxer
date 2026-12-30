@@ -14,3 +14,4 @@
 **Issue:** [#568](https://github.com/MeedyaSuite/MeedyaMuxer/issues/568)
 **Refined by:** [D-616](616-library-files-take-the-videos-name-in-front-again-except-the-names-the-apps-fix-themselves.md)
 **Refined by:** [D-617](617-every-sing-along-file-is-saved-beside-the-film.md)
+**Refined by:** [D-619](619-a-picture-counts-as-the-apps-own-only-while-proven-and-unchanged-and-the-notes-file-never-blocks.md)

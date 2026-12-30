@@ -9,3 +9,4 @@ Chosen from the research, not the owner's own words: names are `<name>.<language
 **Where:** `plan` in `src/engine/subtitle_files.py`; `subtitle_slot` and `plan_subtitle_names` in `src/engine/library_metadata.py`; `src/engine/singalong_step.py`; `src/engine/singalong.py`; the job code in `src/engine/remux_helper.py`.
 **Refines:** D-447, D-554, D-555.
 **Issue:** #768
+**Refined by:** [D-619](619-a-picture-counts-as-the-apps-own-only-while-proven-and-unchanged-and-the-notes-file-never-blocks.md)

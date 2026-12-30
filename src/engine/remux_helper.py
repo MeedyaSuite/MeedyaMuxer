@@ -12887,6 +12887,8 @@ def check_subtitle_names_early(source, before, pgs_tracks, text_sidecars, destin
 
 # The worker compares subtitle files by what they hold, not only by their bytes (D-555).
 subtitle_files.same_content = same_subtitle_file
+# A file left out of a publish is named in the Run Log.
+subtitle_files.say = progress
 
 
 # Stop a job before its long work when a different file already sits where one of its sing-along files would be saved (#768, D-617).
@@ -25492,20 +25494,24 @@ def run_native_job(job, batch=False, nested=False):
             # gets them in the "<name>.subtitles" folder, which the later steps publish; a plain job publishes them now.
             if singalong_entries:
                 text_folder = target.with_name(target.name + '.subtitles') if target != destination else stage / 'singalong-text'
-                text_folder.mkdir(exist_ok=True)
-                entries = subtitle_files.manifest_entries(text_folder) + singalong_entries
-                for entry in singalong_entries:
-                    for name in entry['singalong_files']:
-                        shutil.copy2(exported_folder / name, text_folder / name)
-                (text_folder / 'manifest.json').write_text(json.dumps(entries, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
-                if target == destination:
-                    # The film is already in place, so a failure here keeps it and says which files are missing.
-                    try:
+                try:
+                    text_folder.mkdir(exist_ok=True)
+                    entries = subtitle_files.manifest_entries(text_folder) + singalong_entries
+                    for entry in singalong_entries:
+                        for name in entry['singalong_files']:
+                            shutil.copy2(exported_folder / name, text_folder / name)
+                    (text_folder / 'manifest.json').write_text(json.dumps(entries, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
+                    if target == destination:
                         with job_control.unstoppable():
                             subtitle_files.publish(text_folder, destination, library.publish_file)
-                    except (OSError, RuntimeError) as error:
-                        missing = ', '.join(final for _, final in subtitle_files.plan(text_folder, destination.name))
-                        progress(f'The film was saved, but these sing-along text files were not: {missing}. {error}')
+                except (OSError, RuntimeError) as error:
+                    # A working file is not the finished film yet, so the job fails as usual.
+                    if target != destination:
+                        raise
+                    # The film is already in place, so a failure here keeps it and says which files are missing.
+                    missing = ', '.join(final for _, final in subtitle_files.plan(exported_folder, destination.name, entries=singalong_entries))
+                    reason = str(error).replace(' Nothing was saved.', '')
+                    progress(f'The film was saved, but these sing-along text files were not: {missing}. {reason}')
             # Read the chapter pictures an MKV or similar output cannot hold, while the source still exists, if the job's sidecar
             # setting wants a .meedyameta file (D-249, D-256). A source that cannot be read gives no plan and no pictures.
             # The original's black-bar notes (spec 13.6) follow the picture into the output: whole, or moved for a trim. Notes that

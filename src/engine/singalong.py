@@ -397,12 +397,11 @@ NOTE_KINDS = (('ass', 'ASS (.singalong.ass): the words with their colours and ti
               ('vtt', 'WebVTT (.singalong.vtt): the words with their colours and times, for players that read WebVTT.'),
               ('ttml', 'TTML (.singalong.ttml): the words with their colours and times, for other software.'),
               ('srt', 'SubRip (.singalong.srt): the words with their colours and times, in the simplest form.'),
-              ('json', 'JSON (.singalong.json): every line, with the exact disc colours.'),
-              ('tx3g', 'A timed-text track inside the MP4 or MOV.'))
+              ('json', 'JSON (.singalong.json): every line, with the exact disc colours.'))
 
 
 # The plain-English notes written beside the output (and shown in the review): which files hold what, what is lost.
-# Input: model, formats (the kinds of file made: 'ass', 'vtt', 'ttml', 'srt', 'json' and 'tx3g'; never file names, because the
+# Input: model, formats (the kinds of file made: 'ass', 'vtt', 'ttml', 'srt' and 'json'; never file names, because the
 # working names do not exist once the files are saved). Output: the text.
 def notes_text(model, formats):
     """Return the notes file text."""

@@ -199,7 +199,9 @@ class SingAlongModelTests(unittest.TestCase):
         model = sg.build_model(self.states, fake_ocr(self.cues), brighten=False, source='03.en.sup', language='en')
         text = sg.notes_text(model, ['ass', 'vtt', 'ttml', 'json', 'tx3g'])
         self.assertNotIn('03.en', text)
-        for word in ('ASS', 'WebVTT', 'TTML', 'JSON', 'timed-text track', 'beside this file, or inside the MKV'):
+        # An MP4 and an MKV of one film get the same notes, so saving both never finds a "different" file (D-619).
+        self.assertEqual(text, sg.notes_text(model, ['ass', 'vtt', 'ttml', 'json']))
+        for word in ('ASS', 'WebVTT', 'TTML', 'JSON', 'beside this file, or inside the MKV'):
             self.assertIn(word, text)
         self.assertNotIn('model file', ' '.join(model['notes']))
 
@@ -248,7 +250,6 @@ class SingAlongModelTests(unittest.TestCase):
         self.assertIn('<font color="#8C8758">', text)
         starts = [m for m in re.findall(r'(\d\d:\d\d:\d\d,\d\d\d) -->', text)]
         self.assertEqual(starts, sorted(starts))
-
     # tx3g samples: colour run on every word, the colours change between consecutive samples, ranges are inside the text.
     def test_tx3g_samples(self):
         model = sg.build_model(self.states, fake_ocr(self.cues), brighten=False)

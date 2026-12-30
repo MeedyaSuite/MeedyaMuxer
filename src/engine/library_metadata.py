@@ -4912,28 +4912,33 @@ def local_artwork(source):
         groups['poster'] += ('-thumb',)
     # Result is keyed by role plus extension, e.g. 'poster.jpg'.
     result = {}
+    # The checksums of the pictures this app saved for this title, so a picture the person swapped in by hand can be told apart.
+    records = recorded_digests(earlier_manifests(source.parent, source.stem))
+
+    # Whether a file is still exactly what the app saved under that name.
+    def unchanged(path):
+        return file_digest(path) in records.get(path.name, ())
+
+    # A file that can be read as a picture source: a regular file, never a link, so a link cannot make the app read an unrelated file.
+    def found(name):
+        return [(source.parent / (name + ext), ext) for ext in ('.jpg', '.png')
+                if (source.parent / (name + ext)).is_file() and not (source.parent / (name + ext)).is_symlink()]
+
     # Look for each role in turn.
     for role, suffixes in groups.items():
-        # Names tied to this media file, e.g. "Film-fanart".
-        names = [source.stem + suffix for suffix in suffixes]
-        # With a single movie in the folder the plain role name ("poster", "fanart") is safe to use as well.
+        # Files tied to this media file, e.g. "Film-fanart", in priority order, JPEG before PNG.
+        candidates = [match for suffix in suffixes for match in found(source.stem + suffix)]
+        # A copy the person changed or added is used before one still as the app saved it (D-619). The sort keeps the order otherwise.
+        if records:
+            candidates.sort(key=lambda match: unchanged(match[0]))
+        # With a single movie in the folder the plain role name ("poster", "fanart") is safe to use as well, after the file's own.
         if only_movie:
-            # += with a one-item list appends the plain name last, so file-specific names win.
-            names += [role]
-        # Try the candidate names in priority order.
-        for name in names:
-            # Pair each possible file with its extension, JPEG before PNG.
-            candidates = [(source.parent / (name + ext), ext) for ext in ('.jpg', '.png')]
-            # First existing regular file wins; symlinks are refused so a link cannot make the app read an unrelated file.
-            match = next(((p, ext) for p, ext in candidates if p.is_file() and not p.is_symlink()), None)
-            # Something was found for this name.
-            if match:
-                # Unpack the matching path and its extension.
-                path, ext = match
-                # Keep the original bytes under the role name, e.g. 'poster.jpg'.
-                result[role + ext] = path.read_bytes()
-                # One picture per role is enough, so stop looking at lower-priority names.
-                break
+            candidates += found(role)
+        # One picture per role is enough.
+        if candidates:
+            path, ext = candidates[0]
+            # Keep the original bytes under the role name, e.g. 'poster.jpg'.
+            result[role + ext] = path.read_bytes()
     # The dictionary of found pictures (empty when there are none).
     return result
 
@@ -6083,6 +6088,8 @@ def _package(source, output, record, probe, artwork=None, preview=None, faststar
                 if final != name:
                     (staging / name).rename(staging / final)
             manifest['artwork'] = sorted(set(renamed.values()))
+            # Checksums, as for a flat publish (D-619).
+            manifest['artwork_sha256'] = {name: file_digest(staging / name) for name in manifest['artwork']}
             (staging / (target.stem + MANIFEST_SUFFIX)).write_text(json.dumps(manifest, ensure_ascii=False, indent=2)+'\n', encoding='utf-8')
             (staging / 'manifest.json').unlink()
         # Every check of the package is over; the bar stands at the end of its share.
@@ -6313,6 +6320,73 @@ def listed_files(data):
     return names
 
 
+# file_digest(path): the SHA-256 of a file's bytes, or None when it cannot be read. https://docs.python.org/3/library/hashlib.html
+def file_digest(path):
+    try:
+        return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+    except OSError:
+        return None
+
+
+# same_bytes(first, second): True or False, or None when either file cannot be read (the save then leaves the file alone).
+def same_bytes(first, second):
+    try:
+        return filecmp.cmp(first, second, shallow=False)
+    except OSError:
+        return None
+
+
+# size_on_disk(path): the (width, height) of a picture file, or None when it cannot be read or understood.
+def size_on_disk(path):
+    try:
+        return picture_size(Path(path).read_bytes())
+    except OSError:
+        return None
+
+
+# has_more_pixels(old, new): True only when both pictures' sizes are known and the file `old` has more pixels than the file `new`.
+def has_more_pixels(old, new):
+    first, second = size_on_disk(old), size_on_disk(new)
+    return bool(first and second and first[0] * first[1] > second[0] * second[1])
+
+
+# recorded_digests(manifests): the checksums the manifests recorded for the pictures they saved: name -> set of SHA-256 texts.
+def recorded_digests(manifests):
+    found = {}
+    for data in manifests.values():
+        records = data.get('artwork_sha256')
+        for name, digest in records.items() if isinstance(records, dict) else ():
+            if isinstance(digest, str):
+                found.setdefault(name, set()).add(digest)
+    return found
+
+
+# proven_pictures(output, manifests, staged): the listed pictures that are really the app's own AND unchanged (D-619). A listing alone is
+# not proof: builds 105 to 115 also listed pictures they had only kept. Inputs: the folder, this title's earlier manifests, the checksums
+# of the pictures this run saves. A name with a recorded checksum counts only while the file still matches it. A manifest from before
+# checksums were recorded counts a name only when it says it replaced that picture, or the file holds the same bytes as one saved now.
+# Output: a set of names ("../name" for a season poster in the show's folder). Never raises.
+def proven_pictures(output, manifests, staged):
+    records = recorded_digests(manifests)
+    checksummed = any(isinstance(data.get('artwork_sha256'), dict) for data in manifests.values())
+    proven = set()
+    for data in manifests.values():
+        season = data.get('season_artwork')
+        names = listed_files(data) | {name for name in season if isinstance(name, str)} if isinstance(season, list) else listed_files(data)
+        replaced = data.get('replaced_artwork')
+        replaced = replaced if isinstance(replaced, list) and not checksummed else []
+        for name in names:
+            digest = file_digest(output.parent / name[3:] if name.startswith('../') else output / name)
+            if digest is None:
+                continue
+            if name in records:
+                if digest in records[name]:
+                    proven.add(name)
+            elif digest in staged or name in replaced:
+                proven.add(name)
+    return proven
+
+
 # show_key(text): a show or folder name reduced to its letters and digits, without a year, "[...]" or "{...}", so the two can be compared.
 def show_key(text):
     text = re.sub(r'\([0-9]{4}\)|\[[^\]]*\]|\{[^}]*\}', ' ', str(text))
@@ -6420,7 +6494,9 @@ def plan_subtitle_names(staging, output, stem, listed_before):
     # One track at a time.
     for (code, number), members in sorted(groups.items()):
         # Names of this track that are in the way: there, not this title's own earlier file.
-        in_the_way = [name for name, _ in members if os.path.lexists(output / name) and name not in listed_before]
+        # A notes file never counts: a different one is kept and ours is left out (below), so it cannot number a track (D-619).
+        in_the_way = [name for name, _ in members if os.path.lexists(output / name) and name not in listed_before
+                      and not name.endswith(subtitle_files.NOTES)]
         # Nothing in the way.
         if not in_the_way:
             # Next track.
@@ -6445,7 +6521,7 @@ def plan_subtitle_names(staging, output, stem, listed_before):
             # The names with this number.
             trial = numbered(value)
             # Same bytes for every member, no staged file claims a name, and all are plain files.
-            if not any(new.lower() in used for new in trial.values()) and all((output / new).is_file() and not (output / new).is_symlink() and subtitle_files.same_content(staging / name, output / new) for name, new in trial.items()):
+            if not any(new.lower() in used for new in trial.values()) and all((output / new).is_file() and not (output / new).is_symlink() and subtitle_files.same_content(staging / name, output / new) for name, new in trial.items() if not name.endswith(subtitle_files.NOTES)):
                 # Found the copy.
                 hit = trial
                 break
@@ -6489,6 +6565,9 @@ def plan_subtitle_names(staging, output, stem, listed_before):
         used.update(new.lower() for new in trial.values())
         # And reported.
         renumbered.extend(trial.values())
+    # A notes file under a name already taken by a file that is not this title's own: ours is not published.
+    skip.update(name for name in staged_names if name.endswith(subtitle_files.NOTES) and final[name] not in listed_before
+                and os.path.lexists(output / final[name]))
     # The three results.
     return final, skip, renumbered
 
@@ -6500,10 +6579,11 @@ def plan_subtitle_names(staging, output, stem, listed_before):
 # (2) "<stem>-backdrop", "<stem>-logo", "<stem>-folder" and "<stem>.plexmatch": listed by this title's manifest and, for pictures, the
 #     replacement saved.
 # (3) "<stem>.<ending>": listed, not wanted by this run (the setting is off), and the "-poster" or "-thumb" picture saved.
-# Anything else is KEPT and, when it looks like ours, named in the Run Log. A name the folder does not hold under exactly that spelling is
-# ignored. Inputs: the folder, the media name without its ending, the media file name, the set of names this run saves or keeps as its own.
-# Output: (retire, keep): lists of file names.
-def retired_names(output, stem, media_name, saved):
+# A picture also has to be PROVEN the app's own and unchanged (proven_pictures, D-619), and it is not retired when it has more pixels
+# than its replacement. Anything else is KEPT and, when it looks like ours, named in the Run Log. A name the folder does not hold under
+# exactly that spelling is ignored. Inputs: the folder, the media name without its ending, the media file name, the files this run saves
+# or finds already there (name -> a file holding what will be under that name), the proven names. Output: (retire, keep): lists of names.
+def retired_names(output, stem, media_name, saved, proven):
     try:
         present = set(os.listdir(output))
     except OSError:
@@ -6518,7 +6598,11 @@ def retired_names(output, stem, media_name, saved):
         return name in present and name not in saved and (output / name).is_file() and not (output / name).is_symlink()
 
     def saved_as(*bases):
-        return any(f'{base}.{ending}' in saved for base in bases for ending in endings)
+        return [saved[f'{base}.{ending}'] for base in bases for ending in endings if f'{base}.{ending}' in saved]
+
+    # A picture goes only when it is proven ours, a replacement is saved and no replacement is smaller than it.
+    def may_go(name, replacements):
+        return name in proven and bool(replacements) and not any(has_more_pixels(output / name, new) for new in replacements)
 
     # (1) Builds 105 to 115: plain names.
     alone = not holds_other_titles(output, stem, media_name)
@@ -6527,7 +6611,7 @@ def retired_names(output, stem, media_name, saved):
         for ending in endings:
             name = f'{role}.{ending}'
             if here(name) and name in plain_listed:
-                if alone and saved_as(*(stem + suffix for suffix in replacements)):
+                if alone and may_go(name, saved_as(*(stem + suffix for suffix in replacements))):
                     retire.append(name)
                 else:
                     keep.append(name)
@@ -6541,18 +6625,15 @@ def retired_names(output, stem, media_name, saved):
         for ending in endings:
             name = f'{stem}{suffix}.{ending}'
             if here(name):
-                if name in listed and saved_as(replacement):
-                    retire.append(name)
-                else:
-                    keep.append(name)
+                (retire if may_go(name, saved_as(replacement)) else keep).append(name)
     name = stem + '.plexmatch'
     if here(name):
         (retire if name in listed else keep).append(name)
     # (3) The copy named exactly after the video, when this run no longer wants it.
     for ending in endings:
         name = f'{stem}.{ending}'
-        if here(name) and name in listed and saved_as(stem + '-poster', stem + '-thumb'):
-            retire.append(name)
+        if here(name) and name in listed:
+            (retire if may_go(name, saved_as(stem + '-poster', stem + '-thumb')) else keep).append(name)
     return retire, keep
 
 
@@ -6600,8 +6681,9 @@ def publish_flat_package(staging, output, media_name, publish_media=None, note=N
     kept_names = {}
     # Pictures already in the folder that this title did not save, so they were kept (D-616).
     kept_theirs = []
-    # Pictures and match hints this title's earlier manifests list: only these are this title's own (D-616).
-    listed_art = set().union(*(listed_files(data) for data in earlier_manifests(output, stem).values()), set())
+    # The listed pictures that are still exactly what the app saved: only these are this title's own (D-616, D-619).
+    listed_art = proven_pictures(output, earlier_manifests(output, stem),
+                                 {file_digest(staging / name) for name in manifest['artwork']} - {None})
     # Set when a .plexmatch of another show or season is there, so this episode's hint is not saved.
     plex_left_out = False
     # Whether to also save the season poster under the names Plex and Infuse look for (the setting; on unless switched off).
@@ -6620,8 +6702,6 @@ def publish_flat_package(staging, output, media_name, publish_media=None, note=N
         if any(folder != output for folder, _ in targets):
             series_posters[staged] = targets
             manifest['artwork'].remove(staged)
-    # What earlier manifests of this title list as season posters (only these are claimed again).
-    listed_season = {name for data in earlier_manifests(output, stem).values() for name in data.get('season_artwork', []) if isinstance(name, str)}
     season_kept, season_failed = [], []
     # Becomes (path, old bytes, merged bytes) when an existing .plexmatch is to be extended.
     plex_update = None
@@ -6719,8 +6799,13 @@ def publish_flat_package(staging, output, media_name, publish_media=None, note=N
                     kept_theirs.append(name)
                     continue
                 # The same picture: nothing to do (listed again only when it was already this title's).
-                if filecmp.cmp(item, target, shallow=False):
+                same = same_bytes(item, target)
+                if same:
                     kept_names[item.name] = name
+                    continue
+                # A picture that cannot be read is left alone, and the save goes on.
+                if same is None:
+                    kept_theirs.append(name)
                     continue
                 ours, fetched = name in listed_art, role in roles
                 season = bool(season_art.fullmatch(item.name))
@@ -6734,9 +6819,8 @@ def publish_flat_package(staging, output, media_name, publish_media=None, note=N
                     kept_theirs.append(name)
                     continue
                 if fetched:
-                    old_size, new_size = picture_size(target.read_bytes()), picture_size(item.read_bytes())
-                    known = bool(old_size and new_size)
-                    smaller = known and old_size[0] * old_size[1] > new_size[0] * new_size[1]
+                    known = bool(size_on_disk(target) and size_on_disk(item))
+                    smaller = has_more_pixels(target, item)
                     # A larger old picture stays; one that is not ours also stays when the sizes cannot be compared.
                     if smaller or (not ours and not known):
                         if smaller:
@@ -6782,16 +6866,18 @@ def publish_flat_package(staging, output, media_name, publish_media=None, note=N
     by_final = {}
     # Every staged name that will be published.
     for staged_name, final_name in names.items():
-        # Add it to its group.
-        by_final.setdefault(final_name, []).append(staged_name)
+        # Add it to its group. Capitals are ignored, as most Mac and Windows drives ignore them (a video called "Folder.mkv").
+        by_final.setdefault(final_name.lower(), []).append(staged_name)
     # Only the groups with more than one file need a decision.
-    for final_name, group in by_final.items():
+    for group in by_final.values():
         # One file: nothing to do.
         if len(group) < 2:
             # Next group.
             continue
-        # The file that already carries the final name first, then the others in name order.
-        group.sort(key=lambda staged_name: (staged_name != final_name, staged_name))
+        # The file named after the video first, then the one that already carries its final name, then the others in name order.
+        group.sort(key=lambda staged_name: (not names[staged_name].startswith((stem + '.', stem + '-')),
+                                            staged_name != names[staged_name], staged_name))
+        final_name = names[group[0]]
         # The first is published; the rest are not.
         for dropped in group[1:]:
             # Not published again.
@@ -6804,32 +6890,33 @@ def publish_flat_package(staging, output, media_name, publish_media=None, note=N
             kept_names[dropped] = final_name
         # Named in the Run Log.
         same_name.append(final_name)
-    # Old pictures of the same role and name but another file type (for example an old poster.png beside a new poster.jpg) are no longer used (D-380).
-    different_type = []
-    # Only pictures fetched by this run's lookup have an old twin.
+    # Old pictures of the same role and name but another file type (for example an old poster.png beside a new poster.jpg) are no longer used
+    # (D-380), with or without a lookup. Only one proven ours and unchanged goes, and never one with more pixels than the new one.
+    different_type, larger_twins = [], []
     for staged in manifest['artwork']:
-        # The final name this run gives the picture, and its role (the part before the extension).
-        final = names.get(staged)
-        # Skip anything that was not published under a name or is not a lookup role.
-        if not final or staged.rsplit('.', 1)[0] not in roles:
-            # Next picture.
+        # The final name this run gives the picture, or the one it already has there.
+        final = names.get(staged) or kept_names.get(staged)
+        if not final:
             continue
+        # The file holding what will be under that name.
+        new_file = staging / staged if staged in names else output / final
         # The final name split into its base and extension.
         base, _, extension = final.rpartition('.')
         # Every other picture type the app may have written earlier.
         for other in ('jpg', 'jpeg', 'png', 'webp'):
-            # The old twin: a plain file (never a link), not the file just written, and not already listed.
+            # The old twin: a plain file (never a link), proven ours, and not a name this run publishes itself (#581).
             twin = f'{base}.{other}'
-            # Test it.
-            # A name this run publishes itself is never an old twin, so a new picture can never be sent to the Trash (#581).
-            # Only a twin this title's earlier manifest lists is this title's own (D-616).
-            if (other != extension.lower() and twin not in different_type and twin not in names.values() and twin in listed_art
-                    and (output / twin).is_file() and not (output / twin).is_symlink()):
-                # Remember it; it is named but never touched.
-                different_type.append(twin)
-    # Files earlier builds saved under names no longer used (D-616).
-    retired, retired_kept = retired_names(output, stem, media_name,
-                                          set(names.values()) | {name for name in kept_names.values() if name in listed_art})
+            if (other != extension.lower() and twin not in different_type + larger_twins and twin not in names.values()
+                    and twin in listed_art and (output / twin).is_file() and not (output / twin).is_symlink()):
+                (larger_twins if has_more_pixels(output / twin, new_file) else different_type).append(twin)
+    # Files earlier builds saved under names no longer used (D-616). A replacement counts as there when this run publishes it or the
+    # folder already holds it.
+    saved_files = {name: output / name for name in kept_names.values()}
+    saved_files.update({final: staging / staged for staged, final in names.items()})
+    retired, retired_kept = retired_names(output, stem, media_name, saved_files, listed_art)
+    # A twin is handled by its own step, so it is not named twice.
+    retired = [name for name in retired if name not in different_type]
+    retired_kept = [name for name in retired_kept if name not in different_type + larger_twins]
     # The staged picture names, before they are rewritten, so only pictures are listed as replaced pictures.
     staged_art = set(manifest['artwork'])
     # Rewrite the manifest's file lists with the final names.
@@ -6940,21 +7027,25 @@ def publish_flat_package(staging, output, media_name, publish_media=None, note=N
     try:
         # The season posters of a season folder inside the show's folder (D-616), first, so the manifest can list what was really saved.
         saved_posters = []
+        # A video named like a season poster ("Season01.mkv") keeps its own picture under that name.
+        taken_names = {name.lower() for name in names.values()}
         for staged, targets in series_posters.items():
             item = staging / staged
             for folder, name in targets:
+                if folder == output and name.lower() in taken_names:
+                    continue
                 target = folder / name
                 shown = name if folder == output else '../' + name
                 if os.path.lexists(target):
                     plain = target.is_file() and not target.is_symlink()
-                    if plain and filecmp.cmp(item, target, shallow=False):
-                        if shown in listed_season:
+                    same = same_bytes(item, target) if plain else False
+                    if same:
+                        if shown in listed_art:
                             saved_posters.append(shown)
                         continue
                     # In the season folder a lookup done now may replace it (D-376); in the show's folder nothing is ever replaced.
-                    if folder == output and plain and staged.rsplit('.', 1)[0] in roles:
-                        old_size, new_size = picture_size(target.read_bytes()), picture_size(item.read_bytes())
-                        if old_size and new_size and new_size[0] * new_size[1] >= old_size[0] * old_size[1]:
+                    if folder == output and plain and same is not None and staged.rsplit('.', 1)[0] in roles:
+                        if size_on_disk(target) and size_on_disk(item) and not has_more_pixels(target, item):
                             pending = target.with_name('.' + target.name + '.new')
                             pending_names.append(pending)
                             shutil.copyfile(item, pending)
@@ -6981,6 +7072,15 @@ def publish_flat_package(staging, output, media_name, publish_media=None, note=N
                     saved_posters.append(shown)
         if saved_posters:
             manifest['season_artwork'] = saved_posters
+        # A checksum for each picture listed, so a later run can tell whether it is still the one saved (D-619).
+        staged_for = {final: staging / staged for staged, final in names.items()}
+        digests = {name: file_digest(staged_for.get(name, output / name)) for name in manifest['artwork']}
+        for staged, targets in series_posters.items():
+            for folder, name in targets:
+                shown = name if folder == output else '../' + name
+                if shown in saved_posters:
+                    digests[shown] = file_digest(staging / staged)
+        manifest['artwork_sha256'] = {name: digest for name, digest in digests.items() if digest}
         # Save the updated manifest back in staging, to be published with the rest.
         manifest_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
         # Publish every item under its final name.
@@ -7252,6 +7352,15 @@ def publish_flat_package(staging, output, media_name, publish_media=None, note=N
         if note and carried_subtitles:
             # Sentence.
             say('Kept these subtitle files that an earlier run saved (this run did not make them): ' + ', '.join(carried_subtitles) + '.')
+        # A different notes file already there is kept, and ours is not saved (D-619).
+        kept_notes = [subtitle_final[name] for name in subtitle_skip if name.endswith(subtitle_files.NOTES)
+                      and not same_bytes(staging / name, output / subtitle_final[name])]
+        if note and kept_notes:
+            say('A different notes file was already there, so it was kept and the new sing-along notes were not saved: '
+                + ', '.join(sorted(kept_notes)) + '.')
+        # A twin of another file type that is bigger than the new picture stays.
+        if note and larger_twins:
+            say('Kept the older picture of another file type because it has more pixels than the new one: ' + ', '.join(larger_twins) + '.')
         # Subtitle files that took a number because another file of the name was in the way (it may be the person's own).
         if note and subtitle_numbered:
             # Sentence.
@@ -7259,7 +7368,7 @@ def publish_flat_package(staging, output, media_name, publish_media=None, note=N
         # Old prefixed names that may be the person's own or another title's, and so were not touched (D-555).
         if note and retired_kept:
             # Sentence.
-            say('Kept these older files, because this title\'s earlier package does not list them, their replacement was not saved, or the folder holds another title (they may be yours): ' + ', '.join(retired_kept) + '.')
+            say('Kept these older files, because they cannot be shown to be the app\'s own and unchanged, their replacement was not saved or is smaller, or the folder holds another title (they may be yours): ' + ', '.join(retired_kept) + '.')
         # Pictures already in the folder that were kept (D-616).
         if note and kept_theirs:
             say('Kept the file that was already in the folder under the same name and did not replace it (it may be yours): ' + ', '.join(kept_theirs) + '.')

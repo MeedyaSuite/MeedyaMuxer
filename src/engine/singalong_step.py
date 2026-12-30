@@ -124,7 +124,7 @@ def analyse(sup, scratch, language, track_language, extension, report, sources, 
             singalong.write_tx3g(model, output)
             result['tx3g'] = output
     # The kinds made ('.singalong.ass' is "ass"), for the notes; working file names are never quoted there.
-    kinds = [suffix.rsplit('.', 1)[1] for suffix in written] + (['tx3g'] if 'tx3g' in result else [])
+    kinds = [suffix.rsplit('.', 1)[1] for suffix in written]
     put('.singalong-notes.txt', singalong.notes_text(model, kinds))
     result['files'] = list(written.values())
     if model['review']:

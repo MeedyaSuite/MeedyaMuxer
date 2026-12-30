@@ -127,6 +127,21 @@ class SingAlongFilesBesideTheFilm(unittest.TestCase):
         self.assertIn('these sing-along text files were not', text)
         self.assertIn('Film.und.singalong.ass', text)
 
+    # A failure while the files are being gathered (not only while they are placed) keeps the film and reports it once (D-619).
+    def test_a_failure_to_gather_the_files_keeps_the_film(self):
+        out = self.out_folder('gather')
+        real = self.worker.shutil.copy2
+
+        def refuse(source, target, *args, **kwargs):
+            if 'singalong-text' in str(target):
+                raise OSError('no room. Nothing was saved.')
+            return real(source, target, *args, **kwargs)
+        status, text = fallback.run_job(self.worker, self.source, out / 'Film.mkv', [(self.worker.shutil, 'copy2', {'side_effect': refuse})])
+        self.assertEqual(status, 0, text[-1500:])
+        self.assertEqual([p.name for p in out.iterdir()], ['Film.mkv'])
+        line = next(line for line in text.splitlines() if 'these sing-along text files were not' in line)
+        self.assertNotIn('Nothing was saved', line)
+
     # A person's different file under one of our names stops the job before the main remux, so no film is made.
     def test_a_taken_name_stops_the_job_before_the_remux(self):
         for kind in ('mp4', 'mkv'):
