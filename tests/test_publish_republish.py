@@ -73,11 +73,12 @@ class RepublishTests(unittest.TestCase):
         return stage
 
     # Publishes a staged package, returns the notes.
-    def publish(self, tag, media=None):
+    # `fetched` names the pictures a lookup fetched in this run: only those are replaced (D-621).
+    def publish(self, tag, media=None, fetched=()):
         # Collect the Run Log lines.
         notes = []
         # Publish with the fake Trash.
-        library.publish_flat_package(self.stage(tag), self.out, NAME, media, note=notes.append, trash=self.trash)
+        library.publish_flat_package(self.stage(tag), self.out, NAME, media, note=notes.append, trash=self.trash, replace_roles=fetched)
         # What was said.
         return notes
 
@@ -97,7 +98,7 @@ class RepublishTests(unittest.TestCase):
         # Another title.
         (self.out / 'Other.jpg').write_bytes(b'other')
         # Second run.
-        notes = self.publish('two')
+        notes = self.publish('two', fetched=('poster', STEM))
         # New versions are there.
         self.assertEqual((self.out / f'{STEM}.jpg').read_bytes(), f'{STEM}.jpg-two'.encode())
         # The folder too.
@@ -423,7 +424,8 @@ class DuplicateNameTests(unittest.TestCase):
         # Another title's picture.
         (self.out / 'Other-logo.jpg').write_bytes(b'other')
         # Second run.
-        library.publish_flat_package(self.stage('two'), self.out, NAME, None, trash=self.trash)
+        library.publish_flat_package(self.stage('two'), self.out, NAME, None, trash=self.trash,
+                                     replace_roles=('logo', f'{STEM}-logo'))
         # New bytes in place.
         self.assertEqual((self.out / f'{STEM}-logo.jpg').read_bytes(), f'{STEM}-logo.jpg-two'.encode())
         # The old one went to the Trash once.

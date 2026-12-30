@@ -30,7 +30,7 @@ Version 0.38.0, internal test builds 89 to 115. Not published.
 ### Fixed
 
 - The sing-along text files are saved beside the film again.
-- A picture you changed, or one the app cannot show it made, is no longer moved to the Trash or replaced when a film is saved again.
+- Saving again without looking the title up no longer replaces, renames or removes any picture already beside a video; only missing ones are added.
 - Silent speakers in AAC copies of quad, 4.0, 6.0, hexagonal, 6.1 and octagonal sound.
 - Wrong or silent speakers in joins of uncompressed sound.
 - A single late chapter in MP4 and MOV.

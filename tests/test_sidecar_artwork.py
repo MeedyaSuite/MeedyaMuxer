@@ -425,7 +425,7 @@ class FlatSeasonPicture(unittest.TestCase):
         (stage / 'Show S39E12-poster.png').write_bytes(PNG)
         (stage / 'manifest.json').write_text(json.dumps({'artwork': ['poster.jpg', 'Show S39E12-poster.png'], 'nfo_aliases': []}))
         sent = []
-        library.publish_flat_package(stage, self.out, 'Show S39E12.mp4', None, note=lambda line: None, replace_roles={'poster'}, trash=sent.append)
+        library.publish_flat_package(stage, self.out, 'Show S39E12.mp4', None, note=lambda line: None, replace_roles={'poster', 'Show S39E12-poster'}, trash=sent.append)
         # The swapped-out old png may go to the Trash from its holder folder, but nothing is taken from the published names.
         self.assertEqual([path for path in sent if path.parent == self.out], [])
         self.assertEqual((self.out / 'Show S39E12-poster.jpg').read_bytes(), JPEG)

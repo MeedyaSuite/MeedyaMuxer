@@ -15,3 +15,4 @@
 **Refines:** D-555, D-616, D-617.
 **Issue:** #568
 **Refined by:** [D-620](620-without-a-lookup-the-apps-picture-is-never-replaced-by-a-smaller-one-and-only-a-picture-the-person-changed-goes-first.md)
+**Superseded in part by:** [D-621](621-without-a-lookup-pictures-already-there-are-never-touched-only-missing-ones-are-added.md)

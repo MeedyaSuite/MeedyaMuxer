@@ -158,8 +158,8 @@ class FlatPublishTests(Folders):
         self.assertEqual((out / 'folder.jpg').read_bytes(), b'season')
 
     def test_a_second_run_replaces_our_own_files(self):
-        self.publish('a')
-        self.publish('b')
+        self.publish('a', roles=('poster', 'fanart', 'clearlogo'))
+        self.publish('b', roles=('poster', 'fanart', 'clearlogo'))
         self.assertEqual((self.out / f'{STEM}-poster.jpg').read_bytes(), b'poster-b')
         self.assertIn(f'{STEM}-poster.jpg', self.trashed)
         self.assertEqual(self.manifest()['media'], NAME)
@@ -215,7 +215,7 @@ class FlatPublishTests(Folders):
             (self.out / name).write_bytes(b'old')
         # The listing alone is not proof (D-619): the earlier run also says it replaced them.
         (self.out / 'manifest.json').write_text(json.dumps({'media': NAME, 'artwork': old, 'replaced_artwork': old}))
-        self.publish('a', art={'poster.jpg': b'p', 'fanart.jpg': b'f', 'clearlogo.png': b'c'})
+        self.publish('a', art={'poster.jpg': b'p', 'fanart.jpg': b'f', 'clearlogo.png': b'c'}, roles=('poster', 'fanart', 'clearlogo'))
         self.assertEqual(sorted(self.trashed), sorted(['poster.jpg', 'fanart.jpg', 'backdrop.jpg', 'clearlogo.png', 'logo.png', 'manifest.json']))
         # No landscape was supplied, so there is no replacement for it: kept and named.
         self.assertIn('landscape.jpg', self.names())
@@ -226,7 +226,7 @@ class FlatPublishTests(Folders):
             (self.out / name).write_bytes(b'old')
         (self.out / 'manifest.json').write_text(json.dumps({'media': NAME, 'artwork': ['poster.jpg', 'fanart.jpg']}))
         (self.out / 'Other.mkv').write_bytes(b'x')
-        self.publish('a')
+        self.publish('a', roles=('poster', 'fanart', 'clearlogo'))
         self.assertEqual(self.trashed, [])
         self.assertTrue(any('Kept these older files' in line and 'poster.jpg' in line for line in self.notes), self.notes)
 
@@ -244,23 +244,23 @@ class FlatPublishTests(Folders):
             (self.out / name).write_bytes(b'old')
         (self.out / f'{STEM}.manifest.json').write_text(json.dumps({'media': NAME, 'artwork': old[:3], 'replaced_artwork': old[:3],
                                                                    'plexmatch': old[3]}))
-        self.publish('a', art={'poster.jpg': b'p', 'fanart.jpg': b'f', 'clearlogo.png': b'c'})
+        self.publish('a', art={'poster.jpg': b'p', 'fanart.jpg': b'f', 'clearlogo.png': b'c'}, roles=('poster', 'fanart', 'clearlogo'))
         self.assertEqual(sorted(name for name in self.trashed if name in old), sorted(old))
 
     def test_the_copy_named_after_the_video_is_retired_only_when_listed_and_switched_off(self):
-        self.publish('a')
-        self.publish('b', video_named=False)
+        self.publish('a', roles=('poster', 'fanart', 'clearlogo'))
+        self.publish('b', video_named=False, roles=('poster', 'fanart', 'clearlogo'))
         self.assertIn(f'{STEM}.jpg', self.trashed)
         (self.out / f'{STEM}.jpg').write_bytes(b'mine')
         self.trashed = []
-        self.publish('c', video_named=False)
+        self.publish('c', video_named=False, roles=('poster', 'fanart', 'clearlogo'))
         self.assertEqual((self.out / f'{STEM}.jpg').read_bytes(), b'mine')
 
     def test_without_a_trash_old_files_are_named_and_kept(self):
         (self.out / f'{STEM}-backdrop.jpg').write_bytes(b'old')
         (self.out / f'{STEM}.manifest.json').write_text(json.dumps({'media': NAME, 'artwork': [f'{STEM}-backdrop.jpg']}))
         notes = []
-        library.publish_flat_package(stage(self.root, 'a'), self.out, NAME, None, note=notes.append)
+        library.publish_flat_package(stage(self.root, 'a'), self.out, NAME, None, note=notes.append, replace_roles=('fanart',))
         self.assertTrue((self.out / f'{STEM}-backdrop.jpg').is_file())
         self.assertTrue(any(f'{STEM}-backdrop.jpg' in line for line in notes), notes)
 
@@ -321,18 +321,7 @@ class OwnershipTests(Folders):
         self.publish('b', art={'poster.jpg': png(300, 450, b'tiny')})
         for name in (f'{STEM}-poster.jpg', f'{STEM}.jpg', 'folder.jpg'):
             self.assertEqual((self.out / name).read_bytes(), big, name)
-        self.assertTrue(any('more pixels' in line for line in self.notes), self.notes)
-
-    def test_a_later_change_after_one_was_taken_up_is_used_for_both(self):
-        self.publish('a', art={'poster.jpg': png(1000, 1500, b'APP')})
-        # The second choice is smaller than the first: the person's choice still wins.
-        for swapped, choice in ((f'{STEM}-poster.jpg', png(1200, 1800, b'ONE')), (f'{STEM}.jpg', png(900, 1350, b'TWO')),
-                                (f'{STEM}-poster.jpg', png(800, 1200, b'THREE'))):
-            (self.out / swapped).write_bytes(choice)
-            for tag in ('b', 'c'):
-                self.save_again(tag)
-                for name in (f'{STEM}-poster.jpg', f'{STEM}.jpg', 'folder.jpg'):
-                    self.assertEqual((self.out / name).read_bytes(), choice, (swapped, tag, name))
+        self.assertTrue(any('only replaced after you look the title up' in line for line in self.notes), self.notes)
 
     def test_no_kept_notes_message_when_there_is_no_such_file(self):
         (self.out / f'{STEM}.en.singalong.ass').write_bytes(b'PERSON')
@@ -351,12 +340,63 @@ class OwnershipTests(Folders):
         save(files)
         self.assertFalse(any('notes file was already there' in line for line in self.notes), self.notes)
 
+    # D-621, the owner's decision: without a lookup, pictures already there are never replaced, renamed or moved to the Trash.
+    def adopt_then_save_from_elsewhere(self, cover_name, cover):
+        self.publish('a', art={'poster.jpg': png(1000, 1500, b'APP')}, roles=('poster',))
+        (self.out / f'{STEM}-poster.jpg').write_bytes(png(1200, 1800, b'PERSON'))
+        self.save_again('b')
+        before = self.pictures()
+        self.trashed.clear()
+        self.publish('c', art={cover_name: cover})
+        self.assertEqual(self.pictures(), before)
+        self.assertFalse([name for name in self.trashed if name.endswith(('.jpg', '.png'))], self.trashed)
+
+    def pictures(self, out=None):
+        return {path.name: path.read_bytes() for path in (out or self.out).iterdir() if path.suffix in ('.jpg', '.png')}
+
+    def test_a_taken_up_poster_survives_a_save_from_another_source(self):
+        self.adopt_then_save_from_elsewhere('poster.jpg', png(1400, 2100, b'EMBEDDED'))
+
+    def test_a_taken_up_poster_survives_a_png_cover_from_another_source(self):
+        self.adopt_then_save_from_elsewhere('poster.png', png(1200, 1800, b'EMBEDDED'))
+
+    def test_a_save_without_a_lookup_changes_and_bins_nothing(self):
+        # The app's own pictures, one the person changed, older names of earlier builds and pictures of other software.
+        self.publish('a', art={'poster.jpg': png(100, 150, b'APP'), 'fanart.jpg': png(16, 9, b'F'), 'clearlogo.png': png(8, 3, b'L')})
+        (self.out / f'{STEM}-fanart.jpg').write_bytes(png(32, 18, b'MINE'))
+        old = [f'{STEM}-backdrop.jpg', f'{STEM}-logo.png', f'{STEM}-folder.jpg', f'{STEM}-poster.png', 'poster.jpg', 'fanart.jpg', 'logo.png']
+        for name in old:
+            (self.out / name).write_bytes(png(1, 1, name.encode()))
+        (self.out / 'manifest.json').write_text(json.dumps({'media': NAME, 'artwork': old[4:], 'replaced_artwork': old[4:]}))
+        data = self.manifest()
+        data['artwork'] += old[:3]
+        data['replaced_artwork'] = old[:3]
+        data.pop('artwork_sha256')
+        (self.out / f'{STEM}.manifest.json').write_text(json.dumps(data))
+        for switch in (True, False):
+            before = self.pictures()
+            self.trashed.clear()
+            self.publish('b', art={'poster.png': png(900, 900, b'NEW'), 'fanart.png': png(900, 900, b'NEWF'),
+                                   'clearlogo.jpg': png(900, 900, b'NEWL')}, video_named=switch)
+            self.assertEqual(self.pictures(), before)
+            self.assertFalse([name for name in self.trashed if name.endswith(('.jpg', '.png'))], self.trashed)
+        self.assertTrue((self.out / 'manifest.json').is_file())
+
+    def test_a_missing_name_is_filled_from_the_persons_picture_on_a_later_save_too(self):
+        self.publish('a', art={'poster.jpg': png(1000, 1500, b'APP')})
+        chosen = png(1200, 1800, b'PERSON')
+        (self.out / f'{STEM}-poster.jpg').write_bytes(chosen)
+        self.save_again('b')
+        (self.out / 'folder.jpg').unlink()
+        self.save_again('c')
+        self.assertEqual((self.out / 'folder.jpg').read_bytes(), chosen)
+
     def test_a_listed_but_unproven_plain_picture_is_kept(self):
         theirs = {'poster.jpg': png(2000, 3000, b'USER'), 'folder.jpg': png(2000, 3000, b'USERF')}
         for name, data in theirs.items():
             (self.out / name).write_bytes(data)
         self.plain_manifest(self.out, artwork=sorted(theirs))
-        self.publish('a', art={'poster.jpg': png(1000, 1500, b'APP')})
+        self.publish('a', art={'poster.jpg': png(1000, 1500, b'APP')}, roles=('poster', 'fanart', 'clearlogo'))
         for name, data in theirs.items():
             self.assertEqual((self.out / name).read_bytes(), data, name)
             self.assertNotIn(name, self.trashed)
@@ -370,23 +410,26 @@ class OwnershipTests(Folders):
         self.assertEqual((self.out / 'poster.jpg').read_bytes(), old)
         self.assertTrue(any('poster.jpg' in line for line in self.notes), self.notes)
 
+    # A picture swapped in by hand stays; the other copy keeps the old picture until the next lookup, and a missing name is filled
+    # from the person's one (D-621).
     def rerun_after_a_hand_swap(self, swapped, other):
-        self.publish('a', art={'poster.jpg': png(1000, 1500, b'APP')})
-        chosen = png(2000, 3000, b'CHOICE')
+        old = png(1000, 1500, b'APP')
+        self.publish('a', art={'poster.jpg': old})
+        chosen = png(800, 1200, b'CHOICE')
         (self.out / swapped).write_bytes(chosen)
-        (self.out / NAME).write_bytes(b'video')
-        self.publish('b', art=library.local_artwork(self.out / NAME))
-        self.assertEqual((self.out / swapped).read_bytes(), chosen)
-        self.assertEqual((self.out / other).read_bytes(), chosen)
-        # A third run still keeps the person's picture.
-        (self.out / NAME).write_bytes(b'video')
-        self.publish('c', art=library.local_artwork(self.out / NAME))
-        self.assertEqual((self.out / swapped).read_bytes(), chosen)
+        (self.out / 'folder.jpg').unlink()
+        self.trashed.clear()
+        for tag in ('b', 'c'):
+            self.save_again(tag)
+            self.assertEqual((self.out / swapped).read_bytes(), chosen)
+            self.assertEqual((self.out / other).read_bytes(), old)
+            self.assertEqual((self.out / 'folder.jpg').read_bytes(), chosen)
+        self.assertFalse([name for name in self.trashed if name.endswith('.jpg')], self.trashed)
 
-    def test_a_hand_swapped_poster_wins(self):
+    def test_a_hand_swapped_poster_stays(self):
         self.rerun_after_a_hand_swap(f'{STEM}-poster.jpg', f'{STEM}.jpg')
 
-    def test_a_hand_swapped_video_named_picture_wins(self):
+    def test_a_hand_swapped_video_named_picture_stays(self):
         self.rerun_after_a_hand_swap(f'{STEM}.jpg', f'{STEM}-poster.jpg')
 
     def test_a_changed_picture_is_not_replaced_without_a_lookup(self):
@@ -396,12 +439,13 @@ class OwnershipTests(Folders):
         self.assertEqual((self.out / f'{STEM}-fanart.jpg').read_bytes(), b'mine now')
         self.assertNotIn(f'{STEM}-fanart.jpg', self.manifest()['artwork'])
 
-    def test_a_type_change_without_a_lookup_removes_our_stale_picture_quietly(self):
+    def test_a_type_change_without_a_lookup_adds_and_bins_nothing(self):
         self.publish('a', art={'poster.jpg': png(10, 15, b'A')})
+        before = self.pictures()
+        self.trashed.clear()
         self.publish('b', art={'poster.png': png(20, 30, b'B')})
-        self.assertNotIn(f'{STEM}-poster.jpg', self.names())
-        self.assertNotIn(f'{STEM}.jpg', self.names())
-        self.assertFalse(any('changed or gone' in line for line in self.notes), self.notes)
+        self.assertEqual(self.pictures(), before)
+        self.assertFalse([name for name in self.trashed if name.endswith(('.jpg', '.png'))], self.trashed)
 
     def test_an_unreadable_picture_does_not_fail_the_save(self):
         season = self.folder('Show/Season 1')

@@ -18,7 +18,7 @@ Updated 30 December 2026.
 - The full list is #769.
 
 ## Next
-1. Sidecar file names (D-616) and saving all sing-along files (D-617, #768): built and pushed. A review found four serious faults, fixed under D-619 and D-620; the fixes are not yet re-checked. Run the full test suite. Not tried in Plex, Jellyfin, Emby, Kodi or Infuse.
+1. Sidecar file names (D-616) and saving all sing-along files (D-617, #768): built and pushed. A review found four serious faults, fixed under D-619 and D-620, and D-621 (the owner: never touch existing pictures without a lookup) was built after them. The D-621 change had no separate re-review. Run the full test suite. Not tried in Plex, Jellyfin, Emby, Kodi or Infuse.
 2. Make build 116 with the corrected text.
 3. Codex review, starting with joins and uncompressed sound (D-560 to D-592), then the file layout and repair (D-594 to D-610).
 4. #765: the workflow that copies updates from `main` to the other branches does not start.

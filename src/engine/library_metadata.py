@@ -6355,6 +6355,11 @@ def has_more_pixels(old, new):
     return bool(first and second and first[0] * first[1] > second[0] * second[1])
 
 
+# has_picture(target): whether a picture is already there under this name with any picture ending.
+def has_picture(target):
+    return any(os.path.lexists(target.with_suffix('.' + ending)) for ending in ('jpg', 'jpeg', 'png', 'webp'))
+
+
 # recorded_digests(manifests): the checksums the manifests recorded for the pictures they saved: name -> set of SHA-256 texts.
 def recorded_digests(manifests):
     found = {}
@@ -6689,10 +6694,9 @@ def publish_flat_package(staging, output, media_name, publish_media=None, note=N
     # The listed pictures that are still exactly what the app saved: only these are this title's own (D-616, D-619).
     listed_art = proven_pictures(output, earlier_manifests(output, stem),
                                  {file_digest(staging / name) for name in manifest['artwork']} - {None})
-    # Pictures the app saved that the person has since changed: the names, and the checksums of what they put there.
-    records = recorded_digests(earlier_manifests(output, stem))
-    person_changed = {name: file_digest(output / name) for name, digests in records.items()
-                      if not name.startswith('../') and file_digest(output / name) not in digests | {None}}
+    # The checksums earlier saves recorded, carried into the new manifest so a picture the person changed stays known as changed.
+    earlier_records = {name: digest for data in earlier_manifests(output, stem).values()
+                       for name, digest in (data.get('artwork_sha256') or {}).items()}
     # Set when a .plexmatch of another show or season is there, so this episode's hint is not saved.
     plex_left_out = False
     # Whether to also save the season poster under the names Plex and Infuse look for (the setting; on unless switched off).
@@ -6811,10 +6815,6 @@ def publish_flat_package(staging, output, media_name, publish_media=None, note=N
                 same = same_bytes(item, target)
                 if same:
                     kept_names[item.name] = name
-                    # A picture the app saved, which the person changed and which is now being used: it is taken up, so a later change
-                    # to the other copy of it is followed too (D-620).
-                    if name in person_changed:
-                        listed_art.add(name)
                     continue
                 # A picture that cannot be read is left alone, and the save goes on.
                 if same is None:
@@ -6822,31 +6822,32 @@ def publish_flat_package(staging, output, media_name, publish_media=None, note=N
                     continue
                 ours, fetched = name in listed_art, role in roles
                 season = bool(season_art.fullmatch(item.name))
-                # A season picture is shared by the season's episodes: only a lookup done now changes it (D-376).
-                if season and not fetched:
-                    kept.append(name)
-                    kept_names[item.name] = name
+                # Without a lookup a picture already there is never replaced (D-621, the owner's decision).
+                if not fetched:
+                    (kept if season else kept_theirs).append(name)
+                    if season or ours:
+                        kept_names[item.name] = name
                     continue
-                # A file this title did not save is replaced only by a lookup's picture; the folder's own picture never is.
-                if not ours and (not fetched or role == 'folder'):
+                # The folder's own picture is replaced only when the app saved it.
+                if not ours and role == 'folder':
                     kept_theirs.append(name)
                     continue
-                # With or without a lookup, a bigger picture stays, unless the person chose the new one themselves (D-620).
-                chosen = file_digest(item) in person_changed.values()
-                if fetched or not chosen:
-                    known = bool(size_on_disk(target) and size_on_disk(item))
-                    smaller = has_more_pixels(target, item)
-                    # A larger old picture stays; one that is not ours also stays when the sizes cannot be compared.
-                    if smaller or (not ours and not known):
-                        if smaller:
-                            kept_larger.append(name)
-                        else:
-                            kept_theirs.append(name)
-                        kept_names[item.name] = name
-                        continue
+                known = bool(size_on_disk(target) and size_on_disk(item))
+                smaller = has_more_pixels(target, item)
+                # A larger old picture stays; one that is not ours also stays when the sizes cannot be compared.
+                if smaller or (not ours and not known):
+                    if smaller:
+                        kept_larger.append(name)
+                    else:
+                        kept_theirs.append(name)
+                    kept_names[item.name] = name
+                    continue
                 # Replaced: swapped in whole, and the old one goes to the Trash (D-395, D-399).
                 swaps[item.name] = name
                 earlier_run.append(name)
+            # Without a lookup only a missing picture is added: one of another file type under the same name counts as there (D-621).
+            elif role not in roles and has_picture(target):
+                continue
             names[item.name] = name
             continue
         # This media file's own sidecar from an earlier run (D-395): the name starts with this file's stem, and what is there is a
@@ -6906,12 +6907,12 @@ def publish_flat_package(staging, output, media_name, publish_media=None, note=N
         # Named in the Run Log.
         same_name.append(final_name)
     # Old pictures of the same role and name but another file type (for example an old poster.png beside a new poster.jpg) are no longer used
-    # (D-380), with or without a lookup. Only one proven ours and unchanged goes, and never one with more pixels than the new one.
+    # (D-380). Only after a lookup (D-621): one proven ours and unchanged goes, and never one with more pixels than the new one.
     different_type, larger_twins = [], []
     for staged in manifest['artwork']:
         # The final name this run gives the picture, or the one it already has there.
         final = names.get(staged) or kept_names.get(staged)
-        if not final:
+        if not final or staged.rsplit('.', 1)[0] not in roles:
             continue
         # The file holding what will be under that name.
         new_file = staging / staged if staged in names else output / final
@@ -6928,7 +6929,8 @@ def publish_flat_package(staging, output, media_name, publish_media=None, note=N
     # folder already holds it.
     saved_files = {name: output / name for name in kept_names.values()}
     saved_files.update({final: staging / staged for staged, final in names.items()})
-    retired, retired_kept = retired_names(output, stem, media_name, saved_files, listed_art)
+    # Old names are tidied only after a lookup; without one nothing already there is touched (D-621).
+    retired, retired_kept = retired_names(output, stem, media_name, saved_files, listed_art) if roles else ([], [])
     # A twin is handled by its own step, so it is not named twice.
     retired = [name for name in retired if name not in different_type]
     retired_kept = [name for name in retired_kept if name not in different_type + larger_twins]
@@ -7073,6 +7075,8 @@ def publish_flat_package(staging, output, media_name, publish_media=None, note=N
                             continue
                     season_kept.append(shown)
                     continue
+                if staged.rsplit('.', 1)[0] not in roles and has_picture(target):
+                    continue
                 try:
                     publish_sidecar(item, target)
                 except FileExistsError:
@@ -7095,7 +7099,7 @@ def publish_flat_package(staging, output, media_name, publish_media=None, note=N
                 shown = name if folder == output else '../' + name
                 if shown in saved_posters:
                     digests[shown] = file_digest(staging / staged)
-        manifest['artwork_sha256'] = {name: digest for name, digest in digests.items() if digest}
+        manifest['artwork_sha256'] = {**earlier_records, **{name: digest for name, digest in digests.items() if digest}}
         # Save the updated manifest back in staging, to be published with the rest.
         manifest_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
         # Publish every item under its final name.
@@ -7387,7 +7391,8 @@ def publish_flat_package(staging, output, media_name, publish_media=None, note=N
             say('Kept these older files, because they cannot be shown to be the app\'s own and unchanged, their replacement was not saved or is smaller, or the folder holds another title (they may be yours): ' + ', '.join(retired_kept) + '.')
         # Pictures already in the folder that were kept (D-616).
         if note and kept_theirs:
-            say('Kept the file that was already in the folder under the same name and did not replace it (it may be yours): ' + ', '.join(kept_theirs) + '.')
+            say('Kept the file that was already in the folder under the same name and did not replace it (it may be yours, and pictures '
+                'are only replaced after you look the title up): ' + ', '.join(kept_theirs) + '.')
         # Season posters that were not saved.
         if note and season_kept:
             say('Kept the season poster that was already there and did not replace it (names starting ../ are in the show\'s folder): '

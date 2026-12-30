@@ -98,7 +98,7 @@ class SharedFolderTests(unittest.TestCase):
         out = self.folder()
         (out / 'A-backdrop.jpg').write_bytes(b'only backdrop')
         (out / 'A-logo.png').write_bytes(b'only logo')
-        trashed, notes = publish(self.root, out, 'A.mkv', '1', art=())
+        trashed, notes = publish(self.root, out, 'A.mkv', '1', art=(), roles=('poster',))
         self.assertEqual(trashed, [])
         self.assertTrue((out / 'A-backdrop.jpg').exists() and (out / 'A-logo.png').exists())
         self.assertTrue(any('A-backdrop.jpg' in line for line in notes))
@@ -108,7 +108,7 @@ class SharedFolderTests(unittest.TestCase):
         out = self.folder()
         (out / 'A-backdrop.jpg').write_bytes(b'old')
         (out / 'A.manifest.json').write_text(json.dumps({'media': 'A.mkv', 'artwork': ['A-backdrop.jpg'], 'replaced_artwork': ['A-backdrop.jpg']}))
-        trashed, _ = publish(self.root, out, 'A.mkv', '1', art=('fanart.jpg',))
+        trashed, _ = publish(self.root, out, 'A.mkv', '1', art=('fanart.jpg',), roles=('fanart',))
         self.assertIn('A-backdrop.jpg', trashed)
         self.assertEqual((out / 'A-fanart.jpg').read_bytes(), b'A.mkv-fanart.jpg-1')
 

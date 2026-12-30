@@ -11,3 +11,4 @@
 **Where:** `local_artwork` and `publish_flat_package` in `src/engine/library_metadata.py`; `tests/test_library_names.py`.
 **Refines:** D-619.
 **Issue:** #568
+**Superseded in part by:** [D-621](621-without-a-lookup-pictures-already-there-are-never-touched-only-missing-ones-are-added.md)
