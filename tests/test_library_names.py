@@ -276,6 +276,102 @@ class FlatPublishTests(Folders):
         self.assertNotIn('folder.jpg', self.manifest()['artwork'])
 
 
+# Season posters (D-616): in a season folder inside a folder named after the show, each player's name, once per season.
+class SeasonPosterTests(Folders):
+    def setUp(self):
+        super().setUp()
+        self.series = self.folder('Show (2020)')
+        self.season = self.folder('Show (2020)/Season 1')
+
+    def episode(self, tag, number=2, season=1, out=None, poster=b'season', video_named=True, roles=(), show='Show', fail=False):
+        out = out or self.season
+        media = f'Show S{season:02d}E{number:02d}.mp4'
+        record = {'type': 'episode', 'season': season, 'episode': number, 'show': show}
+        role = f'season{season:02d}-poster' if season else 'season-specials-poster'
+        staged = stage(self.root, tag, media, {'poster.png': png(1920, 1080), role + '.jpg': poster}, record, video_named)
+        def place(path):
+            if fail:
+                raise RuntimeError('boom')
+            library.publish_file(path, out / media)
+        (out / media).unlink(missing_ok=True)
+        library.publish_flat_package(staged, out, media, place, note=self.notes.append, replace_roles=roles, trash=self.trash,
+                                     video_named=video_named)
+        return json.loads((out / f'Show S{season:02d}E{number:02d}.manifest.json').read_text()) if not fail else None
+
+    def test_every_players_name_once(self):
+        manifest = self.episode('a')
+        self.assertEqual((self.season / 'Season01.jpg').read_bytes(), b'season')
+        self.assertEqual((self.series / 'season01-poster.jpg').read_bytes(), b'season')
+        self.assertEqual((self.series / 'Season 1-poster.jpg').read_bytes(), b'season')
+        self.assertFalse((self.season / 'season01-poster.jpg').exists())
+        self.assertEqual(sorted(manifest['season_artwork']), ['../Season 1-poster.jpg', '../season01-poster.jpg', 'Season01.jpg'])
+        self.assertNotIn('Season01.jpg', manifest['artwork'])
+        before = sorted(self.series.rglob('*'))
+        self.episode('b', number=3)
+        added = {path.name for path in sorted(self.series.rglob('*'))} - {path.name for path in before}
+        self.assertEqual([name for name in added if 'poster' in name.lower() and 'E03' not in name], [])
+        self.assertEqual(self.trashed, [])
+
+    def test_switch_off_writes_only_the_series_folder_name(self):
+        self.episode('a', video_named=False)
+        self.assertTrue((self.series / 'season01-poster.jpg').is_file())
+        self.assertFalse((self.series / 'Season 1-poster.jpg').exists())
+        self.assertFalse((self.season / 'Season01.jpg').exists())
+
+    def test_an_unrelated_parent_folder_gets_nothing(self):
+        season = self.folder('Television/Season 1')
+        self.episode('a', out=season)
+        self.assertEqual(sorted(p.name for p in season.parent.iterdir()), ['Season 1'])
+        self.assertTrue((season / 'season01-poster.jpg').is_file())
+        self.assertFalse((season / 'Season01.jpg').exists())
+
+    def test_an_existing_series_folder_poster_is_never_changed(self):
+        (self.series / 'season01-poster.jpg').write_bytes(b'theirs')
+        self.episode('a', roles=('season01-poster',), poster=png(3000, 4000))
+        self.assertEqual((self.series / 'season01-poster.jpg').read_bytes(), b'theirs')
+        self.assertNotIn('../season01-poster.jpg', self.manifest('Show S01E02', self.season)['season_artwork'])
+        self.assertTrue(any('show\'s folder' in line and 'season01-poster.jpg' in line for line in self.notes), self.notes)
+        self.assertEqual(self.trashed, [])
+
+    def test_a_lookup_may_replace_the_season_folder_poster(self):
+        (self.season / 'Season01.jpg').write_bytes(png(10, 10, b'old'))
+        self.episode('a', poster=png(100, 100, b'new'))
+        self.assertEqual((self.season / 'Season01.jpg').read_bytes(), png(10, 10, b'old'))
+        self.episode('b', roles=('season01-poster',), poster=png(100, 100, b'new'))
+        self.assertEqual((self.season / 'Season01.jpg').read_bytes(), png(100, 100, b'new'))
+        self.assertIn('Season01.jpg', self.trashed)
+
+    def test_a_read_only_series_folder_does_not_fail_the_job(self):
+        self.series.chmod(0o555)
+        self.addCleanup(self.series.chmod, 0o755)
+        self.episode('a')
+        self.assertTrue((self.season / 'Show S01E02.mp4').is_file())
+        self.assertFalse((self.series / 'season01-poster.jpg').exists())
+        self.assertTrue(any('Could not save' in line and 'season01-poster.jpg' in line for line in self.notes), self.notes)
+        self.assertEqual(self.manifest('Show S01E02', self.season)['season_artwork'], ['Season01.jpg'])
+
+    def test_an_undo_removes_what_was_added(self):
+        with self.assertRaises(RuntimeError):
+            self.episode('a', fail=True)
+        self.assertEqual(sorted(p.name for p in self.series.rglob('*')), ['Season 1'])
+
+    def test_specials(self):
+        specials = self.folder('Show (2020)/Specials')
+        self.episode('a', season=0, out=specials)
+        self.assertTrue((specials / 'season-specials-poster.jpg').is_file())
+        self.assertTrue((self.series / 'season-specials-poster.jpg').is_file())
+        self.assertFalse((self.series / 'Specials-poster.jpg').exists())
+
+    def test_a_folder_called_season01_gets_one_copy_of_the_same_name(self):
+        season = self.folder('Show (2020)/season01')
+        self.episode('a', out=season)
+        self.assertEqual(sorted(p.name for p in self.series.iterdir() if p.is_file()), ['season01-poster.jpg'])
+
+    def test_show_names_are_compared_without_punctuation_or_year(self):
+        self.assertTrue(library.season_poster_targets(self.season, {'show': 'Show!', 'season': 1}, '.jpg', True)[0][0] == self.series)
+        self.assertEqual(len(library.season_poster_targets(self.season, {'show': 'Other', 'season': 1}, '.jpg', True)), 1)
+
+
 # The real package folder.
 @unittest.skipUnless(base.FFMPEG and pf.MAGICK and pf.SWIFTC, 'FFmpeg, ImageMagick and the Swift compiler are needed')
 class PackageFolderTests(base.GeneratedFileTests):

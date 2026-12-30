@@ -6299,6 +6299,36 @@ def listed_files(data):
     return names
 
 
+# show_key(text): a show or folder name reduced to its letters and digits, without a year, "[...]" or "{...}", so the two can be compared.
+def show_key(text):
+    text = re.sub(r'\([0-9]{4}\)|\[[^\]]*\]|\{[^}]*\}', ' ', str(text))
+    return ''.join(letter for letter in text.casefold() if letter.isalnum())
+
+
+# season_poster_targets(output, record, ending, video_named): where a season's poster is saved (D-616). Inputs: the episode's folder, the
+# metadata record, the picture's ending (".jpg" or ".png") and whether to add the names Plex and Infuse look for. Output: a list of
+# (folder, file name). The series folder is used only when we are sure of it: the output folder's name says it is this season and its
+# parent is a real folder named after the show. Kodi, Jellyfin and Emby read "seasonNN-poster" there; Plex reads "SeasonNN" in the season
+# folder; Infuse reads "<season folder's name>-poster" in the series folder (nothing for specials). Otherwise only "seasonNN-poster" beside
+# the episode. Two names that differ only in capitals are one name on many drives, so only one is written.
+def season_poster_targets(output, record, ending, video_named):
+    season = int(record['season'])
+    role = f'season{season:02d}-poster' if season else 'season-specials-poster'
+    parent = output.parent
+    if not (season_folder_name(output.name, season) and parent != output and parent.is_dir() and not parent.is_symlink()
+            and show_key(record.get('show', '')) and show_key(parent.name) == show_key(record.get('show', ''))):
+        return [(output, role + ending)]
+    targets = [(parent, role + ending)]
+    if video_named and season:
+        targets += [(output, f'Season{season:02d}{ending}'), (parent, f'{output.name}-poster{ending}')]
+    elif video_named:
+        targets.append((output, role + ending))
+    unique = {}
+    for folder, name in targets:
+        unique.setdefault((folder, name.lower()), (folder, name))
+    return list(unique.values())
+
+
 # SUBTITLE_NAME_PATTERN: the part of a subtitle file name of ours after "<stem>.": language code, optional number, optional crop-adjusted or
 # sing-along marker, ending.
 SUBTITLE_NAME_PATTERN = re.compile(r'^(?P<code>[A-Za-z0-9_-]+)(?:\.(?P<num>\d+))?(?P<mid>\.crop-adjusted|\.singalong-notes|\.singalong)?\.(?P<end>[A-Za-z0-9]+)$')
@@ -6522,7 +6552,7 @@ def retired_names(output, stem, media_name, saved):
 # and the manifest) are replaced by the new ones (D-395): each old one is kept aside until everything has succeeded and then handed to
 # trash (a callable taking one path, for example the system Trash), and on any failure every old one is put back exactly as it was.
 # Errors: FileExistsError or OSError from publishing, ValueError if the shared Plex file changed meanwhile. Side effects: writes into output.
-def publish_flat_package(staging, output, media_name, publish_media=None, note=None, replace_roles=(), trash=None):
+def publish_flat_package(staging, output, media_name, publish_media=None, note=None, replace_roles=(), trash=None, video_named=None):
     """Publish staged files without overwriting another title's media or artwork."""
     # Season pictures (season39-poster.jpg, season-specials-poster.png) belong to the whole season, so they keep their bare
     # name (D-375). A picture of that name already in the folder is kept, never replaced and never removed on an undo.
@@ -6560,6 +6590,26 @@ def publish_flat_package(staging, output, media_name, publish_media=None, note=N
     listed_art = set().union(*(listed_files(data) for data in earlier_manifests(output, stem).values()), set())
     # Set when a .plexmatch of another show or season is there, so this episode's hint is not saved.
     plex_left_out = False
+    # Whether to also save the season poster under the names Plex and Infuse look for (the setting; on unless switched off).
+    if video_named is None:
+        video_named = os.environ.get('MEEDYA_VIDEO_NAMED_PICTURE', '1') != '0'
+    # A season poster that goes into the show's own folder as well (D-616): staged name -> list of (folder, name). Such a picture is not
+    # published by the ordinary steps below and is listed under "season_artwork", not "artwork".
+    series_posters = {}
+    record = manifest.get('metadata') or {}
+    for staged in list(manifest['artwork']):
+        if not season_art.fullmatch(staged):
+            continue
+        try:
+            targets = season_poster_targets(output, record, '.' + staged.rsplit('.', 1)[1], video_named)
+        except (KeyError, TypeError, ValueError):
+            continue
+        if any(folder != output for folder, _ in targets):
+            series_posters[staged] = targets
+            manifest['artwork'].remove(staged)
+    # What earlier manifests of this title list as season posters (only these are claimed again).
+    listed_season = {name for data in earlier_manifests(output, stem).values() for name in data.get('season_artwork', []) if isinstance(name, str)}
+    season_kept, season_failed = [], []
     # Becomes (path, old bytes, merged bytes) when an existing .plexmatch is to be extended.
     plex_update = None
     # The subtitle files this title's earlier packages listed (its own, so replaceable), and where each staged subtitle file will go (D-555).
@@ -6569,8 +6619,8 @@ def publish_flat_package(staging, output, media_name, publish_media=None, note=N
     # Decide the final name of each staged item.
     for item in staging.iterdir():
         # The media itself is published last, and a generic movie.nfo would clash with other movies' (the file-named NFO is enough).
-        if item.name == media_name or (item.name == 'movie.nfo' and stem != 'movie'):
-            # Not in the list of names.
+        if item.name == media_name or (item.name == 'movie.nfo' and stem != 'movie') or item.name in series_posters:
+            # Not in the list of names (a series-folder season poster is placed by its own step).
             continue
         # An original subtitle file (D-554): published under the name planned above; the person's own file of the same name is never replaced.
         if item.name in subtitle_final:
@@ -6857,8 +6907,6 @@ def publish_flat_package(staging, output, media_name, publish_media=None, note=N
     # No hint was saved for this episode: the manifest does not claim one.
     if plex_left_out:
         manifest.pop('plexmatch', None)
-    # Save the updated manifest back in staging, to be published with the rest.
-    manifest_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
     # A hidden name in `folder` that nothing uses yet (so an earlier run's kept copy is never overwritten).
     def free_hidden_name(folder, base):
         # The plain name first, then numbered ones.
@@ -6877,6 +6925,51 @@ def publish_flat_package(staging, output, media_name, publish_media=None, note=N
     moved_aside = []
     # From here on, any failure undoes what was published.
     try:
+        # The season posters of a season folder inside the show's folder (D-616), first, so the manifest can list what was really saved.
+        saved_posters = []
+        for staged, targets in series_posters.items():
+            item = staging / staged
+            for folder, name in targets:
+                target = folder / name
+                shown = name if folder == output else '../' + name
+                if os.path.lexists(target):
+                    plain = target.is_file() and not target.is_symlink()
+                    if plain and filecmp.cmp(item, target, shallow=False):
+                        if shown in listed_season:
+                            saved_posters.append(shown)
+                        continue
+                    # In the season folder a lookup done now may replace it (D-376); in the show's folder nothing is ever replaced.
+                    if folder == output and plain and staged.rsplit('.', 1)[0] in roles:
+                        old_size, new_size = picture_size(target.read_bytes()), picture_size(item.read_bytes())
+                        if old_size and new_size and new_size[0] * new_size[1] >= old_size[0] * old_size[1]:
+                            pending = target.with_name('.' + target.name + '.new')
+                            pending_names.append(pending)
+                            shutil.copyfile(item, pending)
+                            backup = staging / f'.replaced-{len(swapped)}'
+                            keep_copy(target, backup)
+                            os.replace(pending, target)
+                            swapped.append((target, backup))
+                            earlier_run.append(target.name)
+                            saved_posters.append(shown)
+                            continue
+                    season_kept.append(shown)
+                    continue
+                try:
+                    publish_sidecar(item, target)
+                except FileExistsError:
+                    season_kept.append(shown)
+                # A show folder that cannot be written to does not fail the job.
+                except OSError:
+                    if folder == output:
+                        raise
+                    season_failed.append(name)
+                else:
+                    published.append(target)
+                    saved_posters.append(shown)
+        if saved_posters:
+            manifest['season_artwork'] = saved_posters
+        # Save the updated manifest back in staging, to be published with the rest.
+        manifest_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
         # Publish every item under its final name.
         for old, name in names.items():
             # Source in staging and its destination in output.
@@ -7157,6 +7250,12 @@ def publish_flat_package(staging, output, media_name, publish_media=None, note=N
         # Pictures already in the folder that were kept (D-616).
         if note and kept_theirs:
             say('Kept the file that was already in the folder under the same name and did not replace it (it may be yours): ' + ', '.join(kept_theirs) + '.')
+        # Season posters that were not saved.
+        if note and season_kept:
+            say('Kept the season poster that was already there and did not replace it (names starting ../ are in the show\'s folder): '
+                + ', '.join(season_kept) + '.')
+        if note and season_failed:
+            say('Could not save the season poster in the show\'s folder: ' + ', '.join(season_failed) + '.')
         # The Plex hint that could not be added.
         if note and plex_left_out:
             say('The folder\'s .plexmatch belongs to another show or season, or could not be extended, so it was left as it is and this '
