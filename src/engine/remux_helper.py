@@ -24803,8 +24803,9 @@ def run_native_job(job, batch=False, nested=False):
             if job.get('package') and extension not in audio_export.AUDIO_OUTPUTS:
                 # Name for the check.
                 derived = ('package',)
-            # Subtitle sidecars for MP4/MOV.
-            elif job.get('subtitles') and extension in QUICKTIME_EXTENSIONS:
+            # Subtitle sidecars for MP4/MOV, and for an MKV when sing-along text is made for it (D-618).
+            elif job.get('subtitles') and (extension in QUICKTIME_EXTENSIONS
+                                           or (extension == '.mkv' and singalong_step.enabled(os.environ, singalong_step.MKV_ENV))):
                 # Name for the check.
                 derived = ('subtitles',)
             # Check no output name clashes with what exists.

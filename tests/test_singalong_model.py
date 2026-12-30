@@ -191,8 +191,17 @@ class SingAlongModelTests(unittest.TestCase):
         model = sg.build_model(self.states, ocr, brighten=False)
         self.assertEqual([c['id'] for c in model['left_out']], [1])
         self.assertIn('left out of the text tracks', ' '.join(model['notes']))
-        self.assertIn('SRT limits', sg.notes_text(model, ['a.singalong.srt', 'a.sup']))
-        self.assertNotIn('SRT limits', sg.notes_text(model, ['a.sup']))
+        self.assertIn('SRT limits', sg.notes_text(model, ['ass', 'srt']))
+        self.assertNotIn('SRT limits', sg.notes_text(model, ['ass']))
+
+    # The notes list the kinds of file made, in plain words, and never quote a working file name: those names do not exist once saved.
+    def test_notes_name_kinds_of_file_not_working_names(self):
+        model = sg.build_model(self.states, fake_ocr(self.cues), brighten=False, source='03.en.sup', language='en')
+        text = sg.notes_text(model, ['ass', 'vtt', 'ttml', 'json', 'tx3g'])
+        self.assertNotIn('03.en', text)
+        for word in ('ASS', 'WebVTT', 'TTML', 'JSON', 'timed-text track', 'beside this file, or inside the MKV'):
+            self.assertIn(word, text)
+        self.assertNotIn('model file', ' '.join(model['notes']))
 
     # A line Vision is unsure of, and a line that could not be read at all, are listed too.
     def test_low_confidence_and_unread_lines_are_listed(self):

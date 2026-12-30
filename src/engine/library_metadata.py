@@ -6252,13 +6252,15 @@ def earlier_subtitle_names(output, stem):
     return found
 
 
-# SUBTITLE_NAME_PATTERN: the part of an original-subtitle file name after "<stem>.": language code, optional number, optional crop-adjusted marker, ending.
-SUBTITLE_NAME_PATTERN = re.compile(r'^(?P<code>[A-Za-z0-9_-]+)(?:\.(?P<num>\d+))?(?P<mid>\.crop-adjusted)?\.(?P<end>[A-Za-z0-9]+)$')
+# SUBTITLE_NAME_PATTERN: the part of a subtitle file name of ours after "<stem>.": language code, optional number, optional crop-adjusted or
+# sing-along marker, ending.
+SUBTITLE_NAME_PATTERN = re.compile(r'^(?P<code>[A-Za-z0-9_-]+)(?:\.(?P<num>\d+))?(?P<mid>\.crop-adjusted|\.singalong-notes|\.singalong)?\.(?P<end>[A-Za-z0-9]+)$')
 
 
 # subtitle_slot(stem, name): which track slot an original-subtitle file name stands for (D-556). Inputs: the media name without its ending and a
-# file name. Output: (language code in lower case, number) or None when the name is not one of ours. "Film.en.sup" and "Film.en.mks" share the
-# slot ("en", 1); "Film.en.2.sup" is ("en", 2).
+# file name. Output: (language code in lower case, number, kind) or None when the name is not one of ours. "Film.en.sup" and "Film.en.mks"
+# share the slot ("en", 1, ""); "Film.en.2.sup" is ("en", 2, ""). A sing-along file has its own slot per kind ("en", 1, ".singalong.ass"),
+# so publishing only "Film.en.sup" never sends an earlier sing-along file to the Trash (#768).
 def subtitle_slot(stem, name):
     # Only names of this title.
     if not name.startswith(stem + '.'):
@@ -6270,8 +6272,10 @@ def subtitle_slot(stem, name):
     if not found:
         # No slot.
         return None
+    # Only a sing-along file is its own kind; every other ending of a track is one and the same track.
+    kind = found.group('mid') + '.' + found.group('end') if (found.group('mid') or '').startswith('.singalong') else ''
     # The slot.
-    return (found.group('code').lower(), int(found.group('num') or 1))
+    return (found.group('code').lower(), int(found.group('num') or 1), kind)
 
 
 # plan_subtitle_names(staging, output, stem, listed_before): decide the final name of each staged original-subtitle file (D-555, which refines
@@ -6330,13 +6334,13 @@ def plan_subtitle_names(staging, output, stem, listed_before):
         if not in_the_way:
             # Next track.
             continue
-        # The same bytes already there for every file of the track: it is already saved.
+        # The same bytes already there for every file that is in the way: those are saved already.
         same = all(os.path.lexists(output / name) and (output / name).is_file() and not (output / name).is_symlink()
                    and subtitle_files.same_content(staging / name, output / name) for name, _ in members if name in in_the_way)
-        # Only the files in the way need to be the same; the rest of a pair would be new, which a number handles below.
-        if same and len(in_the_way) == len(members):
+        # Only those are left out; the rest of the track (for example new sing-along files beside an identical ".sup") keeps its number.
+        if same:
             # Not published again.
-            skip.update(name for name, _ in members)
+            skip.update(in_the_way)
             # Next track.
             continue
         # The names this track would have under a given number (a small helper: same code, number, middle part and ending).

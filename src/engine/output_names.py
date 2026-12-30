@@ -34,9 +34,9 @@ FAT_RESERVED = {'CON', 'PRN', 'AUX', 'NUL'} | {f'{kind}{number}' for kind in ('C
 # What can be written beside an output under a name made from it. 'file' names are added to the whole file name,
 # 'stem' names to the name without its extension.
 # problems() counts these longer names too, so a name that fits alone but whose sidecar does not is caught early.
-# The longest subtitle file name made from a video name (D-554): a language code with a region, a second track of that language, the crop-adjusted
-# marker and the ending. Names of the plain library files (poster.jpg, manifest.json ...) do not depend on the video name any more (D-553).
-SUBTITLE_STEM = '.pt-BR.2.crop-adjusted.sup'
+# The longest subtitle file name made from a video name (D-554, D-618): a language code with a region, a second track of that language and the
+# sing-along notes name.
+SUBTITLE_STEM = '.pt-BR.2.singalong-notes.md'
 DERIVED = {
     # Original subtitle files saved beside the video (D-554): the video's name without its ending, then the language and the subtitle ending.
     'subtitles': {'file': (), 'stem': (SUBTITLE_STEM,)},

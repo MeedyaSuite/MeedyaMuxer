@@ -7348,8 +7348,9 @@ final class Workflow: ObservableObject, ListUndoSource {
         if !plain && chosen.package {
             // Package folder.
             derived.append("package")
-        // MP4 and MOV keep subtitles as separate files.
-        } else if !plain && chosen.includeSubtitles && ["MP4", "MOV"].contains(chosen.format) {
+        // MP4 and MOV keep subtitles as separate files; an MKV does too when sing-along text is made for it (D-618).
+        } else if !plain && chosen.includeSubtitles && (["MP4", "MOV"].contains(chosen.format)
+            || (chosen.format == "MKV" && SingAlongTextSetting.isOn)) {
             // Subtitle sidecars.
             derived.append("subtitles")
         }

@@ -123,10 +123,12 @@ def analyse(sup, scratch, language, track_language, extension, report, sources, 
             # Written by the worker itself through the self-contained subtitle_writer package (no Apple framework; D-449).
             singalong.write_tx3g(model, output)
             result['tx3g'] = output
-    formats = list(written.values()) + ([result['tx3g'].name] if 'tx3g' in result else [])
-    put('.singalong-notes.txt', singalong.notes_text(model, formats + [sup.name]))
+    # The kinds made ('.singalong.ass' is "ass"), for the notes; working file names are never quoted there.
+    kinds = [suffix.rsplit('.', 1)[1] for suffix in written] + (['tx3g'] if 'tx3g' in result else [])
+    put('.singalong-notes.txt', singalong.notes_text(model, kinds))
     result['files'] = list(written.values())
     if model['review']:
-        report(f'{len(model["review"])} of {len(model["cues"])} sing-along lines could not have their colours recovered with confidence; '
-               'they are listed in the notes file and the picture original is the exact copy.')
+        report(f'{len(model["review"])} of {len(model["cues"])} sing-along lines could not have their colours recovered with confidence. '
+               'They are listed in the sing-along notes file (its name ends in singalong-notes.md), and the original picture subtitles are '
+               'the exact copy.')
     return result

@@ -299,12 +299,12 @@ def build_model(states, ocr, brighten=True, source=None, language=None):
         if not recovered:
             review.append({'id': number, 'start': entry['start'], 'end': entry['end'], 'text': text, 'reasons': reasons, 'disc_colours': {n: hex_rgb(c) for n, c in disc.items()}})
     left_out = [{'id': c['id'], 'start': c['start'], 'end': c['end'], 'reason': 'no readable text; left out of the text tracks; the picture is kept'} for c in model_cues if not c['text']]
-    notes = [('The colours are the disc colours made brighter (same hue, the three states kept clearly apart); the exact disc colours are recorded in the model file (disc_rgb) and in the picture original.' if brighten else 'The disc colours are used exactly as they are on the disc.'),
+    notes = [('The colours are the disc colours made brighter (same hue, the three states kept clearly apart); the exact disc colours are recorded in the .singalong.json file (disc_rgb) and in the picture original.' if brighten else 'The disc colours are used exactly as they are on the disc.'),
              'Lost in every text form (the bitmap original keeps them): ' + ', '.join(LOSSES) + '.']
     if left_out:
-        notes.append('%d lines have no readable text and are left out of the text tracks (the picture original keeps them): see left_out in the model file.' % len(left_out))
+        notes.append('%d lines have no readable text and are left out of the text tracks (the picture original keeps them): see left_out in the .singalong.json file.' % len(left_out))
     if by_position:
-        notes.append('%d lines had their text divided between the words by position (the colours and times are exact; the split of the letters is an estimate): see split_by_position in the model file.' % len(by_position))
+        notes.append('%d lines had their text divided between the words by position (the colours and times are exact; the split of the letters is an estimate): see split_by_position in the .singalong.json file.' % len(by_position))
     if review:
         notes.append('%d lines are marked "colours not recovered": their text is kept in one colour and the picture original is the exact copy.' % len(review))
     return {'version': 1, 'source': source, 'language': language, 'canvas': states.get('canvas', [1920, 1080]),
@@ -392,15 +392,26 @@ def vtt_time(t):
     return '%02d:%02d:%02d.%03d' % (ms // 3600000, ms // 60000 % 60, ms // 1000 % 60, ms % 1000)
 
 
+# What each kind of sing-along file holds, in plain words, in the order the notes list them.
+NOTE_KINDS = (('ass', 'ASS (.singalong.ass): the words with their colours and times, for players that read ASS.'),
+              ('vtt', 'WebVTT (.singalong.vtt): the words with their colours and times, for players that read WebVTT.'),
+              ('ttml', 'TTML (.singalong.ttml): the words with their colours and times, for other software.'),
+              ('srt', 'SubRip (.singalong.srt): the words with their colours and times, in the simplest form.'),
+              ('json', 'JSON (.singalong.json): every line, with the exact disc colours.'),
+              ('tx3g', 'A timed-text track inside the MP4 or MOV.'))
+
+
 # The plain-English notes written beside the output (and shown in the review): which files hold what, what is lost.
-# Input: model, formats (list of the file names written). Output: the text.
+# Input: model, formats (the kinds of file made: 'ass', 'vtt', 'ttml', 'srt', 'json' and 'tx3g'; never file names, because the
+# working names do not exist once the files are saved). Output: the text.
 def notes_text(model, formats):
     """Return the notes file text."""
     lines = ['Sing-along text made from a picture subtitle track (the colours are the real colours of the disc).', '']
     lines += model['notes']
-    if any(name.endswith('.srt') for name in formats):
+    if 'srt' in formats:
         lines += ['', 'SRT limits: SRT cannot change colour inside a line, so each line is written as one cue per colour state, with the colours as font tags; it cannot place the text, and it loses everything the other text forms lose.']
-    lines += ['', 'Files: ' + ', '.join(formats), 'The original picture subtitles (.sup) are kept beside them: they are the exact copy.']
+    lines += ['', 'What was made:'] + ['  ' + text for kind, text in NOTE_KINDS if kind in formats]
+    lines += ['', 'The original picture subtitles are beside this file, or inside the MKV: they are the exact copy.']
     if model['review']:
         lines += ['', 'Lines whose colours were not recovered:']
         lines += ['  %s  %s  (%s)' % (vtt_time(r['start']), r['text'] or '(no text)', '; '.join(r['reasons'])) for r in model['review']]

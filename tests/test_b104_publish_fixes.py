@@ -240,6 +240,42 @@ class RecheckTests(unittest.TestCase):
         self.assertEqual(numbered, [])
 
 
+# The sing-along files of an earlier run (#768).
+class SingAlongPublishTests(unittest.TestCase):
+    # A fresh temporary root, removed afterwards.
+    def setUp(self):
+        self.root = Path(tempfile.mkdtemp(prefix='b104-singalong-'))
+        self.addCleanup(shutil.rmtree, self.root, True)
+        self.out = self.root / 'lib'
+        self.out.mkdir()
+
+    # Packaging again with only the picture original keeps the earlier sing-along files: a ".sup" is not their replacement.
+    def test_a_sup_alone_keeps_the_earlier_sing_along_files(self):
+        first = ('A.en.sup', 'A.en.singalong.ass', 'A.en.singalong-notes.md')
+        publish(self.root, self.out, 'A.mkv', '1', art=(), files=first, subtitles=first)
+        trashed, _ = publish(self.root, self.out, 'A.mkv', '2', art=(), files=('A.en.sup',), subtitles=('A.en.sup',))
+        self.assertEqual([name for name in trashed if 'singalong' in name], [])
+        for name in first[1:]:
+            self.assertEqual((self.out / name).read_bytes(), b'1')
+            self.assertIn(name, json.loads((self.out / 'manifest.json').read_text())['subtitle_files'])
+
+    # An identical ".sup" already there does not push the sing-along files to a second number.
+    def test_identical_sup_present_adds_the_sing_along_files_without_a_number(self):
+        (self.out / 'A.en.sup').write_bytes(b'1')
+        files = ('A.en.sup', 'A.en.singalong.ass', 'A.en.singalong.json')
+        publish(self.root, self.out, 'A.mkv', '1', art=(), files=files, subtitles=files)
+        self.assertEqual(sorted(p.name for p in self.out.iterdir() if p.name.startswith('A.en')), sorted(files))
+
+    # A person's own different file is never replaced; our whole track takes the next number.
+    def test_a_persons_different_sing_along_file_is_never_replaced(self):
+        (self.out / 'A.en.singalong.ass').write_bytes(b'person')
+        files = ('A.en.sup', 'A.en.singalong.ass')
+        publish(self.root, self.out, 'A.mkv', '1', art=(), files=files, subtitles=files)
+        self.assertEqual((self.out / 'A.en.singalong.ass').read_bytes(), b'person')
+        self.assertEqual((self.out / 'A.en.2.singalong.ass').read_bytes(), b'1')
+        self.assertEqual((self.out / 'A.en.2.sup').read_bytes(), b'1')
+
+
 # Tests for the two small fixes after the third review (decision D-557).
 class ThirdReviewTests(unittest.TestCase):
     # A fresh temporary root, removed afterwards.

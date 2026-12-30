@@ -137,6 +137,53 @@ class SubtitleFileTests(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             subtitle_files.publish(folder, self.out / 'Film.mov', library.publish_file)
 
+    # Every sing-along file is saved beside the film under the film's name and its language (#768). The notes end in ".md", because Kodi and
+    # Infuse treat a ".txt" named after the video as a subtitle. A second track of the same language is numbered.
+    def test_every_sing_along_file_gets_its_final_name(self):
+        folder = working_folder(self.root, [(2, 'en', 'pgs'), (3, 'en', 'pgs')])
+        manifest = json.loads((folder / 'manifest.json').read_text())
+        endings = ('.singalong.ass', '.singalong.vtt', '.singalong.ttml', '.singalong.srt', '.singalong.json', '.singalong-notes.txt')
+        for entry in manifest:
+            stem = entry['file'][:-4]
+            entry['singalong_files'] = [stem + ending for ending in endings]
+            for name in entry['singalong_files']:
+                (folder / name).write_bytes(name.encode())
+        (folder / 'manifest.json').write_text(json.dumps(manifest))
+        finals = [final for _, final in subtitle_files.plan(folder, 'Film.mp4')]
+        for number in ('', '.2'):
+            for ending in ('.singalong.ass', '.singalong.vtt', '.singalong.ttml', '.singalong.srt', '.singalong.json', '.singalong-notes.md'):
+                self.assertIn(f'Film.en{number}{ending}', finals)
+        self.assertNotIn('Film.en.singalong-notes.txt', finals)
+
+    # A name the working folder did not make (a path, a hidden name, another kind, a link) is never published.
+    def test_odd_sing_along_names_are_ignored(self):
+        folder = working_folder(self.root, [(2, 'en', 'pgs')])
+        (folder / '03.en.singalong.exe').write_bytes(b'x')
+        (folder / '.hidden.singalong.ass').write_bytes(b'x')
+        (folder / 'link.singalong.ass').symlink_to(folder / '03.en.sup')
+        manifest = json.loads((folder / 'manifest.json').read_text())
+        manifest[0]['singalong_files'] = ['03.en.singalong.exe', '.hidden.singalong.ass', 'link.singalong.ass', '../03.en.sup', 7]
+        (folder / 'manifest.json').write_text(json.dumps(manifest))
+        self.assertEqual([final for _, final in subtitle_files.plan(folder, 'Film.mp4')], ['Film.en.sup'])
+
+    # The list of entries can be given instead of read from the folder (the early name check of a job without a package).
+    def test_plan_takes_entries_given_by_the_caller(self):
+        folder = working_folder(self.root, [(2, 'en', 'pgs')])
+        (folder / '03.en.singalong.ass').write_bytes(b'x')
+        entries = [{'file': '03.en.sup', 'singalong_files': ['03.en.singalong.ass']}]
+        self.assertIn('Film.en.singalong.ass', [final for _, final in subtitle_files.plan(folder, 'Film.mp4', entries=entries)])
+
+    # A sing-along file beside the video counts; a person's own ordinary text subtitle does not.
+    def test_exists_beside_counts_sing_along_files_only_with_the_marker(self):
+        (self.out / 'Film.en.srt').write_bytes(b'x')
+        (self.out / 'Film.en.json').write_bytes(b'x')
+        self.assertFalse(subtitle_files.exists_beside(self.out / 'Film.mp4'))
+        (self.out / 'Film.en.singalong.ass').write_bytes(b'x')
+        self.assertTrue(subtitle_files.exists_beside(self.out / 'Film.mp4'))
+        (self.out / 'Film.en.singalong.ass').unlink()
+        (self.out / 'Film.en.2.singalong-notes.md').write_bytes(b'x')
+        self.assertTrue(subtitle_files.exists_beside(self.out / 'Film.mp4'))
+
     # The quick check a disc save makes before its long work.
     def test_exists_beside(self):
         self.assertFalse(subtitle_files.exists_beside(self.out / 'Film.mp4'))

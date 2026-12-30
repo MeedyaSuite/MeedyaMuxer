@@ -29,10 +29,10 @@ enum OutputNameRules {
     /// What can be written beside an output under a name made from it: added to the whole name, or to the stem.
     // For each kind of extra file saved beside an output, what its name adds: `file` suffixes go after the WHOLE name (name.mkv.vsmeta), `stem` suffixes after the name without its extension (name - data.m2ts). The longest of these decides whether the name can fit (see problems).
     private static let derivedSuffixes: [String: (file: [String], stem: [String])] = [
-        // Original subtitle files beside the video (D-554): the longest ordinary name is a language with a region, a second track, the crop-adjusted marker and the ending. The plain library files (poster.jpg, manifest.json) no longer take the video's name (D-553).
-        "subtitles": ([], [".pt-BR.2.crop-adjusted.sup"]),
+        // Subtitle files beside the video (D-554, D-618): the longest name is a language with a region, a second track and the sing-along notes name.
+        "subtitles": ([], [".pt-BR.2.singalong-notes.md"]),
         "data": ([], [" - data.m2ts"]),
-        "package": ([".vsmeta"], [".nfo", ".pt-BR.2.crop-adjusted.sup"]),
+        "package": ([".vsmeta"], [".nfo", ".pt-BR.2.singalong-notes.md"]),
     ]
 
     /// Two names with the same key are the same file on a drive that ignores capitals and Unicode normalisation.

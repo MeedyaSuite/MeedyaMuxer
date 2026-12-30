@@ -92,7 +92,10 @@ class FallbackTests(unittest.TestCase):
         # drafts, review files) and the subtitle folder are not published.
         self.assertTrue(list(out.parent.glob('a.*.sup')), 'the picture originals must be kept')
         self.assertFalse(Path(str(out) + '.subtitles').exists())
-        self.assertFalse(list(out.parent.glob('a.*.json')), 'working files are not published')
+        # The sing-along text made before the failure is saved (#768); only its own JSON file, never a working file.
+        self.assertEqual([p.name for p in out.parent.glob('a.*.json')], ['a.und.singalong.json'], 'working files are not published')
+        self.assertTrue(list(out.parent.glob('a.*.singalong.ass')))
+        self.assertTrue(list(out.parent.glob('a.*.singalong-notes.md')))
 
     # The sing-along step itself failing with an odd error is treated as "ordinary track": the job still completes.
     def test_sing_along_step_failing_with_any_error_is_handled(self):
@@ -102,6 +105,8 @@ class FallbackTests(unittest.TestCase):
         self.assertEqual(status, 0, text[-1500:])
         self.assertTrue(out.exists())
         self.assertIn('could not run', text)
+        # A failed reading leaves no sing-along files beside the film.
+        self.assertFalse(list(out.parent.glob('b.*singalong*')))
 
 
 if __name__ == '__main__':

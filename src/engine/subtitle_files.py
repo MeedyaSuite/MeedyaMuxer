@@ -1,10 +1,11 @@
 # Subtitle files saved beside the film: their names and how they are put in place (D-554, D-555).
 # Copyright © 2026 MWBM Partners. All rights reserved.
 # How it fits: while a job runs, the worker builds a private working folder "<name>.subtitles" holding the original picture
-# subtitle files (numbered "03.en.sup"), the text-recognition drafts, their review files and a manifest.json. Nothing in that
-# folder is meant for the person to see. This module decides which of those files are the person's (the originals) and gives
-# them the name media players look for, "<video name>.<language>.<ending>", saved straight beside the video. The drafts, the
-# review files and the manifest are working files: they are never published.
+# subtitle files (numbered "03.en.sup"), the sing-along text files of a sing-along track, the text-recognition drafts, their review
+# files and a manifest.json. Nothing in that folder is meant for the person to see. This module decides which of those files
+# are the person's (the originals and the sing-along files, D-618) and gives them the name media players look for,
+# "<video name>.<language>.<ending>", saved straight beside the video. The drafts, the review files and the manifest are
+# working files: they are never published.
 """Which working-folder files are published beside the video, and under what names."""
 # filecmp: tells whether two files hold the same bytes. https://docs.python.org/3/library/filecmp.html
 import filecmp
@@ -21,6 +22,8 @@ from pathlib import Path
 
 # The language part of an exported file name "03.en.sup": the track number, the language code, the ending.
 NUMBERED = re.compile(r'^\d+\.(?P<code>[A-Za-z0-9_-]+)\.(?P<ending>sup|mks|idx|sub)$')
+# The part of a sing-along working file's name from ".singalong" on; only these endings are the person's (#768).
+SINGALONG_PART = re.compile(r'\.singalong\.(?:ass|vtt|ttml|srt|json)|\.singalong-notes\.txt')
 
 
 # The manifest entries of the working folder, in track order. Input: folder. Output: a list of dicts; empty when there is no
@@ -45,13 +48,18 @@ def code_for(entry):
 
 # Work out which files are published and what each is called. Inputs: folder (the working folder), video_name (the final video
 # file name, such as "Film.mp4"). Output: a list of (source path, final file name) in a stable order: tracks in source order, and for a
-# track the original first, then its .idx and .sub pair, then the crop-adjusted copy.
+# track the original first, then its .idx and .sub pair, then the crop-adjusted copy, then the sing-along files (their notes end in
+# ".md", because Kodi and Infuse treat a ".txt" named after the video as a subtitle). Input "entries": a list of manifest entries to use
+# instead of the folder's manifest.json (None, the usual case, reads the folder).
 # Naming: "<video stem>.<code>.<ending>". Language codes are compared without regard to capitals. When one language has several tracks the second is "<stem>.<code>.2.<ending>", the third
 # ".3." and so on; all files of one track share the number, so a VobSub pair always has the same stem. Only files that exist are listed.
-def plan(folder, video_name):
+def plan(folder, video_name, entries=None):
     folder = Path(folder)
     stem = Path(video_name).stem
-    entries = manifest_entries(folder)
+    if entries is None:
+        entries = manifest_entries(folder)
+    else:
+        entries = [entry for entry in entries if isinstance(entry, dict) and isinstance(entry.get('file'), str)]
     if not entries:
         # No manifest: the numbered files themselves are the tracks (grouped by number and language).
         groups = {}
@@ -100,6 +108,22 @@ def plan(folder, video_name):
                 raise RuntimeError(f'Two subtitle tracks would both be saved as {final}. Nothing was saved.')
             placed_names.add(final.lower())
             result.append((path, final))
+        listed = entry.get('singalong_files')
+        for name in listed if isinstance(listed, list) else []:
+            if not isinstance(name, str) or '/' in name or name.startswith('.') or name in seen:
+                continue
+            seen.add(name)
+            # The part from ".singalong" on; anything else is not a file this app publishes.
+            at = name.find('.singalong')
+            part = name[at:] if at >= 0 else ''
+            path = folder / name
+            if not SINGALONG_PART.fullmatch(part) or not path.is_file() or path.is_symlink():
+                continue
+            final = base + part.replace('-notes.txt', '-notes.md')
+            if final.lower() in placed_names:
+                raise RuntimeError(f'Two subtitle tracks would both be saved as {final}. Nothing was saved.')
+            placed_names.add(final.lower())
+            result.append((path, final))
     return result
 
 
@@ -126,13 +150,15 @@ def taken(files, directory):
     return clashes
 
 
-# Whether any original-subtitle file name of this kind already sits beside the destination video: "<stem>.<code>[.N][.crop-adjusted].<ending>".
+# Whether any subtitle file name of ours already sits beside the destination video: "<stem>.<code>[.N][.crop-adjusted].<ending>" for the
+# originals, or a sing-along name such as "<stem>.<code>[.N].singalong.ass". A person's own "<stem>.en.srt" does not count.
 # Used by a disc save, which would otherwise do all its work before finding the name taken. Input: the video's destination path.
 # Output: True when such a file exists. An unreadable folder counts as False (the final publish still checks every name).
 def exists_beside(destination):
     destination = Path(destination)
     stem = Path(destination.name).stem
-    pattern = re.compile(re.escape(stem) + r'\.[A-Za-z0-9_-]+(?:\.\d+)?(?:\.crop-adjusted)?\.(?:sup|mks|idx|sub)$')
+    pattern = re.compile(re.escape(stem) + r'\.[A-Za-z0-9_-]+(?:\.\d+)?'
+                         r'(?:(?:\.crop-adjusted)?\.(?:sup|mks|idx|sub)|\.singalong\.(?:ass|vtt|ttml|srt|json)|\.singalong-notes\.md)$')
     try:
         return any(pattern.match(name) for name in os.listdir(destination.parent))
     except OSError:
