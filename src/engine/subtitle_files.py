@@ -3,7 +3,7 @@
 # How it fits: while a job runs, the worker builds a private working folder "<name>.subtitles" holding the original picture
 # subtitle files (numbered "03.en.sup"), the sing-along text files of a sing-along track, the text-recognition drafts, their review
 # files and a manifest.json. Nothing in that folder is meant for the person to see. This module decides which of those files
-# are the person's (the originals and the sing-along files, D-618) and gives them the name media players look for,
+# are the person's (the originals and the sing-along files, D-617) and gives them the name media players look for,
 # "<video name>.<language>.<ending>", saved straight beside the video. The drafts, the review files and the manifest are
 # working files: they are never published.
 """Which working-folder files are published beside the video, and under what names."""

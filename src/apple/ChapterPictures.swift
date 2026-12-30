@@ -371,6 +371,18 @@ enum SingAlongTextSetting {
     static var isOn: Bool { UserDefaults.standard.object(forKey: key) as? Bool ?? false }
 }
 
+/// "Also save the pictures Plex and Infuse look for" (Settings, Catalogs; D-616). On unless switched off. Plex and Infuse look for a
+/// poster or episode picture named exactly after the video; Kodi, Jellyfin and Emby use other names. Passed to the worker as
+/// MEEDYA_VIDEO_NAMED_PICTURE ("1" on, "0" off).
+enum VideoNamedPictureSetting {
+    // The UserDefaults key.
+    static let key = "videoNamedPicture"
+    // The environment variable the worker reads.
+    static let environmentKey = "MEEDYA_VIDEO_NAMED_PICTURE"
+    // Whether the second picture is saved; a missing setting counts as on.
+    static var isOn: Bool { UserDefaults.standard.object(forKey: key) as? Bool ?? true }
+}
+
 /// "Copy picture-area signals into the .meedyameta file" (Settings, Pictures; D-463, #618). Off unless switched on, because reading AFD
 /// and Dolby Vision Level 5 takes two extra passes over the saved video (three with Dolby Vision). Passed to the worker as MEEDYA_KEEP_DISPLAY_SIGNALS ("1" on, "0" off).
 enum DisplaySignalsSetting {

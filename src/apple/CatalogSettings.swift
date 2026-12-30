@@ -432,6 +432,8 @@ struct CatalogSettings: View {
     @StateObject private var model = CatalogSettingsModel()
     // The folder holding the downloaded IMDb data files, kept in UserDefaults under this key.
     @AppStorage("imdbDatasetDirectory") private var imdbDirectory = ""
+    // The second picture, named exactly after the video, that Plex and Infuse look for (D-616). On unless switched off.
+    @AppStorage(VideoNamedPictureSetting.key) private var videoNamedPicture = true
 
     // The page content.
     /// The page's content: credentials, the choice of catalogs and the lookup settings.
@@ -497,6 +499,13 @@ struct CatalogSettings: View {
                 .tmdb: !model.tmdb.key.trimmingCharacters(in: .whitespaces).isEmpty,
                 // IMDb: set up when a data folder is given.
                 .imdb: !imdbDirectory.trimmingCharacters(in: .whitespaces).isEmpty])
+            // Whether to save the second picture for Plex and Infuse (D-616).
+            Toggle("Also save the pictures Plex and Infuse look for", isOn: $videoNamedPicture)
+            // Why there are two names, and when to switch it off.
+            SettingNote(summary: "Plex and Infuse look for posters and episode pictures under different names from Kodi, Jellyfin and Emby.",
+                        detail: "Plex and Infuse look for posters and episode pictures under different names from Kodi, Jellyfin and Emby. "
+                        + "With this on, the app saves a second copy under the names Plex and Infuse use, so all five can find them. "
+                        + "Switch it off if you use neither.")
         }
         // When the page appears, read the saved values from the Keychain.
         .onAppear {

@@ -624,7 +624,8 @@ struct RemuxSettings: View {
                         + "changes colour at the same moment, taken from the real colours of the pictures. The original picture subtitles are "
                         + "always kept as they were. Lost in the text track: the bevel shading, the bold growth of the word being sung, the "
                         + "sparkles, the strip behind the text and the fades. MP4 and MOV check for such a track whenever picture subtitles "
-                        + "are saved, whatever this switch says. It is off by default because the check reads every picture subtitle track.")
+                        + "are saved, whatever this switch says. The words are also saved as separate text files beside the film. "
+                        + "It is off by default because the check reads every picture subtitle track.")
             // Brighten the sing-along colours (D-447).
             Toggle("Brighten sing-along colours", isOn: $singAlongBrighten)
             // Plain caption.
@@ -7348,7 +7349,7 @@ final class Workflow: ObservableObject, ListUndoSource {
         if !plain && chosen.package {
             // Package folder.
             derived.append("package")
-        // MP4 and MOV keep subtitles as separate files; an MKV does too when sing-along text is made for it (D-618).
+        // MP4 and MOV keep subtitles as separate files; an MKV does too when sing-along text is made for it (D-617).
         } else if !plain && chosen.includeSubtitles && (["MP4", "MOV"].contains(chosen.format)
             || (chosen.format == "MKV" && SingAlongTextSetting.isOn)) {
             // Subtitle sidecars.
@@ -9746,6 +9747,8 @@ final class Workflow: ObservableObject, ListUndoSource {
         // The sing-along text switches (D-447): brighten the colours, and make the text for MKV files.
         environment[SingAlongBrightenSetting.environmentKey] = SingAlongBrightenSetting.isOn ? "1" : "0"
         environment[SingAlongTextSetting.environmentKey] = SingAlongTextSetting.isOn ? "1" : "0"
+        // Whether to also save the pictures Plex and Infuse look for (D-616): "1" on, "0" off.
+        environment[VideoNamedPictureSetting.environmentKey] = VideoNamedPictureSetting.isOn ? "1" : "0"
         // Whether to note the picture-area signals of the finished video in its .meedyameta file (D-463): "1" on, "0" off.
         environment[DisplaySignalsSetting.environmentKey] = DisplaySignalsSetting.isOn ? "1" : "0"
         // Whether to hide the black bars for the whole film in the new file (D-465): "1" on, "0" off.

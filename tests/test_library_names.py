@@ -4,6 +4,9 @@
 """Generated files only: no network and no real Trash are used."""
 # JSON for the staged manifest.
 import json
+# os and mock set the environment for one test.
+import os
+from unittest import mock
 # Path handles file locations.
 from pathlib import Path
 # shutil removes scratch folders.
@@ -374,6 +377,44 @@ class SeasonPosterTests(Folders):
 
 # The real package folder.
 @unittest.skipUnless(base.FFMPEG and pf.MAGICK and pf.SWIFTC, 'FFmpeg, ImageMagick and the Swift compiler are needed')
+# Reading pictures back, the episode date and the picture-name setting (D-616).
+class ReadBackAndSettingTests(Folders):
+    # A folder holding the given files; returns the video's path.
+    def video(self, name, *files):
+        folder = Path(tempfile.mkdtemp(dir=self.root))
+        (folder / name).write_bytes(b'video')
+        for other, data in files:
+            (folder / other).write_bytes(data)
+        return folder / name
+
+    def test_a_poster_saved_under_the_poster_name_is_read_again(self):
+        source = self.video(NAME, (f'{STEM}-poster.jpg', b'p'))
+        self.assertEqual(library.local_artwork(source), {'poster.jpg': b'p'})
+
+    def test_an_episode_picture_saved_as_thumb_is_read_again(self):
+        source = self.video('Show S01E02.mp4', ('Show S01E02-thumb.jpg', b't'))
+        self.assertEqual(library.local_artwork(source), {'poster.jpg': b't'})
+
+    def test_a_films_thumb_is_not_taken_as_its_poster(self):
+        source = self.video(NAME, (f'{STEM}-thumb.jpg', b't'))
+        self.assertEqual(library.local_artwork(source), {})
+
+    def test_episode_nfo_has_aired_and_premiered(self):
+        data = library.nfo({'type': 'episode', 'title': 'E', 'date': '2020-01-02'}).decode()
+        self.assertIn('<aired>2020-01-02</aired>', data)
+        self.assertIn('<premiered>2020-01-02</premiered>', data)
+        self.assertNotIn('<aired>', library.nfo({'type': 'movie', 'title': 'F', 'date': '2020-01-02'}).decode())
+
+    def test_the_jobs_own_choice_beats_the_setting_which_beats_the_default(self):
+        with mock.patch.dict(os.environ, {'MEEDYA_VIDEO_NAMED_PICTURE': '0'}):
+            self.assertTrue(library.video_named_choice(True))
+            self.assertFalse(library.video_named_choice(None))
+        with mock.patch.dict(os.environ, {'MEEDYA_VIDEO_NAMED_PICTURE': '1'}):
+            self.assertFalse(library.video_named_choice(False))
+        with mock.patch.dict(os.environ, {}, clear=True):
+            self.assertTrue(library.video_named_choice(None))
+
+
 class PackageFolderTests(base.GeneratedFileTests):
     source = base.CoverPackageTests.source
 

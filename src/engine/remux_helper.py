@@ -24813,7 +24813,7 @@ def run_native_job(job, batch=False, nested=False):
             if job.get('package') and extension not in audio_export.AUDIO_OUTPUTS:
                 # Name for the check.
                 derived = ('package',)
-            # Subtitle sidecars for MP4/MOV, and for an MKV when sing-along text is made for it (D-618).
+            # Subtitle sidecars for MP4/MOV, and for an MKV when sing-along text is made for it (D-617).
             elif job.get('subtitles') and (extension in QUICKTIME_EXTENSIONS
                                            or (extension == '.mkv' and singalong_step.enabled(os.environ, singalong_step.MKV_ENV))):
                 # Name for the check.
@@ -25649,6 +25649,8 @@ def run_native_job(job, batch=False, nested=False):
                                 subtitle_sidecars=target.with_name(target.name + '.subtitles'),
                                 # The files are placed beside other titles afterwards, which gives them their names (D-616).
                                 flat=True,
+                                # The job's own choice about the second picture, else the app's setting (D-518, D-616).
+                                video_named=job.get('videoNamedPicture'),
                                 # An MKV's cover picture swap is reported in the Run Log (D-381).
                                 note=progress,
                                 update_progress=lambda value: fraction(0.60 + 0.30 * value))
@@ -25690,7 +25692,8 @@ def run_native_job(job, batch=False, nested=False):
                     try:
                         # Old sidecars of an earlier run are replaced and the old ones go to the Trash once all has worked (D-395).
                         library.publish_flat_package(output, destination.parent, destination.name, publish, note=progress,
-                                                     replace_roles=fetched_roles, trash=trash_path)
+                                                     replace_roles=fetched_roles, trash=trash_path,
+                                                     video_named=job.get('videoNamedPicture'))
                     # Publishing failed: the checked package is not thrown away with the working folder (D-395).
                     except BaseException:
                         # Skipped when the working folder is already kept because it holds the only copy of the file.

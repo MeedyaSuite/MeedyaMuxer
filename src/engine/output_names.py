@@ -34,7 +34,7 @@ FAT_RESERVED = {'CON', 'PRN', 'AUX', 'NUL'} | {f'{kind}{number}' for kind in ('C
 # What can be written beside an output under a name made from it. 'file' names are added to the whole file name,
 # 'stem' names to the name without its extension.
 # problems() counts these longer names too, so a name that fits alone but whose sidecar does not is caught early.
-# The longest subtitle file name made from a video name (D-554, D-618): a language code with a region, a second track of that language and the
+# The longest subtitle file name made from a video name (D-554, D-617): a language code with a region, a second track of that language and the
 # sing-along notes name.
 SUBTITLE_STEM = '.pt-BR.2.singalong-notes.md'
 DERIVED = {

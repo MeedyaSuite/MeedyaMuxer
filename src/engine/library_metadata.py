@@ -4848,6 +4848,9 @@ def nfo(record):
               # NFO calls the age certification "mpaa" whatever the rating system.
               'mpaa': record.get('certification'), 'showtitle': record.get('show'),
               'season': record.get('season'), 'episode': record.get('episode')}
+    # Players read an episode's date from "aired"; "premiered" is kept too (D-616).
+    if record['type'] == 'episode':
+        fields['aired'] = record.get('date')
     # Write each field in order.
     for key, value in fields.items():
         # Empty or missing values are left out entirely rather than written as empty elements.
@@ -4882,6 +4885,15 @@ def nfo(record):
     return ET.tostring(root, encoding='utf-8', xml_declaration=True)
 
 
+# video_named_choice(choice): whether to save the second picture, named exactly after the video, that Plex and Infuse look for.
+# choice is the job's own answer, or None when it has none. The order is the job, then the app's setting (which the app passes as
+# MEEDYA_VIDEO_NAMED_PICTURE, "1" or "0"), then the built-in default, which is on (D-518, D-616).
+def video_named_choice(choice=None):
+    if choice is not None:
+        return bool(choice)
+    return os.environ.get('MEEDYA_VIDEO_NAMED_PICTURE', '1') != '0'
+
+
 # local_artwork(source): collect supported artwork files that sit next to the source media (poster, fanart, landscape, clearlogo).
 # Returns {sidecar name: bytes} such as {'poster.jpg': b'...', 'fanart.png': b'...'}. Only .jpg and .png are taken, and a
 # symbolic link is never followed. A generic name such as "poster.jpg" is only trusted when the folder holds a single movie file,
@@ -4893,8 +4905,11 @@ def local_artwork(source):
     only_movie = sum(p.suffix.lower() in ('.mp4', '.mkv', '.m4v', '.mov')
                      for p in siblings if p.is_file()) == 1
     # Artwork role -> the name endings (after the media file's stem) that Plex, Kodi and Jellyfin recognise.
-    groups = {'poster': ('',), 'fanart': ('-fanart', '-backdrop'),
+    groups = {'poster': ('', '-poster'), 'fanart': ('-fanart', '-backdrop'),
               'landscape': ('-landscape',), 'clearlogo': ('-clearlogo', '-logo')}
+    # An episode's picture is saved as "<name>-thumb" (D-616), so a second run reads it back. A film's thumb is not its poster.
+    if re.search(r'(?<![a-z])s\d{1,3}[ ._]*e\d{1,4}', source.stem, re.IGNORECASE):
+        groups['poster'] += ('-thumb',)
     # Result is keyed by role plus extension, e.g. 'poster.jpg'.
     result = {}
     # Look for each role in turn.
@@ -5587,8 +5602,7 @@ def package(*arguments, update_progress=None, **named):
 def _package(source, output, record, probe, artwork=None, preview=None, faststart=None, transform=None, *, subtitle_sidecars=None, matroska_tools=None, update_progress=None, track_names=None, edited_fields=(), track_properties=None, verify_track_properties=None, media_only=False, custom=None, note=None, embed_mkv_cover=True, cover_change=None, flat=False, video_named=None):
     # flat: the files are published straight beside other titles by publish_flat_package, which gives them their final names; otherwise
     # this package is its own folder and names them here. video_named: whether to add the "<name>.jpg" copy (None reads the setting).
-    if video_named is None:
-        video_named = os.environ.get('MEEDYA_VIDEO_NAMED_PICTURE', '1') != '0'
+    video_named = video_named_choice(video_named)
     # Accept str or Path for both arguments.
     source, output = Path(source), Path(output)
     # Never write into a name that is taken, including a broken symlink (exists() is False for those, is_symlink() catches them).
@@ -6591,8 +6605,7 @@ def publish_flat_package(staging, output, media_name, publish_media=None, note=N
     # Set when a .plexmatch of another show or season is there, so this episode's hint is not saved.
     plex_left_out = False
     # Whether to also save the season poster under the names Plex and Infuse look for (the setting; on unless switched off).
-    if video_named is None:
-        video_named = os.environ.get('MEEDYA_VIDEO_NAMED_PICTURE', '1') != '0'
+    video_named = video_named_choice(video_named)
     # A season poster that goes into the show's own folder as well (D-616): staged name -> list of (folder, name). Such a picture is not
     # published by the ordinary steps below and is listed under "season_artwork", not "artwork".
     series_posters = {}
