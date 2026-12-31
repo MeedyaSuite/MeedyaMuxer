@@ -25131,33 +25131,32 @@ def restore_mkvtoolnix_view(source, revised, folder):
 # Writes the declared shape into both places a player reads: the video's own headers and the container. Pictures, sound,
 # times, chapters, tags and attachments are checked unchanged; otherwise the file is not replaced.
 def declare_picture_shape(path, shape, report):
-    revised = path.with_name(f'.meedya-shape-{os.getpid()}.mkv')
-    try:
+    # The working folder is a listed kind (job_control.KINDS), so a copy left by a stopped or crashed job can be found.
+    with job_control.staging('.meedya-shape-', path.parent) as folder:
+        # A name other than the file's own: the chapter and tag files written here are named after the file they describe.
+        revised = Path(folder) / ('declared.mkv' if path.name != 'declared.mkv' else 'stated.mkv')
         run(tool('ffmpeg'), '-v', 'error', '-nostdin', '-n', '-i', str(path), '-map', '0', '-copy_unknown', '-c', 'copy',
             '-map_metadata', '0', '-map_chapters', '0', '-avoid_negative_ts', 'disabled', '-bsf:v:0',
             f'mpeg2_metadata=display_aspect_ratio={shape.replace(":", "/")}', '-aspect:v:0', shape, str(revised))
-        with tempfile.TemporaryDirectory(dir=path.parent, prefix='.meedya-shape-') as folder:
-            restore_mkvtoolnix_view(path, revised, folder)
-            video = next(track for track in probe(revised)['streams'] if is_motion_video(track))
-            if video.get('display_aspect_ratio') != shape:
-                raise ValueError(f'The copy does not state {shape}. Nothing was saved.')
-            view = mkvtoolnix_view(path, folder)
-            facts = declared_shape_facts(path)
-            same = declared_shape_facts(revised) == facts
-            if not same:
-                # A stated block length can lengthen a shorter last block of sound: take those back out and look again.
-                edits = [part for number, (kind, _, properties) in enumerate(view[1], 1) if kind == 'audio'
-                         for part in ('--edit', f'track:{number}', '--delete', 'default-duration')]
-                if edits:
-                    run(tool('mkvpropedit'), str(revised), *edits)
-                    same = declared_shape_facts(revised) == facts
-            if not same or view != mkvtoolnix_view(revised, folder) or not shape_bytes_only(path, revised):
-                raise ValueError('Declaring the shape would have changed more than the shape, so no copy was saved.')
+        restore_mkvtoolnix_view(path, revised, folder)
+        video = next(track for track in probe(revised)['streams'] if is_motion_video(track))
+        if video.get('display_aspect_ratio') != shape:
+            raise ValueError(f'The copy does not state {shape}. Nothing was saved.')
+        view = mkvtoolnix_view(path, folder)
+        facts = declared_shape_facts(path)
+        same = declared_shape_facts(revised) == facts
+        if not same:
+            # A stated block length can lengthen a shorter last block of sound: take those back out and look again.
+            edits = [part for number, (kind, _, properties) in enumerate(view[1], 1) if kind == 'audio'
+                     for part in ('--edit', f'track:{number}', '--delete', 'default-duration')]
+            if edits:
+                run(tool('mkvpropedit'), str(revised), *edits)
+                same = declared_shape_facts(revised) == facts
+        if not same or view != mkvtoolnix_view(revised, folder) or not shape_bytes_only(path, revised):
+            raise ValueError('Declaring the shape would have changed more than the shape, so no copy was saved.')
         os.replace(revised, path)
         report(f'The picture shape is now stated as {shape}, as you chose. Pictures, sound and timing are unchanged and '
                'checked.')
-    finally:
-        revised.unlink(missing_ok=True)
 
 
 # Runs one saved queue job (a remux, copy, trim, audio export...) natively, publishes the verified output, and reports progress through MEEDYA_PROGRESS and MEEDYA_STATISTICS lines for the Swift app.

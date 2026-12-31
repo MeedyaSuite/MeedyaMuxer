@@ -63,6 +63,8 @@ KINDS = {
     '.meedya-music-': 'Music tag copy',
     # The scratch folder of Fix streaming layout (D-596): the repaired copy is built here, so clean-up finds a leftover.
     '.meedya-layout-': 'Streaming layout fix',
+    # The copy that states the picture shape you chose (#791) is built and checked here.
+    '.meedya-shape-': 'Picture shape statement',
 }
 # The name of the marker file written inside every working folder.
 MARKER = '.meedya-working.json'
