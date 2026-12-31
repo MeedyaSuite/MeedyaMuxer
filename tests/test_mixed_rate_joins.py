@@ -159,5 +159,42 @@ class MixedRateHevc(JoinCase):
         self.assertIn(len(packets(converted)), range(125, 128))
 
 
+@unittest.skipUnless(media.FFMPEG and MKVMERGE, 'FFmpeg and mkvmerge are needed')
+class ProResFromMov(JoinCase):
+    """ProRes in MOV carries a whole description block, encoder name included; MKV carries the four-letter type."""
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        pcm = ('-c:a', 'pcm_s24le')
+        standard = ('-c:v', 'prores_ks', '-profile:v', '2', '-pix_fmt', 'yuv422p10le')
+        high = ('-c:v', 'prores_ks', '-profile:v', '3', '-pix_fmt', 'yuv422p10le')
+        cls.fast = clip(cls.folder / 'fast.mov', 50, 1, standard, pcm)
+        cls.slow = clip(cls.folder / 'slow.mov', 25, 1, standard, pcm)
+        cls.slow2 = clip(cls.folder / 'slow2.mov', 25, 1, standard, pcm)
+        cls.high = clip(cls.folder / 'high.mov', 25, 1, high, pcm)
+        cls.high2 = clip(cls.folder / 'high2.mov', 50, 1, high, pcm)
+
+    def test_same_and_mixed_rates_join_into_mkv_and_mov(self):
+        for name, sources in (('same', (self.slow, self.slow2)), ('mixed', (self.fast, self.slow)), ('hq', (self.high2, self.high))):
+            for extension in ('mkv', 'mov'):
+                with self.subTest(name, extension=extension):
+                    output, _ = self.join(f'{name}.{extension}', sources, acceptDetailLoss=True)
+                    self.assert_exact(output, sources)
+
+    @unittest.skipUnless(videotoolbox('prores_videotoolbox'), "Apple's ProRes encoder is needed")
+    def test_two_prores_encoders_join(self):
+        apple = clip(self.folder / 'apple.mov', 25, 1, ('-c:v', 'prores_videotoolbox', '-profile:v', 'standard'), ('-c:a', 'pcm_s24le'))
+        sources = (self.fast, apple)
+        output, _ = self.join('encoders.mkv', sources, acceptDetailLoss=True)
+        self.assert_exact(output, sources)
+
+    def test_two_prores_types_are_still_refused(self):
+        output = self.folder / 'no.mkv'
+        done = self.worker('--join', {'sources': [str(self.slow), str(self.high)], 'destination': str(output),
+                                      'acceptDetailLoss': True})
+        self.assertNotEqual(done.returncode, 0)
+        self.assertFalse(output.exists())
+
+
 if __name__ == '__main__':
     unittest.main()

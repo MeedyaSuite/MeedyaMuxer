@@ -26461,6 +26461,14 @@ def join_probe(path):
                     track['join_setup_hash'] = found
             # Done with this track.
             continue
+        # ProRes: each picture is complete in itself, and the setup data differs only by container and encoder (MOV holds a
+        # whole description, MKV the four-letter type). The type decides; size, pixel format and colour are compared
+        # separately (#791).
+        if track.get('codec_name') == 'prores':
+            kind = str(track.get('codec_tag_string') or '')
+            if kind.startswith('ap'):
+                track['join_setup_hash'] = 'prores:' + kind
+            continue
         # Only HEVC and MPEG-2 need a setup hash; skip other codecs.
         if track.get('codec_name') not in {'mpeg2video', 'hevc'}:
             # Next track.
