@@ -26412,6 +26412,76 @@ def probe_staged_clip(path, movie):
 # chapter text tracks removed and a 'join_setup_hash' on Opus, HEVC and MPEG-2 tracks. Side effects: runs
 # ffprobe several times. Raises whatever probe/run raise when a tool fails.
 def join_probe(path):
+    movie = join_probe_tracks(path)
+    # What each video setup data states, kept so that a refusal can name what is stated differently (#791).
+    for track in movie['streams']:
+        if track.get('codec_type') == 'video' and (key := join_track_signature(track)['extradata_hash']):
+            JOIN_SETUP_FACTS[key] = (track.get('r_frame_rate'), track.get('level'))
+    return movie
+
+
+# Setup data hash -> (stated frame rate, stated level), filled by join_probe.
+JOIN_SETUP_FACTS = {}
+
+
+# The text of a setup data difference: the frame rate and level each side states, where they differ.
+def join_setup_words(first, second):
+    one, two = JOIN_SETUP_FACTS.get(first), JOIN_SETUP_FACTS.get(second)
+    if not one or not two:
+        return 'codec setup data'
+    said = []
+    if one[0] != two[0] and one[0] and two[0]:
+        said.append(f'stated frame rate {frames_a_second(one[0])} and {frames_a_second(two[0])}')
+    if one[1] != two[1] and (one[1] or 0) > 0 and (two[1] or 0) > 0:
+        said.append(f'level code {one[1]} and {two[1]}')
+    return 'codec setup data' + (f' ({", ".join(said)})' if said else '')
+
+
+# A frame rate written the way people say it: 50, 25, 23.976.
+def frames_a_second(rate):
+    try:
+        value = float(Fraction(str(rate)))
+    except (ValueError, ZeroDivisionError):
+        return str(rate)
+    return f'{value:.3f}'.rstrip('0').rstrip('.')
+
+
+# How many pictures a second a clip really shows, measured over its first four seconds of packet times; None when it cannot
+# be told. A stated rate is not used: files state rates they do not keep.
+def measured_frame_rate(path, index):
+    try:
+        read = json.loads(run(tool('ffprobe'), '-v', 'error', '-select_streams', str(index), '-read_intervals', '%+4',
+                              '-show_entries', 'packet=pts_time', '-of', 'json', str(path)))
+        times = sorted(float(packet['pts_time']) for packet in read.get('packets', []) if 'pts_time' in packet)
+    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+        return None
+    # The last few times of a window that cuts through reordered pictures may have gaps in them.
+    times = times[:-4] if len(times) > 12 else times
+    if len(times) < 2 or times[-1] <= times[0]:
+        return None
+    return (len(times) - 1) / (times[-1] - times[0])
+
+
+# The plain sentence for clips that run at different frame rates, or None when they do not (#791).
+def join_frame_rate_notice(sources, movies):
+    rates = []
+    for source, movie in zip(sources, movies):
+        video = next((track for track in movie['streams'] if is_motion_video(track)), None)
+        rate = measured_frame_rate(source, video['index']) if video else None
+        if rate and not any(abs(rate - other) <= other * 0.005 for other in rates):
+            rates.append(rate)
+    if len(rates) < 2:
+        return None
+    # A measured rate within a fraction of a common one is written as that one.
+    common = (23.976, 24, 25, 29.97, 30, 48, 50, 59.94, 60)
+    named = [next((c for c in common if abs(rate - c) <= c * 0.0004), rate) for rate in rates]
+    words = [frames_a_second(f'{value:.3f}') for value in named]
+    listed = ', '.join(words[:-1]) + ' and ' + words[-1]
+    return (f'These clips have different frame rates ({listed} frames a second). No clip is converted: each keeps its own '
+            'timing and speed, and the joined file has a variable frame rate.')
+
+
+def join_probe_tracks(path):
     # Normal probe of the file (runs ffprobe).
     movie = probe(path)
     # A QuickTime chapter text track is the clip's chapters, which `chapters` already lists, not a track to pair
@@ -30152,7 +30222,7 @@ def compare_join_clip(source, movie, reference, speakers='keep', reference_sourc
         # A setup-data difference is said on its own, whether or not the shape differs too (D-513).
         if signatures[track['index']]['extradata_hash'] != signature['extradata_hash']:
             # Add it as a reason of its own.
-            differences.append('codec setup data')
+            differences.append(join_setup_words(signature['extradata_hash'], signatures[track['index']]['extradata_hash']))
         # Join the reasons into one phrase.
         differences = ', '.join(differences)
         # Video and subtitles are never re-encoded by a join, so a difference there blocks it.
@@ -32556,7 +32626,8 @@ def align_join_tracks(source, movie, baseline, quiet=False):
             # A readable list of the fields that differ between the wanted and the closest signature.
             differences = ', '.join(
                 'setup data (the codec\'s own settings at the start of the track, which can carry HDR10 or encoder '
-                'messages) differs, though the picture size and shape are the same' if field == 'extradata_hash'
+                f'messages) differs ({join_setup_words(value, closest[field])}), though the picture size and shape are the same'
+                if field == 'extradata_hash'
                 else f'{field.replace("_", " ")} ({value} → {closest[field]})'
                 for field, value in expected.items() if closest[field] != value)
             # Stop the join and say which track of the first clip has no match, and why.
@@ -38812,6 +38883,9 @@ def run_join_check(job):
         result['losses'] = loss_items.sort_items(list(merged.values()))
         # Which other formats would keep every detail.
         result['keepsAll'] = join_formats_keeping_all(job, sources, movies, trees)
+        # Clips of different frame rates are said, once the check has found nothing against the join (#791).
+        if result.get('ready') and (said := join_frame_rate_notice(sources, movies)):
+            result['information'] = [*result.get('information', []), said]
         # A join across shapes tells the user so when it would otherwise be ready.
         if SHAPE_JOIN and result.get('ready'):
             # Append the standard explanatory text.
@@ -40032,6 +40106,9 @@ def run_join_job(job, nested=False, staged=False, batch=False):
         for line in ['Clips:', *join_clip_fact_lines(sources, movies)]:
             # To the pane and the file.
             progress(line)
+        # Different frame rates, said plainly (#791).
+        if said := join_frame_rate_notice(sources, movies):
+            progress(said)
         # The choices made for this run, at the start of the log (D-514); a failure here never stops the join.
         try:
             # One line each.

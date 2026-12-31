@@ -159,6 +159,38 @@ class MixedRateHevc(JoinCase):
         self.assertIn(len(packets(converted)), range(125, 128))
 
 
+X265_HERE = bool(media.FFMPEG) and 'libx265' in run(media.FFMPEG, '-v', 'error', '-encoders').stdout
+MPEG4 = ('-c:v', 'mpeg4', '-q:v', '5', '-pix_fmt', 'yuv420p')
+
+
+@unittest.skipUnless(media.FFMPEG and MKVMERGE, 'FFmpeg and mkvmerge are needed')
+class RatesAreSaid(JoinCase):
+    def check(self, sources, name='check.mkv'):
+        done = self.worker('--join-check', {'sources': [str(s) for s in sources], 'destination': str(self.folder / name)})
+        line = next(l for l in done.stdout.splitlines() if l.startswith('MEEDYA_JOIN_CHECK='))
+        return json.loads(line.split('=', 1)[1])
+
+    @unittest.skipUnless(HEVC_HARDWARE, "Apple's HEVC encoder is needed")
+    def test_different_rates_are_said_plainly_in_the_check_and_the_log(self):
+        fast, slow = clip(self.folder / 'fast.mp4', 50, 1), clip(self.folder / 'slow.mp4', 25, 1)
+        words = 'These clips have different frame rates (50 and 25 frames a second).'
+        self.assertTrue(any(words in line for line in self.check((fast, slow)).get('information', [])))
+        _, log = self.join('said.mp4', (fast, slow))
+        self.assertIn(words, log)
+
+    @unittest.skipUnless(HEVC_HARDWARE, "Apple's HEVC encoder is needed")
+    def test_one_rate_says_nothing(self):
+        a, b = clip(self.folder / 'a.mp4', 25, 1), clip(self.folder / 'b.mp4', 25, 1)
+        self.assertNotIn('different frame rates', json.dumps(self.check((a, b))))
+
+    @unittest.skipUnless(X265_HERE, 'x265 is needed')
+    def test_a_setup_data_refusal_names_what_is_stated_differently(self):
+        x265 = ('-c:v', 'libx265', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p10le', '-x265-params', 'log-level=error')
+        fast, slow = clip(self.folder / 'fx.mp4', 50, 1, x265), clip(self.folder / 'sx.mp4', 25, 1, x265)
+        said = json.dumps(self.check((fast, slow)))
+        self.assertIn('codec setup data (stated frame rate 50 and 25', said)
+
+
 @unittest.skipUnless(media.FFMPEG and MKVMERGE, 'FFmpeg and mkvmerge are needed')
 class ProResFromMov(JoinCase):
     """ProRes in MOV carries a whole description block, encoder name included; MKV carries the four-letter type."""
