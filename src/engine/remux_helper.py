@@ -19093,32 +19093,67 @@ def ticked_providers(kind, providers):
     return [p for p in providers if available[p.key] and (chosen is None or p.key in chosen)]
 
 
-# The IDs whose change means the file was matched to another title, so its old EIDR no longer belongs to it.
-EIDR_TITLE_IDS = ('imdb', 'tmdb', 'tvdb', 'apple', 'apple_tv')
+# A number from one of these changing to a DIFFERENT number means the file was matched to another title. Apple's numbers are
+# store entries, which differ by country and edition for the same film, so they never count.
+EIDR_TITLE_IDS = ('imdb', 'tmdb', 'tvdb')
 
 
-# Fills record['ids']['eidr'] from Wikidata after a catalog match or typed IDs (D-623). before: the record's IDs as they were;
-# typed: a number the person typed now (it wins). A number already there is kept unless the title changed, an empty one (the
-# person cleared it) is left alone, and nothing is sent unless the Settings tick is on. A failure only leaves the number out.
-def fill_eidr(record, before, typed=None):
+# A record's IDs that remember which were set or confirmed since tracking began (D-625). Only those are sent to Wikidata: an ID
+# read from the file and not touched may belong to the wrong title.
+class TrackedIds(dict):
+    def __init__(self, *arguments):
+        super().__init__(*arguments)
+        self.written = set()
+
+    def __setitem__(self, key, value):
+        self.written.add(key)
+        super().__setitem__(key, value)
+
+    # A fallback offered by a provider confirms an ID only when it is the same number.
+    def setdefault(self, key, default=None):
+        if key not in self or self[key] == default:
+            self[key] = default
+        return self[key]
+
+    def update(self, *arguments, **named):
+        for key, value in dict(*arguments, **named).items():
+            self[key] = value
+
+    # copy.deepcopy (catalog_lookup restores a half-applied entry from one) keeps what had been set, not every key.
+    def __deepcopy__(self, memo):
+        other = TrackedIds(self)
+        other.written = set(self.written)
+        return other
+
+
+def track_ids(record):
+    record['ids'] = TrackedIds(record.get('ids') or {})
+
+
+# Fills record['ids']['eidr'] from Wikidata after a catalog match or typed IDs (D-623, D-625). before: the record's IDs as they
+# were; typed: a number the person typed now (it wins and is never dropped); kind_before: the record's type before the lookup.
+# A number already there is dropped only when the title changed, and record['eidr_dropped'] then tells the writers to remove it
+# and keep it as a former number. An empty one (the person cleared it) is left alone. Nothing is sent unless the Settings
+# tick is on, and only IDs set or confirmed now are sent. A failure only leaves the number out.
+def fill_eidr(record, before, typed=None, kind_before=None):
     ids = record.get('ids') or {}
     if typed or record.get('type') not in ('movie', 'episode'):
         return
-    changed = any(before.get(key) and ids.get(key) != before[key] for key in EIDR_TITLE_IDS)
-    old = None
+    changed = bool(kind_before and kind_before != record['type']) or any(
+        before.get(key) and ids.get(key) and str(ids[key]) != str(before[key]) for key in EIDR_TITLE_IDS)
     if changed and ids.get('eidr') and ids.get('eidr') == before.get('eidr'):
-        # Marked for removal (an empty value) unless a new one is found.
-        old, ids['eidr'] = ids['eidr'], ''
-    if not old and 'eidr' in ids:
+        record['eidr_dropped'] = ids.pop('eidr')
+        (record.get('sources') or {}).pop('eidr', None)
+        catalog_note(f'Removed EIDR {record["eidr_dropped"]}: the file is now matched to a different title.')
+    if 'eidr' in ids or not catalog_settings.get('wikidata'):
         return
-    if not catalog_settings.get('wikidata'):
-        return
-    number, item, reason = eidr.lookup(record['type'], ids, library.CATALOG_OPENER)
+    confirmed = {key: ids[key] for key in getattr(ids, 'written', ()) if key in ids}
+    number, item, reason = eidr.lookup(record['type'], confirmed, library.CATALOG_OPENER)
     if number:
-        ids['eidr'] = number
+        record.setdefault('ids', {})['eidr'] = number
         record.setdefault('sources', {})['eidr'] = item
         catalog_note(f'EIDR {number} from Wikidata.')
-    elif eidr.build_query(record['type'], ids):
+    elif eidr.build_query(record['type'], confirmed):
         catalog_note(f'No EIDR added: {reason}.')
 
 
@@ -19197,6 +19232,7 @@ def lookup_automatic(record, source, episode_hint=None, destination=None, extras
     # Tell the owner.
     progress(f'Automatic metadata: checking {source.name}.')
     ids_before = dict(record.get('ids') or {})
+    track_ids(record)
     # Run the shared decision logic with the skip, ask or hold setting.
     uncertain = 'skip' if catalog_skip_all else catalog_settings['uncertain']
     # A worker the app did not start cannot ask: an unsure file is skipped, with one Run Log line saying why (#433).
@@ -19267,6 +19303,7 @@ def lookup_for_job(record, source, episode_hint, destination, batch):
     if catalog_settings['mode'] == 'ask' and not batch:
         # Ask the owner.
         ids_before = dict(record.get('ids') or {})
+        track_ids(record)
         outcome = lookup_library_metadata(record, source=source, remember=True)
         if outcome is not False:
             fill_eidr(record, ids_before)
@@ -19571,7 +19608,7 @@ def enter_catalog_id(record, provider, pattern):
         # Refuse.
         raise ValueError(f'Unexpected {provider.upper()} ID.')
     # A non-empty value is stored.
-    if value:
+    if value and value != previous:
         # Save it.
         record.setdefault('ids', {})[provider] = value
     # Continue.
@@ -19602,6 +19639,8 @@ def library_ui(source, log_path, *, metadata_only=False):
     matroska_tools = matroska_package_tools() if source.suffix.lower() == '.mkv' else None
     # Read the tags already inside the file into a record.
     record = library.from_embedded(source, probe, matroska_tools[1] if matroska_tools else None)
+    # The kind the file says, before any question changes it (D-625).
+    kind_before = record['type']
     # A movie record.
     if record['type'] == 'movie':
         # The file name may say it is an episode.
@@ -19627,6 +19666,7 @@ def library_ui(source, log_path, *, metadata_only=False):
         # Reconcile it with the file name.
         apply_filename_episode(record, library.episode_from_filename(source))
     ids_before = dict(record.get('ids') or {})
+    track_ids(record)
     # The owner cancelled the lookup.
     if lookup_library_metadata(record, allow_manual_id=True, source=source) is False:
         # Stop.
@@ -19640,7 +19680,7 @@ def library_ui(source, log_path, *, metadata_only=False):
                 # Stop.
                 return
 
-    fill_eidr(record, ids_before)
+    fill_eidr(record, ids_before, kind_before=kind_before)
 
     # Local artwork files found beside the source.
     assets = library.local_artwork(source)
@@ -42759,8 +42799,9 @@ def run_catalog_save(text, batch=True):
                   if isinstance(role, str) and isinstance(path, str) and path}
         progress(f'Reading metadata: {source.name}')
         record, tools, hint = catalog_read(source)
+        kind_before, ids_before = record['type'], dict(record.get('ids') or {})
         kind = catalog_settle_kind(record, hint, job.get('use_filename_episode'), job.get('kind'))
-        ids_before = dict(record.get('ids') or {})
+        track_ids(record)
         # Typed ids: each is checked against its full pattern (a bad one is refused, as enter_catalog_id does).
         patterns = dict(CATALOG_TYPED_IDS[kind])
         for name, value in typed.items():
@@ -42811,6 +42852,8 @@ def run_catalog_save(text, batch=True):
                 # the entry gave none and the file is the same film (or says nothing about it).
                 if old_imdb and (not applied or same_film) and not record.setdefault('ids', {}).get('imdb'):
                     record['ids']['imdb'] = old_imdb
+                    # Put back from the file, so this lookup did not confirm it.
+                    getattr(record['ids'], 'written', set()).discard('imdb')
             # The TMDB certifications are added next to the existing ones only when asked.
             tmdb = next((pick for pick in picks if pick['provider'] == 'tmdb'), None)
             if tmdb and kind == 'movie' and job.get('add_tmdb_ratings') is True:
@@ -42822,8 +42865,8 @@ def run_catalog_save(text, batch=True):
             if value.strip():
                 record.setdefault('ids', {})[name] = value.strip()
         # A matched or typed title may still lack its EIDR (D-623).
-        if picks or any(value.strip() for value in typed.values()):
-            fill_eidr(record, ids_before, typed.get('eidr'))
+        if picks or kind != kind_before or any(value.strip() for value in typed.values()):
+            fill_eidr(record, ids_before, typed.get('eidr'), kind_before)
         # Local pictures found beside the file are kept; catalog pictures replace the matching role when asked.
         artwork = library.local_artwork(source)
         images = record.pop('catalog_artwork', {})

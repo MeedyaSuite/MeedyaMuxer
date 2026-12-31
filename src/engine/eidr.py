@@ -23,6 +23,8 @@ TIMEOUT = 15
 ANSWER_LIMIT = 1024 * 1024
 # A busy answer (429 or 503) is tried once more, after at most this many seconds.
 RETRY_WAIT = 5
+# Asked to wait longer than that, the app asks nothing for at least this long (seconds): a whole batch.
+BATCH_PAUSE = 3600
 # Where this query's own "last request" time is kept (music_catalog.RequestLimiter).
 LIMITER_FILE = Path('Library/Application Support/MeedyaMuxer/wikidata.lock')
 LOG = logging.getLogger('MacRemuxHelper')
@@ -115,6 +117,13 @@ def lookup(kind, ids, opener, limiter=None, sleep=time.sleep):
     request = music_catalog.make_request(ENDPOINT + '?' + urllib.parse.urlencode({'query': query}),
                                          accept='application/sparql-results+json')
     limiter = limiter or music_catalog.RequestLimiter(Path.home() / LIMITER_FILE)
+    # A long wait the service asked for is noted beside the limiter's file, so every job of the batch honours it.
+    pause = limiter.path.with_suffix('.wait')
+    try:
+        if time.time() < float(pause.read_text()):
+            return None, None, 'Wikidata asked the app to wait, so it was not asked'
+    except (OSError, ValueError):
+        pass
     try:
         for attempt in (1, 2):
             limiter.wait_turn()
@@ -123,10 +132,21 @@ def lookup(kind, ids, opener, limiter=None, sleep=time.sleep):
                     data = answer.read(ANSWER_LIMIT + 1)
                 break
             except urllib.error.HTTPError as error:
-                if attempt == 2 or error.code not in (429, 503):
+                if error.code not in (429, 503):
                     raise
-                asked = str((error.headers or {}).get('Retry-After') or '')
-                sleep(min(int(asked), RETRY_WAIT) if asked.isdigit() else RETRY_WAIT)
+                asked = str((error.headers or {}).get('Retry-After') or '').strip()
+                # A date or a number of seconds above the limit: do not ask again for the rest of the batch.
+                if asked and not (asked.isdigit() and int(asked) <= RETRY_WAIT):
+                    seconds = max(int(asked) if asked.isdigit() else 0, BATCH_PAUSE)
+                    try:
+                        pause.parent.mkdir(parents=True, exist_ok=True)
+                        pause.write_text(str(time.time() + seconds))
+                    except OSError:
+                        LOG.warning('The wait Wikidata asked for could not be noted', exc_info=True)
+                    raise
+                if attempt == 2:
+                    raise
+                sleep(int(asked) if asked else RETRY_WAIT)
         if len(data) > ANSWER_LIMIT:
             raise ValueError('the answer is too large')
         rows = json.loads(data)['results']['bindings']

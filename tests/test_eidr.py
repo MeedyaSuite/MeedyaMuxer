@@ -2,6 +2,7 @@
 # Run with: PYTHONPATH=src/engine:src/apple:tests /usr/bin/python3 -B -m unittest test_eidr
 # Copyright © 2026 MWBM Partners. All rights reserved.
 """No network is used: the lookup is given a stand-in opener."""
+import copy
 import io
 import json
 import sys
@@ -103,8 +104,9 @@ class Opener:
         return io.BytesIO(answer if isinstance(answer, bytes) else json.dumps({'results': {'bindings': answer}}).encode())
 
 
-def busy(code=429):
-    return urllib.error.HTTPError('https://query.wikidata.org/sparql', code, 'busy', {'Retry-After': '60'}, None)
+def busy(code=429, wait='2'):
+    headers = {'Retry-After': wait} if wait else {}
+    return urllib.error.HTTPError('https://query.wikidata.org/sparql', code, 'busy', headers, None)
 
 
 class QueryTests(unittest.TestCase):
@@ -153,8 +155,20 @@ class LookupTests(unittest.TestCase):
 
     def test_a_busy_answer_is_tried_once_more_after_a_short_wait(self):
         self.assertEqual(self.ask(busy(), [row()])[0], GOOD)
+        self.assertEqual(self.slept, [2])
+        self.assertEqual(self.ask(busy(wait=''), [row()])[0], GOOD)
         self.assertEqual(self.slept, [eidr.RETRY_WAIT])
         self.assertIsNone(self.ask(busy(503), busy(503))[0])
+
+    def test_a_long_wait_stops_the_questions_for_the_rest_of_the_batch(self):
+        with tempfile.TemporaryDirectory() as folder:
+            limiter = music_catalog.RequestLimiter(Path(folder, 'lock'), interval=0)
+            opener, slept = Opener(busy(wait='600'), [row()]), []
+            for _job in (1, 2):
+                number, _item, reason = eidr.lookup('movie', {'imdb': 'tt0111161'}, opener, limiter, slept.append)
+                self.assertIsNone(number)
+                self.assertTrue(reason)
+            self.assertEqual((len(opener.requests), slept), (1, []))
 
     def test_every_failure_is_a_reason_not_an_error(self):
         for answer in (TimeoutError(), OSError('down'), busy(500), b'not json', b'{}', b'x' * (eidr.ANSWER_LIMIT + 1)):
@@ -163,34 +177,121 @@ class LookupTests(unittest.TestCase):
             self.assertIn('could not be asked', reason)
 
 
+OLD = '10.5240/31CA-F962-3A40-18BD-BFA5-7'
+
+
 class FillingTests(unittest.TestCase):
-    def fill(self, ids, before=None, typed=None, found=GOOD, on=True, kind='movie'):
-        record = {'type': kind, 'title': 'F', 'ids': ids}
+    def setUp(self):
+        self.notes, self.asked = [], []
+
+    # A record read from a file, then what a lookup or the person writes into its IDs, then fill_eidr.
+    def fill(self, file_ids, written=(), popped=(), typed=None, found=GOOD, on=True, kind='movie', kind_before=None):
+        record = {'type': kind, 'title': 'F', 'ids': dict(file_ids)}
+        before = dict(record['ids'])
+        worker.track_ids(record)
+        for key in popped:
+            record['ids'].pop(key)
+        for key, value in dict(written).items():
+            record.setdefault('ids', {})[key] = value
         answer = (found, 'Q1', '') if found else (None, None, 'Wikidata has no EIDR for it')
-        with mock.patch.dict(worker.catalog_settings, {'wikidata': on}), mock.patch.object(worker, 'catalog_note'), \
-                mock.patch.object(worker.eidr, 'lookup', return_value=answer) as asked:
-            worker.fill_eidr(record, before or {}, typed)
-        return record, asked.called
+
+        def lookup(asked_kind, ids, opener):
+            self.asked.append(dict(ids))
+            return answer if eidr.build_query(asked_kind, ids) else (None, None, 'there is no ID to search with')
+
+        with mock.patch.dict(worker.catalog_settings, {'wikidata': on}), \
+                mock.patch.object(worker, 'catalog_note', self.notes.append), mock.patch.object(worker.eidr, 'lookup', lookup):
+            worker.fill_eidr(record, before, typed, kind_before)
+        return record
 
     def test_a_missing_number_is_filled_and_its_source_noted(self):
-        record, asked = self.fill({'imdb': 'tt0111161'})
-        self.assertEqual((record['ids']['eidr'], record['sources']['eidr'], asked), (GOOD, 'Q1', True))
+        record = self.fill({}, {'imdb': 'tt0111161'})
+        self.assertEqual((record['ids']['eidr'], record['sources']['eidr']), (GOOD, 'Q1'))
+
+    def test_only_numbers_this_lookup_or_the_person_set_are_sent(self):
+        self.fill({'imdb': 'tt0000001', 'tvdb': '5'}, {'tvdb': '7'}, kind='episode')
+        self.assertEqual(self.asked, [{'tvdb': '7'}])
+        self.asked.clear()
+        # A number the provider only offered as a fallback, differing from the file's, is not confirmed.
+        record = {'type': 'movie', 'ids': {'imdb': 'tt0000001'}}
+        worker.track_ids(record)
+        record['ids'].setdefault('imdb', 'tt0000002')
+        self.assertEqual(record['ids'].written, set())
+        record['ids'].setdefault('imdb', 'tt0000001')
+        self.assertEqual(record['ids'].written, {'imdb'})
+
+    def test_a_restored_copy_keeps_the_record_of_what_was_set(self):
+        record = {'type': 'movie', 'ids': {'imdb': 'tt0000001'}}
+        worker.track_ids(record)
+        record['ids']['tmdb'] = '3'
+        self.assertEqual(copy.deepcopy(record)['ids'].written, {'tmdb'})
+
+    def test_nothing_set_or_confirmed_sends_nothing(self):
+        record = self.fill({'imdb': 'tt0000001'})
+        self.assertNotIn('eidr', record['ids'])
+        self.assertFalse(any(eidr.build_query('movie', ids) for ids in self.asked))
 
     def test_nothing_is_sent_when_off_typed_known_cleared_or_music(self):
-        for arguments in (dict(ids={'imdb': 'tt1'}, on=False), dict(ids={'eidr': GOOD}, typed=GOOD),
-                          dict(ids={'imdb': 'tt1', 'eidr': GOOD}), dict(ids={'imdb': 'tt1', 'eidr': ''}),
-                          dict(ids={'imdb': 'tt1'}, kind='music')):
-            self.assertFalse(self.fill(**arguments)[1], arguments)
+        for arguments in (dict(file_ids={}, written={'imdb': 'tt0000001'}, on=False),
+                          dict(file_ids={'eidr': GOOD}, typed=GOOD), dict(file_ids={'eidr': GOOD}, written={'imdb': 'tt0000001'}),
+                          dict(file_ids={'eidr': ''}, written={'imdb': 'tt0000001'}),
+                          dict(file_ids={}, written={'imdb': 'tt0000001'}, kind='music')):
+            self.fill(**arguments)
+        self.assertEqual(self.asked, [])
 
-    def test_a_changed_title_drops_the_old_number(self):
-        before = {'imdb': 'tt0000001', 'eidr': GOOD}
-        for on, found, expected in ((True, WritingTests.OTHER, WritingTests.OTHER), (True, None, ''), (False, None, '')):
-            record, _asked = self.fill({'imdb': 'tt0000002', 'eidr': GOOD}, before, found=found, on=on)
-            self.assertEqual(record['ids']['eidr'], expected)
+    def test_the_same_film_keeps_its_number(self):
+        file_ids = {'imdb': 'tt0000001', 'apple': '1', 'eidr': OLD}
+        for arguments in (dict(written={'apple': '2'}), dict(written={'apple_tv': 'umc.cmc.x'}), dict(popped=('imdb',)),
+                          dict(written={'tmdb': '9'}), dict(written={'imdb': 'tt0000001'})):
+            record = self.fill(file_ids, **arguments)
+            self.assertEqual(record['ids']['eidr'], OLD, arguments)
+            self.assertNotIn('eidr_dropped', record)
+
+    def test_a_typed_number_is_never_dropped(self):
+        record = self.fill({'imdb': 'tt0000001', 'eidr': OLD}, {'imdb': 'tt0000002', 'eidr': GOOD}, typed=GOOD)
+        self.assertEqual(record['ids']['eidr'], GOOD)
+
+    def test_a_different_title_drops_it_says_so_and_does_not_call_it_cleared(self):
+        for on, found in ((True, GOOD), (True, None), (False, None)):
+            self.notes.clear()
+            record = self.fill({'imdb': 'tt0000001', 'eidr': OLD}, {'imdb': 'tt0000002'}, found=found, on=on)
+            self.assertEqual(record['ids'].get('eidr'), found)
+            self.assertEqual(record['eidr_dropped'], OLD)
+            self.assertTrue(any(OLD in note for note in self.notes), self.notes)
+
+    def test_a_change_of_kind_is_a_different_title(self):
+        record = self.fill({'eidr': OLD}, kind='episode', kind_before='movie', found=None)
+        self.assertNotIn('eidr', record['ids'])
+        self.assertEqual(record['eidr_dropped'], OLD)
 
     def test_the_setting_is_only_on_when_the_app_says_so(self):
         self.assertTrue(catalog_lookup.parse_settings({'wikidata': True})['wikidata'])
         self.assertFalse(catalog_lookup.parse_settings(None)['wikidata'])
+
+    def test_skip_in_ask_mode_sends_nothing(self):
+        record = {'type': 'movie', 'title': 'F', 'ids': {'imdb': 'tt0000001'}}
+        with mock.patch.dict(worker.catalog_settings, {'wikidata': True, 'mode': 'ask'}), \
+                mock.patch.object(worker, 'lookup_library_metadata', return_value=None), \
+                mock.patch.object(worker.eidr, 'lookup', return_value=(None, None, 'x')) as asked:
+            worker.lookup_for_job(record, Path('F.mp4'), None, None, False)
+        for call in asked.call_args_list:
+            self.assertIsNone(eidr.build_query(call[0][0], call[0][1]))
+
+    def test_an_unchanged_typed_box_in_the_old_dialog_confirms_nothing(self):
+        record = {'type': 'movie', 'ids': {'imdb': 'tt0000001'}}
+        worker.track_ids(record)
+        with mock.patch.object(worker, 'dialog', return_value='tt0000001'):
+            worker.enter_catalog_id(record, 'imdb', 'tt[0-9]+')
+        self.assertEqual(record['ids'].written, set())
+
+
+class DroppedWritingTests(unittest.TestCase):
+    def test_mp4_removes_it_and_keeps_it_as_former(self):
+        written = mp4_tags([], {'eidr': OLD})
+        record = {'type': 'movie', 'title': 'F', 'ids': {}, 'eidr_dropped': OLD}
+        items = library.packaged_items(written, record, {'quality': next(iter(library.QUALITY_CODES))})
+        self.assertEqual(freeform_values(items, 'EIDRId'), [])
+        self.assertEqual(freeform_values(items, 'EIDRFormerIds'), [OLD])
 
 
 # Real files: the number is written to a generated MP4 and MKV, read back, and cleared.
@@ -222,6 +323,17 @@ class RoundTripTests(base.GeneratedFileTests):
         self.assertEqual(self.read(cleared, tools), '')
         return written
 
+    def test_a_valid_lower_case_number_already_there_is_tidied_and_not_called_former(self):
+        source, _ = self.source(1)
+        target = source.parent / 'Low.mp4'
+        worker.remux(source, target, lambda _: None, sort_tracks=True)
+        target = self.saved(target, {'eidr': GOOD.lower()}, 'low')
+        self.assertEqual(library.read_apple_tags(target).get('MeedyaMeta:EIDRId'), GOOD.lower())
+        self.assertEqual(self.read(target), GOOD)
+        written = self.saved(target, {}, 'tidy')
+        self.assertEqual(library.read_apple_tags(written).get('MeedyaMeta:EIDRId'), GOOD)
+        self.assertNotIn('MeedyaMeta:EIDRFormerIds', library.read_apple_tags(written))
+
     def test_mp4(self):
         source, _ = self.source(1)
         target = source.parent / 'The Film.mp4'
@@ -236,6 +348,15 @@ class RoundTripTests(base.GeneratedFileTests):
         written = self.check(target, tools)
         names = [simple.findtext('Name') for simple in library.matroska_tags(written, tools[1]).iter('Simple')]
         self.assertEqual([name for name in names if 'EIDR' in name.upper()], ['EIDR'])
+        # A dropped number leaves the EIDR tag and stays as a former one.
+        record = library.from_embedded(written, worker.probe, tools[1])
+        record.update(type='movie', title='The Film', eidr_dropped=record['ids'].pop('eidr'))
+        folder = written.parent / 'dropped'
+        library.package(written, folder, record, worker.probe, None, matroska_tools=tools, flat=True)
+        held = {simple.findtext('Name').upper(): simple.findtext('String')
+                for simple in library.matroska_tags(next(folder.glob('*.mkv')), tools[1]).iter('Simple')}
+        self.assertNotIn('EIDR', held)
+        self.assertEqual(held.get('MEEDYAMETA:EIDRFORMERIDS'), GOOD)
 
 
 if __name__ == '__main__':

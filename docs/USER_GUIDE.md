@@ -884,9 +884,9 @@ Lookup runs on its own wherever a file is tagged from a catalog: a single **Remu
 
 ### EIDR numbers from Wikidata
 
-After a film or episode has been matched, or you typed an ID in Look Up & Tag, the app asks **Wikidata** (a free public database) for its EIDR number, if the file has none. A number is added only when Wikidata has exactly one sure answer; otherwise the Run Log says why. Many films are found; many television episodes are not. If a lookup changes which title the file is, the old number is removed and looked up again. A number you typed always wins.
+After a film or episode has been matched, or you typed an ID in Look Up & Tag, the app asks **Wikidata** (a free public database) for its EIDR number, if the file has none. A number is added only when Wikidata has exactly one sure answer; otherwise the Run Log says why. Many films are found; many television episodes are not. Only numbers that this lookup or you set or confirmed are sent, so skipping a lookup sends nothing. If the IMDb, TMDB or TheTVDB number changes to a different one, or the file changes between film and episode, the old EIDR is removed, the Run Log names it, it is kept as a former number, and a new one is looked for. A number you typed always wins. If Wikidata asks the app to wait more than a few seconds, it is not asked again for an hour.
 
-**What is sent:** the title's IMDb, TMDB, TheTVDB or Apple number, and the app's name and version. As with any web request, Wikidata also sees your internet address. File names and titles are not sent. Switch it off with **Get EIDR numbers from Wikidata** in **Settings**, **Catalogs**.
+**What is sent:** the title's IMDb, TMDB, TheTVDB or Apple number, and the app's name, version and the project's web address. As with any web request, Wikidata also sees your internet address. File names and titles are not sent. Switch it off with **Get EIDR numbers from Wikidata** in **Settings**, **Catalogs**.
 
 ### Music lookup (MusicBrainz)
 

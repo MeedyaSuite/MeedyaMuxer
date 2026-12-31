@@ -509,8 +509,8 @@ struct CatalogSettings: View {
             // What is sent, and what to expect.
             SettingNote(summary: "After a lookup, asks Wikidata, a free public database, for the title's EIDR number.",
                         detail: "After a lookup, asks Wikidata, a free public database, for the title's EIDR number (an industry number "
-                        + "for films and television). Only the title's IMDb, TMDB, TheTVDB or Apple number, and the app's name and "
-                        + "version, are sent. Many films are found; many television episodes are not.")
+                        + "for films and television). Only the title's IMDb, TMDB, TheTVDB or Apple number, and the app's name, "
+                        + "version and the project's web address, are sent. Many films are found; many television episodes are not.")
             Link("EIDR numbers from Wikidata (CC0)", destination: URL(string: "https://www.wikidata.org/")!)
             // Whether to save the second picture for Plex and Infuse (D-616).
             Toggle("Also save the pictures Plex and Infuse look for", isOn: $videoNamedPicture)

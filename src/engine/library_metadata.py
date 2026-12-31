@@ -19,6 +19,8 @@
 # Imported first: job_control provides the "precious file" and staging helpers
 # used when a finished file is placed in the library.
 # job_control also supplies the staging and precious-file helpers used in this module.
+# eidr: the EIDR number's shape and check character (D-623).
+import eidr
 import job_control
 # check_steps: names each long checking step of a package and moves the bar through it (#405).
 import check_steps
@@ -2142,6 +2144,11 @@ def _fuller_date(items, day):
     return bool(day and held and len(day) == 10 and held != day and held.startswith(day + 'T'))
 
 
+# True when a lookup dropped the file's EIDR (it belonged to another title) and put no other in its place (D-625).
+def eidr_dropped(record):
+    return bool(record.get('eidr_dropped') and not record.get('ids', {}).get('eidr'))
+
+
 # The catalog numbers written as MeedyaMeta tags: (the record's key, the start of the tag name; "Id" or "FormerIds" follows).
 CATALOGUE_ID_TAGS = (('imdb', 'IMDb'), ('tmdb', 'TMDb'), ('eidr', 'EIDR'))
 
@@ -2253,7 +2260,7 @@ def packaged_items(current, record, resolution, cover=None, edited_fields=()):
     # Identities of the freeform tags this function writes.
     managed = {identity(payload) for _, payload in additions}
     # An EIDR the person cleared is an empty value: its tag is removed (D-623). A record that does not mention it leaves it alone.
-    if record.get('ids', {}).get('eidr') == '':
+    if record.get('ids', {}).get('eidr') == '' or eidr_dropped(record):
         managed.add((bytes(4) + b'MeedyaMeta', bytes(4) + b'EIDRId'))
     # Identities of the freeform tags already in the file.
     prior = {identity(payload): payload for key, payload in current if key == b'----'}
@@ -2312,7 +2319,7 @@ def packaged_items(current, record, resolution, cover=None, edited_fields=()):
         # The tag holding the previous ID.
         existing_id = prior.get((domain, bytes(4) + (key + 'Id').encode()))
         # Nothing to compare when the file had no earlier ID or the record has no new one.
-        if not existing_id or not current_id:
+        if not existing_id or not (current_id or provider == 'eidr' and eidr_dropped(record)):
             # Go to the next provider; there is no ID history to keep.
             continue
         # The earlier ID text, read from the existing data box after its 8-byte header.
@@ -2324,11 +2331,11 @@ def packaged_items(current, record, resolution, cover=None, edited_fields=()):
         # Earlier IDs as text, one per data box in that tag.
         previous = [value[8:].decode() for kind, value in atoms(former) if kind == b'data']
         # Same ID: nothing to record.
-        if previous_id == str(current_id):
+        if previous_id == str(current_id) or provider == 'eidr' and eidr.normalise(previous_id) == current_id:
             # The ID has not changed, so no history entry is needed.
             continue
         # Old IDs without the new one and without duplicates (dict keeps order).
-        values = dict.fromkeys(value for value in [*previous, previous_id] if value != str(current_id))
+        values = dict.fromkeys(value for value in [*previous, previous_id] if value != str(current_id or ''))
         # Build the tag by hand with one data box per old ID.
         payload = (box(b'mean', domain) + box(b'name', bytes(4) + former_name.encode()) +
                    b''.join(data(value) for value in values))
@@ -2583,7 +2590,10 @@ def from_matroska(path, probe, extract=None):
     # EIDR: the file's own tag (EIDR, or the MeedyaMeta name another app may have written) wins over the stored record (D-623).
     stated = tags.get('EIDR') or tags.get('MEEDYAMETA:EIDRID')
     if stated:
-        record.setdefault('ids', {})['eidr'] = stated
+        record.setdefault('ids', {})['eidr'] = eidr.normalise(stated) or stated
+    record.pop('eidr_dropped', None)
+    if record.get('ids', {}).get('eidr'):
+        record['ids']['eidr'] = eidr.normalise(record['ids']['eidr']) or record['ids']['eidr']
     # Return the record.
     return record
 
@@ -2850,6 +2860,9 @@ def write_matroska(path, record, workspace, tools, *, track_names=None, track_pr
         # Store the series group at level 70 (target type COLLECTION).
         groups['70'] = ('COLLECTION', show_fields)
 
+    # A dropped EIDR is kept in MeedyaMeta:EIDRFormerIds, after the ones already there (D-625).
+    former_eidr = record.get('eidr_dropped')
+
     # Set of 'TARGET/NAME' strings for every tag name this call writes; used later to find old copies of them.
     flattened = {f'{target}/{name}' for target, fields in groups.values() for name, _ in fields}
     # A name nobody edited whose values the file already states stays exactly as it is written.
@@ -2915,7 +2928,7 @@ def write_matroska(path, record, workspace, tools, *, track_names=None, track_pr
                 # Add its name.
                 managed.add(MKV_VIDEO_QUALITY_TAG)
             # One EIDR name only: ours is EIDR, and a cleared number removes both spellings (D-623).
-            if 'eidr' in ids:
+            if 'eidr' in ids or former_eidr:
                 managed.update({'EIDR', 'MEEDYAMETA:EIDRID'})
             # But never remove names that were left unchanged.
             managed -= kept_names
@@ -2931,6 +2944,10 @@ def write_matroska(path, record, workspace, tools, *, track_names=None, track_pr
         if not tag.findall('Simple'):
             # Remove it.
             existing.remove(tag)
+    if former_eidr and not any(simple.findtext('String') == former_eidr and simple.findtext('Name', '').upper() ==
+                               'MEEDYAMETA:EIDRFORMERIDS' for simple in existing.iter('Simple')):
+        target, fields = groups['50']
+        groups['50'] = target, [*fields, ('MeedyaMeta:EIDRFormerIds', former_eidr)]
     # Add the new blocks.
     for value, (target, fields) in groups.items():
         # Skip a group with nothing to write.
@@ -3189,6 +3206,10 @@ def from_embedded(path, probe=None, matroska_extract=None):
         if current:
             # Store it.
             record['ids'][provider] = current
+    # A dropped number is an instruction for one save only; a valid EIDR is held in its full upper-case form (D-625).
+    record.pop('eidr_dropped', None)
+    if record['ids'].get('eidr'):
+        record['ids']['eidr'] = eidr.normalise(record['ids']['eidr']) or record['ids']['eidr']
     # Producers from credits.
     if credits.get('producers'):
         # Store the names.
