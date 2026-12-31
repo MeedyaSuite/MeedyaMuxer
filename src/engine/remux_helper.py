@@ -24906,12 +24906,13 @@ def app_version_line():
 DECLARED_SHAPES = ('16:9', '4:3')
 
 
-def refuse_declared_shape(job, extension, movie):
+def refuse_declared_shape(job, source, extension, movie):
     video = [track for track in movie['streams'] if track.get('codec_type') == 'video']
     motion = [track for track in video if is_motion_video(track)]
     if job['declaredShape'] not in DECLARED_SHAPES:
         raise ValueError('The picture shape can be declared as 16:9 or 4:3 only. Nothing was saved.')
-    if extension != '.mkv' or len(motion) != 1 or motion[0] is not video[0] or motion[0].get('codec_name') != 'mpeg2video':
+    # A source outside VIDEO_INPUTS takes the plain copy, which would not apply the choice.
+    if source.suffix.lower() not in VIDEO_INPUTS or extension != '.mkv' or len(motion) != 1 or motion[0] is not video[0] or motion[0].get('codec_name') != 'mpeg2video':
         raise ValueError('A picture shape can only be declared for one MPEG-2 video saved as MKV. Nothing was saved.')
     if job.get('overwrite') or job.get('trash_source_after_export'):
         raise ValueError('Declaring a picture shape makes a new copy and keeps the original: turn off replacing it or '
@@ -25081,10 +25082,7 @@ def run_native_job(job, batch=False, nested=False):
         # Chosen sound re-encodes (#512); only an ordinary MKV, MP4 or MOV remux can make them.
         # "This video is really 16:9 / 4:3" (#791): refused here, before anything is written, outside its limits.
         if job.get('declaredShape') is not None:
-            refuse_declared_shape(job, extension, movie)
-        # "This video is really 16:9 / 4:3" (#791): refused here, before anything is written, outside its limits.
-        if job.get('declaredShape') is not None:
-            refuse_declared_shape(job, extension, movie)
+            refuse_declared_shape(job, source, extension, movie)
         chosen_reencodes = reencode_request(job)
         if chosen_reencodes and (extension not in MEDIA_MUXERS or source.suffix.lower() not in VIDEO_INPUTS
                                  or job.get('iamf') not in (None, False)
