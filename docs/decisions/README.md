@@ -621,3 +621,4 @@ machine-detectable:
 | [D-620](620-without-a-lookup-the-apps-picture-is-never-replaced-by-a-smaller-one-and-only-a-picture-the-person-changed-goes-first.md) | 2026-12-30 | Without a lookup the app's picture is never replaced by a smaller one, and only a picture the person changed goes first (refines D-619) | in force (part superseded by D-621) |
 | [D-621](621-without-a-lookup-pictures-already-there-are-never-touched-only-missing-ones-are-added.md) | 2026-12-30 | Without a lookup, pictures already there are never touched; only missing ones are added (supersedes D-616, D-619 and D-620 in part) | in force |
 | [D-622](622-a-switch-controls-the-nfo-file-and-it-is-on-by-default.md) | 2026-12-31 | A switch controls the .nfo file, and it is on by default | in force |
+| [D-623](623-eidr-is-typed-or-looked-up-free-in-wikidata-and-saved-in-the-file-and-nfo.md) | 2026-12-31 | EIDR is typed or looked up free in Wikidata, and saved in the file and .nfo | in force |
