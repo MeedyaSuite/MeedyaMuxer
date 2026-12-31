@@ -1,0 +1,163 @@
+"""Joins of clips with different frame rates (#791): every clip keeps its own timing and its own pictures. Original
+synthetic clips (FFmpeg's test picture and a tone), joined through the worker's real --join command."""
+from collections import Counter
+from pathlib import Path
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import media_fixtures as media
+
+WORKER = str(Path(__file__).resolve().parents[1] / 'src' / 'engine' / 'remux_helper.py')
+MKVMERGE = shutil.which('mkvmerge')
+FFPROBE = shutil.which('ffprobe')
+SIZE = '640x360'
+
+
+def run(*arguments, **named):
+    return subprocess.run([str(a) for a in arguments], capture_output=True, text=True, **named)
+
+
+def videotoolbox(codec):
+    """True when this Mac can encode with the hardware encoder."""
+    if not media.FFMPEG:
+        return False
+    return run(media.FFMPEG, '-v', 'error', '-f', 'lavfi', '-i', f'color=s={SIZE}:d=0.2', '-c:v', codec, '-f', 'null', '-').returncode == 0
+
+
+HEVC_HARDWARE = videotoolbox('hevc_videotoolbox')
+HEVC = ('-c:v', 'hevc_videotoolbox', '-profile:v', 'main10', '-pix_fmt', 'p010le', '-b:v', '4M', '-g', '25', '-tag:v', 'hvc1')
+SOUND = ('-c:a', 'aac', '-b:a', '128k')
+
+
+def clip(path, rate, seconds, video=HEVC, sound=SOUND, extra=()):
+    """A test-picture clip with a beeping tone."""
+    done = run(media.FFMPEG, '-v', 'error', '-nostdin', '-y', '-f', 'lavfi', '-i',
+               f'testsrc2=s={SIZE}:r={rate}:d={seconds},format=yuv420p10le,setparams=range=tv:color_primaries=bt709:'
+               'color_trc=bt709:colorspace=bt709', '-f', 'lavfi', '-i', f'sine=f=440:b=4:r=48000:d={seconds}',
+               '-map', '0', '-map', '1', '-ac', '2', *video, *sound, *extra, '-metadata:s:a:0', 'language=eng', path)
+    if done.returncode:
+        raise unittest.SkipTest(f'FFmpeg could not make {path.name}: {done.stderr[-300:]}')
+    return path
+
+
+def packets(path, stream='V:0'):
+    out = run(FFPROBE, '-v', 'error', '-select_streams', stream, '-show_entries',
+              'packet=pts_time,dts_time,duration_time,size', '-of', 'json', path).stdout
+    return json.loads(out)['packets']
+
+
+def pictures(path):
+    """One checksum per decoded picture, and what the decoder complained about."""
+    done = run(media.FFMPEG, '-v', 'error', '-nostdin', '-i', path, '-map', '0:V:0', '-fps_mode', 'passthrough', '-f',
+               'framehash', '-hash', 'md5', '-')
+    return [line.split(',')[-1].strip() for line in done.stdout.splitlines() if line and line[0] != '#'], done.stderr.strip()
+
+
+class JoinCase(unittest.TestCase):
+    """Clips are made once for the class; joins run the worker as the app does, with a scratch HOME."""
+    @classmethod
+    def setUpClass(cls):
+        cls._folder = tempfile.TemporaryDirectory()
+        cls.folder = Path(cls._folder.name)
+        (cls.folder / 'home').mkdir()
+        cls.environment = dict(os.environ, HOME=str(cls.folder / 'home'), PYTHONDONTWRITEBYTECODE='1')
+
+    @classmethod
+    def tearDownClass(cls):
+        cls._folder.cleanup()
+
+    def worker(self, command, job):
+        return run('/usr/bin/python3', '-B', WORKER, command, json.dumps(job), env=self.environment, timeout=600)
+
+    def join(self, name, sources, **job):
+        output = self.folder / name
+        output.unlink(missing_ok=True)
+        done = self.worker('--join', {'sources': [str(s) for s in sources], 'destination': str(output), **job})
+        self.assertEqual(done.returncode, 0, done.stdout[-3000:] + done.stderr[-3000:])
+        self.assertTrue(output.is_file(), done.stdout[-3000:])
+        return output, done.stdout + done.stderr
+
+    def assert_exact(self, output, sources):
+        """Every picture of every clip, in order; each clip keeps its own picture spacing; decode times rise."""
+        got, errors = pictures(output)
+        want = [p for s in sources for p in pictures(s)[0]]
+        self.assertEqual(errors, '')
+        self.assertEqual(got, want)
+        joined = packets(output)
+        times = sorted(float(p['pts_time']) for p in joined)
+        start = 0
+        for source in sources:
+            own = sorted(float(p['pts_time']) for p in packets(source))
+            inside = [round((b - a) * 1000) for a, b in zip(times[start:start + len(own)], times[start + 1:start + len(own)])]
+            self.assertEqual(Counter(inside), Counter(round((b - a) * 1000) for a, b in zip(own, own[1:])), source.name)
+            start += len(own)
+        decode = [float(p['dts_time']) for p in joined if 'dts_time' in p]
+        self.assertEqual(decode, sorted(set(decode)))
+
+
+@unittest.skipUnless(media.FFMPEG and MKVMERGE and HEVC_HARDWARE, "FFmpeg, mkvmerge and Apple's HEVC encoder are needed")
+class MixedRateHevc(JoinCase):
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls.fast = clip(cls.folder / 'fast.mp4', 50, 2)
+        cls.slow = clip(cls.folder / 'slow.mp4', 25, 3)
+        cls.fast2 = clip(cls.folder / 'fast2.mp4', 50, 1.6)
+
+    def test_both_orders_in_every_container(self):
+        for extension in ('mkv', 'mp4', 'mov'):
+            for order, sources in (('fs', (self.fast, self.slow)), ('sf', (self.slow, self.fast))):
+                with self.subTest(extension=extension, order=order):
+                    output, _ = self.join(f'{order}.{extension}', sources)
+                    self.assert_exact(output, sources)
+
+    def test_three_clips_with_two_rate_changes(self):
+        sources = (self.fast, self.slow, self.fast2)
+        for extension in ('mkv', 'mp4'):
+            with self.subTest(extension=extension):
+                output, _ = self.join(f'three.{extension}', sources)
+                self.assert_exact(output, sources)
+
+    def test_sound_keeps_its_place_at_every_clip(self):
+        output, _ = self.join('sound.mkv', (self.fast, self.slow))
+        video, sound = sorted(float(p['pts_time']) for p in packets(output)), [float(p['pts_time']) for p in packets(output, 'a:0')]
+        first = len(packets(self.fast))
+        second = len(packets(self.fast, 'a:0'))
+        for index, section in ((0, 0), (first, second)):
+            source = self.fast if not index else self.slow
+            own = float(packets(source, 'a:0')[0]['pts_time']) - min(float(p['pts_time']) for p in packets(source))
+            self.assertAlmostEqual(sound[section] - video[index], own, delta=0.002)
+
+    def test_subtitles_and_chapters_move_by_the_real_length(self):
+        text = self.folder / 's.srt'
+        text.write_text('1\n00:00:00,500 --> 00:00:01,000\nHello\n\n', encoding='utf-8')
+        sources = []
+        for name, plain in (('fast_s.mkv', self.fast), ('slow_s.mkv', self.slow)):
+            out = self.folder / name
+            run(MKVMERGE, '-q', '-o', out, plain, '--language', '0:eng', text, check=True)
+            sources.append(out)
+        output, _ = self.join('subs.mkv', sources)
+        starts = [float(p['pts_time']) for p in packets(output, 's:0')]
+        self.assertEqual(len(starts), 2)
+        video = sorted(float(p['pts_time']) for p in packets(output))
+        # One picture is allowed: the last picture of a clip is held a little longer for the sound's start-up (D-060), and
+        # that hold does not move the next clip's subtitles. A join of two clips of one rate shows the same.
+        self.assertAlmostEqual(starts[1] - 0.5, video[len(packets(self.fast))], delta=0.040)
+
+    def test_a_25_fps_conversion_keeps_the_speed(self):
+        output, _ = self.join('cfr.mkv', (self.fast, self.slow))
+        converted = self.folder / 'converted.mkv'
+        run(media.FFMPEG, '-v', 'error', '-nostdin', '-y', '-i', output, '-map', '0:V:0', '-vf', 'fps=25', '-c:v', 'libx264',
+            '-preset', 'ultrafast', converted, check=True)
+        # 2 s and 3 s at 25 fps are 125 pictures; the held last picture of a clip may add one per join and one at the end.
+        self.assertIn(len(packets(converted)), range(125, 128))
+
+
+if __name__ == '__main__':
+    unittest.main()
