@@ -117,6 +117,27 @@ class MixedRateHevc(JoinCase):
                     output, _ = self.join(f'{order}.{extension}', sources)
                     self.assert_exact(output, sources)
 
+    def test_mkvtoolnix_keeps_every_picture_length_at_mixed_rates(self):
+        """No second pass with FFmpeg: mkvmerge is given one time for each picture (#791, #520)."""
+        reordered = (clip(self.folder / 'fast_b.mp4', 50, 2, (*HEVC, '-bf', '2')),
+                     clip(self.folder / 'slow_b.mp4', 25, 3, (*HEVC, '-bf', '2')))
+        for name, sources in (('t_fs', (self.fast, self.slow)), ('t_sf', (self.slow, self.fast)), ('t_b', reordered),
+                              ('t_three', (self.fast, self.slow, self.fast2))):
+            with self.subTest(name):
+                output, log = self.join(f'{name}.mkv', sources)
+                self.assertNotIn('Trying FFmpeg stream copy', log)
+                self.assert_exact(output, sources)
+
+    def test_trimmed_mkv_joins_keep_their_chosen_starts(self):
+        for name, sources in (('trim_fs', (self.fast, self.slow)), ('trim_sf', (self.slow, self.fast))):
+            with self.subTest(name):
+                output, log = self.join(f'{name}.mkv', sources, trims=[{'start': '0.3', 'end': '1.4'}, {'start': '0.5', 'end': '1.5'}])
+                self.assertNotIn('could not be verified', log)
+                self.assertNotIn('an exact start FAILED', log)
+                got, _ = pictures(output)
+                first, second = (50, 25) if sources[0] == self.fast else (25, 50)
+                self.assertIn(len(got) - round(1.1 * first) - second, range(-1, 3))
+
     def test_three_clips_with_two_rate_changes(self):
         sources = (self.fast, self.slow, self.fast2)
         for extension in ('mkv', 'mp4'):

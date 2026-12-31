@@ -34495,11 +34495,60 @@ def hevc_states_timing(path, index):
 JOIN_ORIGINALS = []
 
 
-# MKVToolNix 104 gives HEVC that carries no timing information of its own twice the frame length on the picture before
-# each keyframe and on a file's last picture (#520). Told the frame length, it keeps every picture's. It then times the
-# whole joined track by that length, from the first file's option, so it is told only where some part lacks its own
-# timing and every part's pictures are evenly spaced by the same length. The result is checked as always.
-# Gives mkvmerge's options for each part.
+# The first video track's pictures as (time, stated length or None), in the order shown, in seconds.
+def video_packet_times(path, index):
+    pictures = []
+
+    def note(found, packet):
+        if found == index:
+            length = packet.get('duration_time')
+            pictures.append((Fraction(packet['pts_time']), Fraction(length) if length not in (None, 'N/A') else None))
+
+    scan_source_packets(path, note)
+    return sorted(pictures, key=lambda picture: picture[0])
+
+
+# For clips of different frame rates whose HEVC does not state one, MKVToolNix cannot work out each picture's length (#520,
+# #791). It can be given the length of every picture of the joined video track, with the gaps between clips (its "timestamp
+# format v3"). `output` is a first append: it shows where mkvmerge places each clip; inside a clip each picture keeps the
+# source's own length. Returns the list's text, or None when this does not apply.
+def mixed_rate_times(sources, movies, output):
+    videos = [next((track for track in movie['streams'] if is_motion_video(track)), None) for movie in movies]
+    if len(sources) < 2 or any(video is None or video.get('codec_name') != 'hevc' for video in videos):
+        return None
+    # As frame_length_options does: the originals too, because a re-compressed start states timing its original does not.
+    if all(hevc_states_timing(*file) for file in [(source, video['index']) for source, video in zip(sources, videos)] + JOIN_ORIGINALS):
+        return None
+    if join_frame_rate_notice(sources, movies) is None:
+        return None
+    try:
+        parts = [video_packet_times(source, video['index']) for source, video in zip(sources, videos)]
+        written = json.loads(run(tool('ffprobe'), '-v', 'error', '-select_streams', 'V:0', '-show_entries',
+                                 'packet=pts_time', '-of', 'json', str(output)))
+        placed = sorted(Fraction(packet['pts_time']) for packet in written['packets'])
+    except (ValueError, KeyError, RuntimeError):
+        return None
+    if len(placed) != sum(map(len, parts)) or any(len(part) < 2 for part in parts):
+        return None
+    lines, position, reached = ['# timestamp format v3', 'assume 25.000'], 0, placed[0]
+    for part in parts:
+        gap = placed[position] - reached
+        if gap < Fraction(-1, 1000):
+            return None
+        if gap > Fraction(1, 2000):
+            lines.append(f'gap,{float(gap):.9f}')
+            reached += gap
+        lengths = [later[0] - earlier[0] for earlier, later in zip(part, part[1:])]
+        lengths.append(part[-1][1] or lengths[-1])
+        if min(lengths) <= 0:
+            return None
+        # One line a picture: its length, and the rate that makes that length one picture.
+        lines.extend(f'{float(length):.9f},{float(1 / length):.9f}' for length in lengths)
+        reached += sum(lengths)
+        position += len(part)
+    return '\n'.join(lines) + '\n'
+
+
 def frame_length_options(mkvmerge, sources, movies):
     none = [[] for _ in sources]
     videos = [next((track for track in movie['streams'] if is_motion_video(track)), None) for movie in movies]
@@ -34619,59 +34668,80 @@ def append_join_clips(sources, output, mkvmerge, movies, recorded=None, video_sy
             else:
                 # No shift: just the file name, with a '+' prefix for later clips so that mkvmerge appends it.
                 inputs.append(f'+{source}' if number else str(source))
-        # The mkvmerge command: progress lines in a machine format (--gui-mode), append the files as whole files, optionally
-        # copy every packet unchanged (force_passthrough_packetizer), then output file, date option and inputs.
-        command = (mkvmerge, '--gui-mode', '--append-mode', 'file',
-                   *(('--engage', 'force_passthrough_packetizer') if passthrough else ()), '-o', str(output), *dating,
-                   *inputs)
-        # Collect the warning lines to judge them after the run.
-        warnings = []
-        # Run it with output merged into one stream, read as text; the with-statement waits for the process.
-        with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True) as process:
-            # Read output line by line as it arrives.
-            for line in process.stdout:
-                # Remove surrounding whitespace.
-                line = line.strip()
-                # mkvmerge reports progress as '#GUI#progress NN%'; the walrus operator stores the match.
-                if match := re.fullmatch(r'#GUI#progress (\d+)%', line):
-                    # Pass the fraction into the job-wide progress; inner() returns false when it did not handle it.
-                    if not job_progress.inner(int(match[1]) / 100):
-                        # Otherwise print a progress marker for the app, scaling the join's 0-100 percent to 0-0.6 of the job (the rest is
-                        # left for later steps; reason not recorded).
-                        print(f'MEEDYA_PROGRESS={int(match[1]) * 0.006:.3f}', flush=True)
-                # Any other non-empty line is ordinary output.
-                elif line:
-                    # Pass it on to the log.
-                    progress(line)
-                    # Remember lines that are warnings.
-                    if line.startswith('#GUI#warning'):
-                        # Store the warning to judge it later.
-                        warnings.append(line)
-            # Wait for mkvmerge and take its exit status (0 ok, 1 warnings, 2 errors).
-            status = process.wait()
-        # Cut Opus sections differ in the start skip written in their setup data, which MKVToolNix warns about and
-        # handles (D-094). That warning alone, for a join that holds Opus, is not a failure.
-        warnings_excused = (status == 1 and warnings and any(
-            track.get('codec_name') == 'opus' for movie in movies for track in movie['streams'])
-            and all("codec's private data does not match" in line for line in warnings))
-        # Clips of different picture shapes carry different setup data. Each clip's own is inside its packets, so that
-        # warning, for a video track and nothing else, is not a failure (D-101).
-        # For different picture shapes (shape-join mode) a private-data warning for a video track is expected, so it is tested.
-        if status == 1 and warnings and SHAPE_JOIN and not warnings_excused:
-            # Track numbers of every video track in the sources, as MKVToolNix numbers them.
-            video_ids = {track['id'] for source in sources
-                         for track in json.loads(run(mkvmerge, '-J', str(source)))['tracks'] if track['type'] == 'video'}
-            # True when every warning is a private-data warning that names a video track, and every warning names a track.
-            warnings_excused = all("codec's private data does not match" in line
-                            and int(re.search(r'track number (\d+) from the file', line)[1]) in video_ids
-                            for line in warnings if re.search(r'track number (\d+) from the file', line)) and all(
-                re.search(r'track number (\d+) from the file', line) for line in warnings)
-        # Any non-zero status that was not excused above is a failure.
-        if status and not warnings_excused:
-            # Refuse with the exit status.
-            raise RuntimeError(f'MKVToolNix reported warnings or errors (exit {status}).')
+        # One append of the given inputs.
+        def append(inputs):
+            # The mkvmerge command: progress lines in a machine format (--gui-mode), append the files as whole files, optionally
+            # copy every packet unchanged (force_passthrough_packetizer), then output file, date option and inputs.
+            command = (mkvmerge, '--gui-mode', '--append-mode', 'file',
+                       *(('--engage', 'force_passthrough_packetizer') if passthrough else ()), '-o', str(output), *dating,
+                       *inputs)
+            # Collect the warning lines to judge them after the run.
+            warnings = []
+            # Run it with output merged into one stream, read as text; the with-statement waits for the process.
+            with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True) as process:
+                # Read output line by line as it arrives.
+                for line in process.stdout:
+                    # Remove surrounding whitespace.
+                    line = line.strip()
+                    # mkvmerge reports progress as '#GUI#progress NN%'; the walrus operator stores the match.
+                    if match := re.fullmatch(r'#GUI#progress (\d+)%', line):
+                        # Pass the fraction into the job-wide progress; inner() returns false when it did not handle it.
+                        if not job_progress.inner(int(match[1]) / 100):
+                            # Otherwise print a progress marker for the app, scaling the join's 0-100 percent to 0-0.6 of the job (the rest is
+                            # left for later steps; reason not recorded).
+                            print(f'MEEDYA_PROGRESS={int(match[1]) * 0.006:.3f}', flush=True)
+                    # Any other non-empty line is ordinary output.
+                    elif line:
+                        # Pass it on to the log.
+                        progress(line)
+                        # Remember lines that are warnings.
+                        if line.startswith('#GUI#warning'):
+                            # Store the warning to judge it later.
+                            warnings.append(line)
+                # Wait for mkvmerge and take its exit status (0 ok, 1 warnings, 2 errors).
+                status = process.wait()
+            # Cut Opus sections differ in the start skip written in their setup data, which MKVToolNix warns about and
+            # handles (D-094). That warning alone, for a join that holds Opus, is not a failure.
+            warnings_excused = (status == 1 and warnings and any(
+                track.get('codec_name') == 'opus' for movie in movies for track in movie['streams'])
+                and all("codec's private data does not match" in line for line in warnings))
+            # Clips of different picture shapes carry different setup data. Each clip's own is inside its packets, so that
+            # warning, for a video track and nothing else, is not a failure (D-101).
+            # For different picture shapes (shape-join mode) a private-data warning for a video track is expected, so it is tested.
+            if status == 1 and warnings and SHAPE_JOIN and not warnings_excused:
+                # Track numbers of every video track in the sources, as MKVToolNix numbers them.
+                video_ids = {track['id'] for source in sources
+                             for track in json.loads(run(mkvmerge, '-J', str(source)))['tracks'] if track['type'] == 'video'}
+                # True when every warning is a private-data warning that names a video track, and every warning names a track.
+                warnings_excused = all("codec's private data does not match" in line
+                                and int(re.search(r'track number (\d+) from the file', line)[1]) in video_ids
+                                for line in warnings if re.search(r'track number (\d+) from the file', line)) and all(
+                    re.search(r'track number (\d+) from the file', line) for line in warnings)
+            # Any non-zero status that was not excused above is a failure.
+            if status and not warnings_excused:
+                # Refuse with the exit status.
+                raise RuntimeError(f'MKVToolNix reported warnings or errors (exit {status}).')
+
+        append(inputs)
+        # Clips of different frame rates with no stated timing: append once more with every picture's time (#791). Skipped
+        # when pictures are being moved (video_sync), which the list would undo.
+        given = None if any(timed) or video_sync else mixed_rate_times(sources, movies, output)
+        if given:
+            listed = output.parent / 'picture-times.txt'
+            listed.write_text(given, encoding='ascii')
+            first_video = next(track['id'] for track in json.loads(run(mkvmerge, '-J', str(sources[0])))['tracks']
+                               if track['type'] == 'video')
+            progress('The clips have different frame rates and do not all state them: appending again with the time of '
+                     'every picture.')
+            output.unlink()
+            # An input's options come before its path.
+            at = inputs.index(str(sources[0]))
+            try:
+                append([*inputs[:at], '--timestamps', f'{first_video}:{listed}', *inputs[at:]])
+            finally:
+                listed.unlink(missing_ok=True)
         # Done: the MKVToolNix path ends here.
-        return any(timed)
+        return any(timed) or bool(given)
 
     # FFmpeg path: find the program.
     ffmpeg = tool('ffmpeg')
