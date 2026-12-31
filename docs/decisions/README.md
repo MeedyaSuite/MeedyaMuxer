@@ -625,3 +625,4 @@ machine-detectable:
 | [D-624](624-eidr-details-tag-names-when-wikidata-is-asked-and-when-a-number-is-taken.md) | 2026-12-31 | EIDR details: tag names, when Wikidata is asked, and when a number is taken (settled from principles) | in force |
 | [D-625](625-meedyadl-keeps-an-eidr-that-is-already-there-and-does-not-look-one-up.md) | 2026-12-31 | MeedyaDL keeps an EIDR that is already there and does not look one up | in force |
 | [D-626](626-eidr-what-is-sent-and-when-an-old-number-is-dropped.md) | 2026-12-31 | EIDR: what is sent, and when an old number is dropped (settled from principles; supersedes D-624 in part) | in force |
+| [D-627](627-what-happens-to-an-eidr-when-the-title-changes-is-a-setting-and-the-default-replaces-it-only-when-a-new-one-is-found.md) | 2026-12-31 | What happens to an EIDR when the title changes is a setting; the default replaces it only when a new one is found | in force |
