@@ -376,12 +376,12 @@ class RulesTests(unittest.TestCase):
     # A failure means saved or malformed settings could enable the wrong catalogs.
     def test_settings(self):
         # No settings at all: automatic mode, ask when unsure, providers not restricted (None).
-        self.assertEqual(rules.parse_settings(None), {'mode': 'automatic', 'uncertain': 'ask', 'episode': None, 'movie': None, 'music': None})
+        self.assertEqual(rules.parse_settings(None), {'mode': 'automatic', 'uncertain': 'ask', 'episode': None, 'movie': None, 'music': None, 'wikidata': False})
         # Explicit values; 'bogus' is dropped and the rest are reordered.
         parsed = rules.parse_settings({'mode': 'ask', 'uncertain': 'hold', 'episode': ['tmdb', 'apple', 'bogus'],
                                        'movie': []})
         # Unknown provider dropped, known ones put in the fixed catalog order; 'movie' as an empty list is kept as 'no catalogs'.
-        self.assertEqual(parsed, {'mode': 'ask', 'uncertain': 'hold', 'episode': ['apple', 'tmdb'], 'movie': [], 'music': None})
+        self.assertEqual(parsed, {'mode': 'ask', 'uncertain': 'hold', 'episode': ['apple', 'tmdb'], 'movie': [], 'music': None, 'wikidata': False})
         # Music has its own row of ticks (#391): only listed providers are kept, in the fixed order.
         self.assertEqual(rules.parse_settings({'music': ['musicbrainz', 'nope']})['music'], ['musicbrainz'])
         # An empty list for music means no music catalog, not the default.

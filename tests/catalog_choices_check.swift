@@ -58,6 +58,7 @@ struct CatalogChoicesCheck {
         expect(CatalogChoices.musicBrainzOn(in: store), "MusicBrainz is ticked by default")
         // The payload (built before any change) must name musicbrainz in its music list.
         expect((payload["music"] as? [String]) == ["musicbrainz"], "the payload names MusicBrainz when ticked")
+        expect(payload["wikidata"] as? Bool == true, "the Wikidata EIDR tick is on by default")
         // Untick MusicBrainz.
         CatalogChoices.setMusicBrainz(false, in: store)
         // The choice must be remembered.

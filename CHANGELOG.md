@@ -8,7 +8,7 @@ Version 0.38.0, internal test builds 89 to 115. Not published.
 
 ### Added
 
-- EIDR, the industry number for films and television: type or paste it, and it is saved in the file and the `.nfo`.
+- EIDR, the industry number for films and television: type or paste it, or have it filled from Wikidata after a lookup; it is saved in the file and the `.nfo`.
 - A switch in Settings, Catalogs, to stop saving `.nfo` files. It is on unless you turn it off.
 - Fix Streaming Layout for files you already have, also on network drives.
 - Saving from unprotected DVD and Blu-ray folders and disc images.

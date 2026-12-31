@@ -21,8 +21,9 @@ Updated 30 December 2026.
 1. Sidecar file names (D-616) and saving all sing-along files (D-617, #768): built and pushed; review faults fixed (D-619, D-620), then D-621 (the owner: never touch existing pictures without a lookup), which had a focused review with nothing serious. Not tried in Plex, Jellyfin, Emby, Kodi or Infuse (#778). Smaller items: #776, #777, #781, #782. Possible faults still to check: #783 to #786.
 2. Make build 116 with the corrected text.
 3. Codex review, starting with joins and uncompressed sound (D-560 to D-592), then the file layout and repair (D-594 to D-610).
-4. #765: the workflow that copies updates from `main` to the other branches does not start.
-5. Publish only when the owner asks for that build.
+4. EIDR (D-623, D-624, #788) and the `.nfo` switch (D-622, #787): built and pushed, not reviewed, not seen on screen, not in build 115. The shared tag names are on a branch in MeedyaSuite-specs, not merged.
+5. #765: the workflow that copies updates from `main` to the other branches does not start.
+6. Publish only when the owner asks for that build.
 
 ## Waiting on the owner
 - GitHub's private reporting, secret scanning, push protection and branch protection are all off (#773). `SECURITY.md` has no private route that works: the organisation profile shows no email address. (The owner decided on 30 December to keep the repository public.)

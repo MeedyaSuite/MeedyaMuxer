@@ -251,7 +251,9 @@ def parse_settings(raw):
     uncertain = raw.get('uncertain') if raw.get('uncertain') in UNCERTAIN_CHOICES else 'ask'
     # The cleaned settings dict handed to the rest of the worker.
     return {'mode': mode, 'uncertain': uncertain, 'episode': chosen('episode'), 'movie': chosen('movie'),
-            'music': chosen('music')}
+            'music': chosen('music'),
+            # Ask Wikidata for a missing EIDR (D-623). Only when the app says so: the app sends its tick, which is on by default.
+            'wikidata': raw.get('wikidata') is True}
 
 
 # ---------------------------------------------------------------- what counts as sure and possible (D-214)

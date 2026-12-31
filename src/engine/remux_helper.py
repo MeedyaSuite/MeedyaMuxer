@@ -19093,6 +19093,35 @@ def ticked_providers(kind, providers):
     return [p for p in providers if available[p.key] and (chosen is None or p.key in chosen)]
 
 
+# The IDs whose change means the file was matched to another title, so its old EIDR no longer belongs to it.
+EIDR_TITLE_IDS = ('imdb', 'tmdb', 'tvdb', 'apple', 'apple_tv')
+
+
+# Fills record['ids']['eidr'] from Wikidata after a catalog match or typed IDs (D-623). before: the record's IDs as they were;
+# typed: a number the person typed now (it wins). A number already there is kept unless the title changed, an empty one (the
+# person cleared it) is left alone, and nothing is sent unless the Settings tick is on. A failure only leaves the number out.
+def fill_eidr(record, before, typed=None):
+    ids = record.get('ids') or {}
+    if typed or record.get('type') not in ('movie', 'episode'):
+        return
+    changed = any(before.get(key) and ids.get(key) != before[key] for key in EIDR_TITLE_IDS)
+    old = None
+    if changed and ids.get('eidr') and ids.get('eidr') == before.get('eidr'):
+        # Marked for removal (an empty value) unless a new one is found.
+        old, ids['eidr'] = ids['eidr'], ''
+    if not old and 'eidr' in ids:
+        return
+    if not catalog_settings.get('wikidata'):
+        return
+    number, item, reason = eidr.lookup(record['type'], ids, library.CATALOG_OPENER)
+    if number:
+        ids['eidr'] = number
+        record.setdefault('sources', {})['eidr'] = item
+        catalog_note(f'EIDR {number} from Wikidata.')
+    elif eidr.build_query(record['type'], ids):
+        catalog_note(f'No EIDR added: {reason}.')
+
+
 # Look one file up without the provider question (D-214 to D-216). Sure matches are applied with no question. When no
 # entry is sure, the 'When a lookup is not sure' setting decides: ask and wait (default), hold the file for review at the
 # end, or skip. Returns 'applied', 'held', 'skipped' or 'none'. Every decision goes in the Run Log.
@@ -19167,6 +19196,7 @@ def lookup_automatic(record, source, episode_hint=None, destination=None, extras
         providers = ticked_providers(kind, film_providers(year))
     # Tell the owner.
     progress(f'Automatic metadata: checking {source.name}.')
+    ids_before = dict(record.get('ids') or {})
     # Run the shared decision logic with the skip, ask or hold setting.
     uncertain = 'skip' if catalog_skip_all else catalog_settings['uncertain']
     # A worker the app did not start cannot ask: an unsure file is skipped, with one Run Log line saying why (#433).
@@ -19205,6 +19235,7 @@ def lookup_automatic(record, source, episode_hint=None, destination=None, extras
         names = ', '.join(f'{catalog_lookup.PROVIDER_LABELS[key]} {candidate["id"]}' for key, candidate in outcome.applied)
         # Log it.
         catalog_note(f'{source.name}: applied {names}.')
+        fill_eidr(record, ids_before)
         # Report applied.
         return 'applied'
     # Held for review at the end.
@@ -19235,7 +19266,11 @@ def lookup_for_job(record, source, episode_hint, destination, batch):
     # In 'ask' mode and a single job, use the provider question.
     if catalog_settings['mode'] == 'ask' and not batch:
         # Ask the owner.
-        return lookup_library_metadata(record, source=source, remember=True)
+        ids_before = dict(record.get('ids') or {})
+        outcome = lookup_library_metadata(record, source=source, remember=True)
+        if outcome is not False:
+            fill_eidr(record, ids_before)
+        return outcome
     # Otherwise automatic.
     return lookup_automatic(record, source, episode_hint, destination)
 
@@ -19591,6 +19626,7 @@ def library_ui(source, log_path, *, metadata_only=False):
     elif record['type'] == 'episode':
         # Reconcile it with the file name.
         apply_filename_episode(record, library.episode_from_filename(source))
+    ids_before = dict(record.get('ids') or {})
     # The owner cancelled the lookup.
     if lookup_library_metadata(record, allow_manual_id=True, source=source) is False:
         # Stop.
@@ -19603,6 +19639,8 @@ def library_ui(source, log_path, *, metadata_only=False):
             if not enter_catalog_id(record, provider, pattern):
                 # Stop.
                 return
+
+    fill_eidr(record, ids_before)
 
     # Local artwork files found beside the source.
     assets = library.local_artwork(source)
@@ -42722,6 +42760,7 @@ def run_catalog_save(text, batch=True):
         progress(f'Reading metadata: {source.name}')
         record, tools, hint = catalog_read(source)
         kind = catalog_settle_kind(record, hint, job.get('use_filename_episode'), job.get('kind'))
+        ids_before = dict(record.get('ids') or {})
         # Typed ids: each is checked against its full pattern (a bad one is refused, as enter_catalog_id does).
         patterns = dict(CATALOG_TYPED_IDS[kind])
         for name, value in typed.items():
@@ -42782,6 +42821,9 @@ def run_catalog_save(text, batch=True):
         for name, value in typed.items():
             if value.strip():
                 record.setdefault('ids', {})[name] = value.strip()
+        # A matched or typed title may still lack its EIDR (D-623).
+        if picks or any(value.strip() for value in typed.values()):
+            fill_eidr(record, ids_before, typed.get('eidr'))
         # Local pictures found beside the file are kept; catalog pictures replace the matching role when asked.
         artwork = library.local_artwork(source)
         images = record.pop('catalog_artwork', {})

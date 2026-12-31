@@ -33,6 +33,7 @@ The software MeedyaMuxer uses that others wrote, and the services it calls. Vers
 
 - **TMDB:** This product uses the TMDB API but is not endorsed or certified by TMDB.
 - **TheTVDB:** Metadata provided by [TheTVDB](https://thetvdb.com/).
+- **Wikidata** (data is public domain, CC0): EIDR numbers.
 - **MusicBrainz** (data is public domain, CC0) and the **Cover Art Archive** (cover art has its own licences).
 - **IMDb** data files that you supply, for personal and non-commercial use ([terms](https://developer.imdb.com/non-commercial-datasets/)).
 - **Apple** catalogue.

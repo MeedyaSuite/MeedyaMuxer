@@ -7,5 +7,5 @@
 A field the number can be pasted into, filled from Wikidata when it has one, saved in the video file and the .nfo, under tag names written once in MeedyaSuite-specs for all the apps.
 **Rules out:** a lookup in the EIDR registry that needs a paid account; tag names chosen by one app on its own.
 **Supersedes:** none.
-**Where:** not built yet.
+**Where:** `src/engine/eidr.py`; `library_metadata.py`, `meedyameta_fields.py`, `remux_helper.py` (`fill_eidr`); Settings, Catalogs; `tests/test_eidr.py`. Details settled from principles: D-624.
 **Issue:** #788

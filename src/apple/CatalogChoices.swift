@@ -10,6 +10,14 @@
 // Foundation: Data, UUID, JSON and the other basic types (https://developer.apple.com/documentation/foundation).
 import Foundation
 
+/// Whether a lookup also asks Wikidata for a missing EIDR (Settings, Catalogs; D-623). On unless switched off; it needs no key.
+enum WikidataSetting {
+    // The key the tick is stored under.
+    static let key = "catalogWikidataEIDR"
+    // A missing setting counts as on.
+    static func isOn(in store: SettingsStore) -> Bool { store.object(forKey: key) as? Bool ?? true }
+}
+
 /// How a lookup starts. Automatic is the default; asking each time is the older "Choose which catalogs" question.
 ///
 /// The raw string value is what is stored in settings and sent to the worker, so do not rename the cases.
@@ -219,6 +227,8 @@ enum CatalogChoices {
         if let movie = providers(episode: false, in: store) { payload["movie"] = movie.map(\.rawValue) }
         // Always sent, so the worker never has to guess: ["musicbrainz"] when ticked, an empty list when not.
         payload["music"] = musicBrainzOn(in: store) ? [musicBrainzName] : [String]()
+        // Whether a missing EIDR is asked of Wikidata (D-623); on unless switched off.
+        payload["wikidata"] = WikidataSetting.isOn(in: store)
         // The finished payload.
         return payload
     }

@@ -437,6 +437,8 @@ struct CatalogSettings: View {
 
     // The .nfo text file beside each video (D-622). On unless switched off.
     @AppStorage(SaveNfoSetting.key) private var saveNfo = true
+    // Whether a lookup asks Wikidata for a missing EIDR (D-623). On unless switched off.
+    @AppStorage(WikidataSetting.key) private var wikidata = true
 
     // The page content.
     /// The page's content: credentials, the choice of catalogs and the lookup settings.
@@ -502,6 +504,14 @@ struct CatalogSettings: View {
                 .tmdb: !model.tmdb.key.trimmingCharacters(in: .whitespaces).isEmpty,
                 // IMDb: set up when a data folder is given.
                 .imdb: !imdbDirectory.trimmingCharacters(in: .whitespaces).isEmpty])
+            // Whether to ask Wikidata for the EIDR number (D-623).
+            Toggle("Get EIDR numbers from Wikidata", isOn: $wikidata)
+            // What is sent, and what to expect.
+            SettingNote(summary: "After a lookup, asks Wikidata, a free public database, for the title's EIDR number.",
+                        detail: "After a lookup, asks Wikidata, a free public database, for the title's EIDR number (an industry number "
+                        + "for films and television). Only the title's IMDb, TMDB, TheTVDB or Apple number, and the app's name and "
+                        + "version, are sent. Many films are found; many television episodes are not.")
+            Link("EIDR numbers from Wikidata (CC0)", destination: URL(string: "https://www.wikidata.org/")!)
             // Whether to save the second picture for Plex and Infuse (D-616).
             Toggle("Also save the pictures Plex and Infuse look for", isOn: $videoNamedPicture)
             // Why there are two names, and when to switch it off.
