@@ -631,7 +631,8 @@ def _write_entries(ffmpeg, ffprobe, source, source_stream, path, extension, stre
         # Plain-words error naming what is not yet supported.
         raise RuntimeError('Picture shape changes are not written for this kind of video yet.')
     # Maps each shape already given an entry to its description number; the first shape is entry 1.
-    made = {runs[0]['shape']: 1}
+    # Runs of one shape with different setup data ('setup', where the caller gives it) get a description each.
+    made = {(runs[0]['shape'], runs[0].get('setup')): 1}
     # The first entry the written file holds states ONE shape for the whole track (for example the shape a temporary MKV
     # declared, which may be the longest part and not the first). Make entry 1 carry the first run's own shape.
     first_entry = entries[0]
@@ -647,7 +648,7 @@ def _write_entries(ffmpeg, ffprobe, source, source_stream, path, extension, stre
     # Go through the runs in time order.
     for number, run in enumerate(runs):
         # Skip a shape that already has an entry.
-        if run['shape'] in made:
+        if (run['shape'], run.get('setup')) in made:
             # Go on to the next run.
             continue
         # A join lifts each shape from the staged clip that has it (run['source'], run['stream']).
@@ -656,9 +657,9 @@ def _write_entries(ffmpeg, ffprobe, source, source_stream, path, extension, stre
         # Make the new shape's entry from the first one and the lifted one.
         new_entries.append(compose_entry(first_entry, lifted))
         # Record the new entry's number, which is its 1-based position in the list.
-        made[run['shape']] = len(new_entries)
+        made[run['shape'], run.get('setup')] = len(new_entries)
     # For each run, the sample where it starts and the description to use.
-    switches = [(starts[number], made[run['shape']]) for number, run in enumerate(runs)]
+    switches = [(starts[number], made[run['shape'], run.get('setup')]) for number, run in enumerate(runs)]
     # If the first run does not start at sample 0, add a switch at 0 for the first description.
     if switches[0][0] != 0:
         # Insert a switch at sample 0 so the first run's entry applies from the beginning.

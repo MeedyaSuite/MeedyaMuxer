@@ -212,6 +212,77 @@ class RatesAreSaid(JoinCase):
         self.assertIn('codec setup data (stated frame rate 50 and 25', said)
 
 
+X265 = ('-c:v', 'libx265', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p10le', '-x265-params', 'log-level=error:bframes=3', '-tag:v', 'hvc1')
+
+
+@unittest.skipUnless(media.FFMPEG and MKVMERGE and X265_HERE, 'FFmpeg, mkvmerge and x265 are needed')
+class DifferentSetupData(JoinCase):
+    """One size, shape and colour, different setup data: MP4 and MOV keep a description for each section (#791, #207)."""
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls.fast = clip(cls.folder / 'fast.mp4', 50, 2, X265)
+        cls.slow = clip(cls.folder / 'slow.mp4', 25, 2, X265)
+
+    def descriptions(self, path):
+        sys.path.insert(0, str(Path(WORKER).parent))
+        import picture_shapes, library_metadata as library
+        with open(path, 'rb') as file:
+            movie = library.mp4_movie_index(file)[2]
+        position, track = picture_shapes._track_of(movie, 0)
+        return len(picture_shapes.sample_table(picture_shapes._tables(track)[1])[3])
+
+    def test_mp4_and_mov_in_both_orders(self):
+        hardware = clip(self.folder / 'hw.mp4', 25, 2) if HEVC_HARDWARE else None
+        pairs = [('fs', (self.fast, self.slow)), ('sf', (self.slow, self.fast))]
+        if hardware:
+            pairs += [('xh', (self.fast, hardware)), ('three', (self.fast, hardware, self.slow))]
+        for name, sources in pairs:
+            for extension in ('mp4', 'mov'):
+                with self.subTest(name, extension=extension):
+                    output, log = self.join(f'{name}.{extension}', sources)
+                    self.assert_exact(output, sources)
+                    self.assertEqual(self.descriptions(output), len(sources))
+                    self.assertNotIn('differ in picture shape', log)
+
+    @unittest.skipUnless(HEVC_HARDWARE, "Apple's HEVC encoder is needed")
+    def test_times_that_cannot_be_kept_are_refused(self):
+        """Pictures stored in order first, reordered ones second: nothing with squeezed times is published."""
+        hardware = clip(self.folder / 'hw_first.mp4', 25, 2)
+        for extension in ('mp4', 'mov'):
+            output = self.folder / f'hx.{extension}'
+            done = self.worker('--join', {'sources': [str(hardware), str(self.fast)], 'destination': str(output)})
+            if done.returncode:
+                self.assertFalse(output.exists())
+            else:
+                self.assert_exact(output, (hardware, self.fast))
+
+    def test_mkv_still_refuses(self):
+        output = self.folder / 'no.mkv'
+        done = self.worker('--join', {'sources': [str(self.fast), str(self.slow)], 'destination': str(output)})
+        self.assertNotEqual(done.returncode, 0)
+        self.assertFalse(output.exists())
+
+    def test_different_hdr_details_are_still_refused(self):
+        marked = clip(self.folder / 'marked.mp4', 25, 1, (*X265[:-4], '-x265-params',
+                      'log-level=error:max-cll=1000,400:master-display=G(13250,34500)B(7500,3000)R(34000,16000)'
+                      'WP(15635,16450)L(10000000,1)', '-tag:v', 'hvc1'))
+        output = self.folder / 'hdr.mp4'
+        done = self.worker('--join', {'sources': [str(self.slow), str(marked)], 'destination': str(output)})
+        self.assertNotEqual(done.returncode, 0)
+        self.assertFalse(output.exists())
+
+    def test_different_colour_is_still_refused(self):
+        other = self.folder / 'pq.mp4'
+        run(media.FFMPEG, '-v', 'error', '-nostdin', '-y', '-f', 'lavfi', '-i', f'testsrc2=s={SIZE}:r=25:d=1,format=yuv420p10le,'
+            'setparams=color_primaries=bt2020:color_trc=smpte2084:colorspace=bt2020nc', '-f', 'lavfi', '-i', 'sine=r=48000:d=1',
+            '-ac', '2', *X265, *SOUND, other, check=True)
+        output = self.folder / 'no.mp4'
+        done = self.worker('--join', {'sources': [str(self.slow), str(other)], 'destination': str(output)})
+        self.assertNotEqual(done.returncode, 0)
+        self.assertFalse(output.exists())
+
+
 @unittest.skipUnless(media.FFMPEG and MKVMERGE, 'FFmpeg and mkvmerge are needed')
 class ProResFromMov(JoinCase):
     """ProRes in MOV carries a whole description block, encoder name included; MKV carries the four-letter type."""

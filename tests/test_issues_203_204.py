@@ -143,6 +143,7 @@ class SetupAndSoundRefusalTests(unittest.TestCase):
 
     # Scenario: the same two clips are refused in every output with a message about setup data, not picture shape, and nothing is left behind. A failure means a wrong or confusing message.
     def test_such_clips_are_refused_in_plain_words_in_every_output(self):
+        # These two state different HDR details, so MP4 and MOV refuse them too (other setup differences are joined there, D-629).
         # All three outputs.
         for extension in ('.mkv', '.mp4', '.mov'):
             # Report each separately.

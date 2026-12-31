@@ -6675,6 +6675,49 @@ def set_shape_join(on):
 
 
 # Message shown to the user when clips of different shapes are joined into MP4 or MOV.
+SETUP_JOIN_INFORMATION = ('These clips were encoded with different settings. MP4 and MOV keep the settings of each '
+                          'section, so each is decoded with its own.')
+
+
+# The line for a join that keeps a description for each section: it names a change of shape only when there is one.
+def section_information(movies):
+    return SHAPE_JOIN_INFORMATION if len(picture_shapes_stated(movies)) > 1 else SETUP_JOIN_INFORMATION
+
+
+# The sizes and shapes the clips state, read from the probes themselves (the signatures leave them out during the join).
+def picture_shapes_stated(movies):
+    return {tuple(tuple(track.get(f) for f in SHAPE_FIELDS if f != 'extradata_hash') for track in movie['streams']
+                  if is_motion_video(track)) for movie in movies}
+
+
+# HDR mastering and light-level details an HEVC clip states with its first picture, setup data included.
+def stated_hdr_details(path, index):
+    done = subprocess.run((tool('ffprobe'), '-v', 'error', '-select_streams', str(index), '-read_intervals', '%+#1',
+                           '-show_frames', '-show_entries', 'frame_side_data', '-of', 'json', str(path)),
+                          capture_output=True, text=True)
+    if done.returncode:
+        raise RuntimeError('The HDR details of a clip could not be read. Nothing was joined.')
+    wanted = ('Mastering display metadata', 'Content light level metadata')
+    return sorted((json.dumps(item, sort_keys=True) for frame in json.loads(done.stdout or '{}').get('frames', [])
+                   for item in frame.get('side_data_list', []) if item.get('side_data_type') in wanted))
+
+
+# Clips that differ only in setup data are kept in one MP4 or MOV only when they state the same HDR details: a section's
+# own description takes the first one's HDR boxes (#791, D-629).
+def refuse_unequal_hdr_details(sources, movies):
+    if len(picture_shapes_stated(movies)) > 1:
+        return
+    details = []
+    for source, movie in zip(sources, movies):
+        video = [track for track in movie['streams'] if is_motion_video(track)]
+        if not video or any(track.get('codec_name') != 'hevc' for track in video):
+            return
+        details.append([stated_hdr_details(source, track['index']) for track in video])
+    if any(other != details[0] for other in details[1:]):
+        raise ValueError('These clips carry different HDR details in their setup data, which one video track cannot '
+                         'keep for each of them. Re-encode them with the same settings first. Nothing was joined.')
+
+
 SHAPE_JOIN_INFORMATION = ('These clips differ in picture shape. MP4 and MOV keep each shape, so each clip is shown in '
                           'its own shape.')
 
@@ -6692,7 +6735,7 @@ def refuse_shape_join_for(extension):
 # True when they do, or None when they differ in anything else or not at all.
 # Input: movies (probe results of the clips). Raises ValueError through refuse_unequal_setup_in_a_shape for clips of one
 # shape with different setup data.
-def shape_only_differences(movies):
+def shape_only_differences(movies, extension=None):
     # One clip cannot differ from itself.
     if len(movies) < 2:
         # Fewer than two clips: there is nothing to compare, so no difference is reported.
@@ -6731,6 +6774,10 @@ def shape_only_differences(movies):
                 return None
             # Setup data that differs while the shape is the same (for example different HDR10 or encoder messages
             # inside it) is not a change of picture shape (#204): the ordinary join decides what to do with it.
+            # HEVC in MP4 or MOV: each section keeps its own description, so clips that differ only in setup data
+            # (another encoder or other settings, same size, shape, profile and colour) take this route too (#791, D-629).
+            if extension in QUICKTIME_EXTENSIONS and first['codec_name'] == 'hevc' and first['extradata_hash'] != then['extradata_hash']:
+                found = True
             # Any of the shape fields (other than the setup data hash) that differs means the shape changes.
             if any(first[key] != then[key] for key in SHAPE_FIELDS if key != 'extradata_hash'):
                 # Remember that a shape change exists.
@@ -6738,7 +6785,7 @@ def shape_only_differences(movies):
     # After the loop: check the clips of one shape agree on their setup data.
     if found:
         # Raises ValueError if they do not.
-        refuse_unequal_setup_in_a_shape(lists)
+        refuse_unequal_setup_in_a_shape(lists, extension)
     # A turned picture (a portrait phone clip) keeps its turn in the container, which this route does not carry.
     # If any video carries a rotation in its side data, this route is not used.
     if found and any(item.get('rotation') for movie in movies for track in movie['streams']
@@ -6754,7 +6801,7 @@ def shape_only_differences(movies):
 # pictures need to be decoded) must be the same. Where it differs, the later clip would not decode (#191, R18 S1).
 # Input: lists (per clip, the track signatures). Raises ValueError when two clips with the same shape have different
 # setup data (#191, R18 S1).
-def refuse_unequal_setup_in_a_shape(lists):
+def refuse_unequal_setup_in_a_shape(lists, extension=None):
     # Look at each track position.
     for position in range(len(lists[0])):
         # The first clip's track at this position.
@@ -6762,6 +6809,9 @@ def refuse_unequal_setup_in_a_shape(lists):
         # Only video tracks matter.
         if first['codec_type'] != 'video':
             # Only video tracks can differ in picture shape, so ignore audio, subtitle and other tracks.
+            continue
+        # HEVC in MP4 or MOV gets a description for each change of setup data, so nothing is shared (D-629).
+        if extension in QUICKTIME_EXTENSIONS and first['codec_name'] == 'hevc':
             continue
         # Clips grouped by their shape key.
         groups = {}
@@ -6902,6 +6952,7 @@ JOIN_OWN_SHAPE = {'display': None}
 # Inputs: sources (clip paths), movies (probe results). Raises ValueError for a clip that states its shape only in its
 # file wrapper (R18).
 def refuse_container_only_shapes(sources, movies):
+    refuse_unequal_hdr_details(sources, movies)
     # Check each clip, numbered from 1.
     for number, (source, movie) in enumerate(zip(sources, movies), 1):
         # The first motion video track, or None.
@@ -36863,7 +36914,7 @@ def join_blockers(job, sources, trims, extension, trimming=False, facts_out=None
     # Clips whose HDR kinds conflict (D-097).
     meet(lambda: check_join_hdr(sources, movies))
     # Clips that differ only in picture shape need the shape-join path, which only some outputs allow.
-    if shape_only_differences(movies):
+    if shape_only_differences(movies, extension):
         # That path is allowed for some output formats.
         meet(lambda: refuse_shape_join_for(extension))
         # A clip that states its shape only in its container wrapper.
@@ -37214,7 +37265,7 @@ def join_formats_keeping_all(job, sources, movies, trees):
             refuse_sound_mp4_cannot_hold(sources, movies, f'.{extension}', other)
             # While the shape flag is on, the signatures leave the shape out, so the clips' own difference cannot be
             # seen again here: the flag itself says the clips differ only in shape.
-            if SHAPE_JOIN or shape_only_differences(movies):
+            if SHAPE_JOIN or shape_only_differences(movies, f'.{extension}'):
                 # Raises if this format cannot take a join across picture shapes.
                 refuse_shape_join_for(f'.{extension}')
             # MP4 and MOV also have codec limits that MKV does not.
@@ -38833,7 +38884,7 @@ def run_join_check(job):
         movies = require_joinable(job, sources, trims, Path(job.get('destination') or 'x.mkv').suffix.lower(), trimming=len(sources) == 1,
                                   facts_out=holes)
         # Clips that differ only in picture shape need the shape-join path.
-        if shape_only_differences(movies):
+        if shape_only_differences(movies, Path(job.get('destination') or 'x.mkv').suffix.lower()):
             # That path is only allowed for some output formats; this raises when the chosen one is not.
             refuse_shape_join_for(Path(job.get('destination') or 'x.mkv').suffix.lower())
             # Refuse a clip that states its shape only in its container wrapper.
@@ -38959,7 +39010,7 @@ def run_join_check(job):
         # A join across shapes tells the user so when it would otherwise be ready.
         if SHAPE_JOIN and result.get('ready'):
             # Append the standard explanatory text.
-            result['information'] = [*result.get('information', []), SHAPE_JOIN_INFORMATION]
+            result['information'] = [*result.get('information', []), section_information(movies)]
         # The forecast of each clip's start.
         result['starts'] = starts
         # Only when a destination allowed the estimate.
@@ -39842,6 +39893,8 @@ def keep_section_shapes(output, parts, movies, work, extension):
     ffprobe = tool('ffprobe')
     # Lists: the distinct picture-shape runs, the video sample number each starts at, and the running sample count.
     runs, starts, first = [], [], 0
+    # Whether some sections differ in setup data while sharing a shape: those are checked by Apple's decoder too.
+    setups = set()
     # Go through each part with its probe.
     for part, movie in zip(parts, movies):
         # The part's first moving-picture track.
@@ -39853,17 +39906,21 @@ def keep_section_shapes(output, parts, movies, work, extension):
             # Refuse with a plain message.
             raise ValueError('A clip changes picture shape inside itself, which joining across picture shapes does '
                              'not carry. Nothing was joined.')
-        # A new shape starts a new run only when it differs from the previous run's.
-        if not runs or runs[-1]['shape'] != found[0]['shape']:
+        # HEVC setup data as this part states it: another one needs a description of its own (#791, D-629).
+        setup = (next(track.get('extradata_hash') for track in join_probe(part)['streams']
+                      if track['index'] == video['index']) if video.get('codec_name') == 'hevc' else None)
+        setups.add((found[0]['shape'], setup))
+        # A new run starts when the shape or the setup data differs from the previous run's.
+        if not runs or (runs[-1]['shape'], runs[-1]['setup']) != (found[0]['shape'], setup):
             # Record the run with the file it came from and its video stream index.
-            runs.append(dict(found[0], source=part, stream=video['index']))
+            runs.append(dict(found[0], source=part, stream=video['index'], setup=setup))
             # Remember the first video sample of that run.
             starts.append(first)
         # Add this part's video sample count so the next run starts after it.
         first += packet_counts(part)[video['index']]
     # The video stream index in the joined file.
     written = next(track['index'] for track in probe(output)['streams'] if is_motion_video(track))
-    # With fewer than two shapes there is nothing to change.
+    # With one shape and one setup there is nothing to change.
     if len(runs) < 2:
         # Return the output unchanged.
         return output
@@ -39872,8 +39929,36 @@ def keep_section_shapes(output, parts, movies, work, extension):
                                  Path(work))
     # Decode every picture of the result to prove it still plays.
     verify_every_picture_decodes(output)
+    # Decoding says nothing about WHEN each picture is shown, so the times are checked too (#791).
+    check_section_times(output, written, parts, movies)
+    # Sections of one shape with different setup data: Apple's decoder must show every picture as well, where the app has it.
+    if len(setups) > len({shape for shape, _ in setups}):
+        shown = apple_picture_count(output, first)
+        if shown is None:
+            LOG.warning('Apple\'s decoder could not check the joined file; FFmpeg decoded every picture.')
+        elif shown != first:
+            raise ValueError(f'Apple\'s decoder shows {shown} of the {first} pictures when clips with different encoder '
+                             'settings are kept in one file. Nothing was joined.')
     # Return the same output path.
     return output
+
+
+# Inside each section, every picture must follow the one before it after the same time as in its own clip. A join whose
+# first clip stores its pictures in order and whose later one does not can be written into MP4 with squeezed times,
+# which the packet checks of the step before do not see. 2 ms allows for the millisecond times of the staged MKV. The
+# gap between two sections is left out: the last picture of a section is held while its sound ends (D-060).
+def check_section_times(output, stream, parts, movies):
+    times = [float(when) for when, _ in video_packet_times(output, stream)]
+    start = 0
+    for number, (part, movie) in enumerate(zip(parts, movies), 1):
+        video = next(track['index'] for track in movie['streams'] if is_motion_video(track))
+        own = [float(when) for when, _ in video_packet_times(part, video)]
+        inside = times[start:start + len(own)]
+        start += len(own)
+        if len(inside) != len(own) or any(abs((b - a) - (d - c)) > 0.002 for a, b, c, d in
+                                          zip(inside, inside[1:], own, own[1:])):
+            raise ValueError(f'The picture timing of clip {number} could not be kept in one MP4 or MOV file. Join into '
+                             'it with that clip first, or re-encode the clips the same way. Nothing was joined.')
 
 
 # FFmpeg must decode every picture of a shape join's file without a message, or nothing is published (R18 S1).
@@ -40204,8 +40289,8 @@ def run_join_job(job, nested=False, staged=False, batch=False):
         # Refuse clips whose HDR settings disagree, before anything is built.
         check_join_hdr(sources, movies)
         # True when the clips differ only in picture shape.
-        if shape_only_differences(movies):
-            # The clips differ only in picture shape: MP4 and MOV keep each shape as its own description (D-087,
+        if shape_only_differences(movies, extension):
+            # The clips differ only in picture shape or setup data: MP4 and MOV keep each shape as its own description (D-087,
             # D-101), and the join is the ordinary one in every other way.
             refuse_shape_join_for(extension)
             # Refuse the shape join for output types that cannot hold it, and for clips that differ only in container-level shape.
@@ -40213,7 +40298,7 @@ def run_join_job(job, nested=False, staged=False, batch=False):
             # Turn on the shape-join mode that the later steps read as a global.
             set_shape_join(True)
             # Tell the user a shape join is being made.
-            progress(SHAPE_JOIN_INFORMATION)
+            progress(section_information(movies))
         # Only MP4 and MOV (QuickTime) outputs need the clip times noted.
         if extension in QUICKTIME_EXTENSIONS:
             # Pair each source with its probe result.
