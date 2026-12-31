@@ -1,4 +1,4 @@
-# D-625 · EIDR: what is sent, and when an old number is dropped
+# D-626 · EIDR: what is sent, and when an old number is dropped
 
 **Date:** 2026-12-31
 **Status:** in force

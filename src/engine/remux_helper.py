@@ -19098,7 +19098,7 @@ def ticked_providers(kind, providers):
 EIDR_TITLE_IDS = ('imdb', 'tmdb', 'tvdb')
 
 
-# A record's IDs that remember which were set or confirmed since tracking began (D-625). Only those are sent to Wikidata: an ID
+# A record's IDs that remember which were set or confirmed since tracking began (D-626). Only those are sent to Wikidata: an ID
 # read from the file and not touched may belong to the wrong title.
 class TrackedIds(dict):
     def __init__(self, *arguments):
@@ -19130,7 +19130,7 @@ def track_ids(record):
     record['ids'] = TrackedIds(record.get('ids') or {})
 
 
-# Fills record['ids']['eidr'] from Wikidata after a catalog match or typed IDs (D-623, D-625). before: the record's IDs as they
+# Fills record['ids']['eidr'] from Wikidata after a catalog match or typed IDs (D-623, D-626). before: the record's IDs as they
 # were; typed: a number the person typed now (it wins and is never dropped); kind_before: the record's type before the lookup.
 # A number already there is dropped only when the title changed, and record['eidr_dropped'] then tells the writers to remove it
 # and keep it as a former number. An empty one (the person cleared it) is left alone. Nothing is sent unless the Settings
@@ -19639,7 +19639,7 @@ def library_ui(source, log_path, *, metadata_only=False):
     matroska_tools = matroska_package_tools() if source.suffix.lower() == '.mkv' else None
     # Read the tags already inside the file into a record.
     record = library.from_embedded(source, probe, matroska_tools[1] if matroska_tools else None)
-    # The kind the file says, before any question changes it (D-625).
+    # The kind the file says, before any question changes it (D-626).
     kind_before = record['type']
     # A movie record.
     if record['type'] == 'movie':

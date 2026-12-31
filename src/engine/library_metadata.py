@@ -2144,7 +2144,7 @@ def _fuller_date(items, day):
     return bool(day and held and len(day) == 10 and held != day and held.startswith(day + 'T'))
 
 
-# True when a lookup dropped the file's EIDR (it belonged to another title) and put no other in its place (D-625).
+# True when a lookup dropped the file's EIDR (it belonged to another title) and put no other in its place (D-626).
 def eidr_dropped(record):
     return bool(record.get('eidr_dropped') and not record.get('ids', {}).get('eidr'))
 
@@ -2860,7 +2860,7 @@ def write_matroska(path, record, workspace, tools, *, track_names=None, track_pr
         # Store the series group at level 70 (target type COLLECTION).
         groups['70'] = ('COLLECTION', show_fields)
 
-    # A dropped EIDR is kept in MeedyaMeta:EIDRFormerIds, after the ones already there (D-625).
+    # A dropped EIDR is kept in MeedyaMeta:EIDRFormerIds, after the ones already there (D-626).
     former_eidr = record.get('eidr_dropped')
 
     # Set of 'TARGET/NAME' strings for every tag name this call writes; used later to find old copies of them.
@@ -3206,7 +3206,7 @@ def from_embedded(path, probe=None, matroska_extract=None):
         if current:
             # Store it.
             record['ids'][provider] = current
-    # A dropped number is an instruction for one save only; a valid EIDR is held in its full upper-case form (D-625).
+    # A dropped number is an instruction for one save only; a valid EIDR is held in its full upper-case form (D-626).
     record.pop('eidr_dropped', None)
     if record['ids'].get('eidr'):
         record['ids']['eidr'] = eidr.normalise(record['ids']['eidr']) or record['ids']['eidr']
