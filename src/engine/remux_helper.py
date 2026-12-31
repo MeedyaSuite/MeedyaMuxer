@@ -24901,6 +24901,101 @@ def app_version_line():
     return f'MeedyaMuxer {version}' if version else 'MeedyaMuxer (version unknown)'
 
 
+# The shapes a person can declare, and what the choice is limited to: a new MKV copy of one MPEG-2 video. The person's
+# word is the only evidence, so it is never suggested and never on by default (#791).
+DECLARED_SHAPES = ('16:9', '4:3')
+
+
+def refuse_declared_shape(job, extension, movie):
+    video = [track for track in movie['streams'] if track.get('codec_type') == 'video']
+    motion = [track for track in video if is_motion_video(track)]
+    if job['declaredShape'] not in DECLARED_SHAPES:
+        raise ValueError('The picture shape can be declared as 16:9 or 4:3 only. Nothing was saved.')
+    if extension != '.mkv' or len(motion) != 1 or motion[0] is not video[0] or motion[0].get('codec_name') != 'mpeg2video':
+        raise ValueError('A picture shape can only be declared for one MPEG-2 video saved as MKV. Nothing was saved.')
+    if job.get('overwrite') or job.get('trash_source_after_export'):
+        raise ValueError('Declaring a picture shape makes a new copy and keeps the original: turn off replacing it or '
+                         'moving it to the Trash. Nothing was saved.')
+
+
+# Everything about a file that declaring a shape must leave as it was.
+def declared_shape_facts(path):
+    done = json.loads(run(tool('ffprobe'), '-v', 'error', '-show_data_hash', 'sha256', '-show_streams', '-show_chapters',
+                          '-show_format', '-of', 'json', str(path)))
+
+    def tags(item):
+        return {key: value for key, value in item.get('tags', {}).items() if key.upper() not in ('ENCODER', 'DURATION')}
+
+    streams = [({field: track.get(field) for field in
+                 ('codec_type', 'codec_name', 'profile', 'width', 'height', 'pix_fmt', 'color_range', 'color_space',
+                  'color_transfer', 'color_primaries', 'field_order', 'channels', 'sample_rate', 'disposition')},
+                None if is_motion_video(track) else track.get('extradata_hash'), tags(track))
+               for track in done['streams']]
+    chapters = [(c.get('start_time'), c.get('end_time'), tags(c)) for c in done.get('chapters', [])]
+    packets_of = []
+    for track in done['streams']:
+        if track.get('codec_type') == 'attachment' or track.get('disposition', {}).get('attached_pic'):
+            continue
+        lines = run(tool('ffmpeg'), '-v', 'error', '-nostdin', '-i', str(path), '-map', f'0:{track["index"]}', '-c', 'copy',
+                    '-copyts', '-f', 'framemd5', 'pipe:1').splitlines()
+        rows = [[part.strip() for part in line.split(',')] for line in lines if line and not line.startswith('#')]
+        # The video's bytes are compared one by one by shape_bytes_only; here its times and sizes.
+        packets_of.append([row[:5] if is_motion_video(track) else row[:6] for row in rows])
+    pictures = [line for line in run(tool('ffmpeg'), '-v', 'error', '-nostdin', '-i', str(path), '-map', '0:v:0',
+                                     '-fps_mode', 'passthrough', '-f', 'framemd5', 'pipe:1').splitlines()
+                if not line.startswith('#')]
+    return streams, chapters, tags(done['format']), packets_of, pictures
+
+
+# Whether two files' video differs in nothing but the four shape bits of MPEG-2 sequence headers.
+def shape_bytes_only(before, after):
+    readers = [subprocess.Popen((tool('ffmpeg'), '-v', 'error', '-nostdin', '-i', str(path), '-map', '0:v:0', '-c', 'copy',
+                                 '-f', 'mpeg2video', 'pipe:1'), stdout=subprocess.PIPE) for path in (before, after)]
+    held, same = b'', True
+    try:
+        while same:
+            first, second = (reader.stdout.read(1 << 20) for reader in readers)
+            if len(first) != len(second):
+                same = False
+            elif not first:
+                break
+            elif first != second:
+                joined = held + first
+                for at, (a, b) in enumerate(zip(first, second)):
+                    here = len(held) + at
+                    # The shape is the high half of the fourth byte after the sequence header's start code.
+                    if a != b and ((a ^ b) & 0x0f or joined[max(here - 7, 0):here - 3] != b'\x00\x00\x01\xb3'):
+                        same = False
+                        break
+            held = first[-7:]
+    finally:
+        for reader in readers:
+            reader.stdout.close()
+            reader.kill()
+            reader.wait()
+    return same
+
+
+# Writes the declared shape into both places a player reads: the video's own headers and the container. Pictures, sound,
+# times, chapters, tags and attachments are checked unchanged; otherwise the file is not replaced.
+def declare_picture_shape(path, shape, report):
+    revised = path.with_name(f'.meedya-shape-{os.getpid()}.mkv')
+    try:
+        run(tool('ffmpeg'), '-v', 'error', '-nostdin', '-n', '-i', str(path), '-map', '0', '-copy_unknown', '-c', 'copy',
+            '-map_metadata', '0', '-map_chapters', '0', '-avoid_negative_ts', 'disabled', '-bsf:v:0',
+            f'mpeg2_metadata=display_aspect_ratio={shape.replace(":", "/")}', '-aspect:v:0', shape, str(revised))
+        video = next(track for track in probe(revised)['streams'] if is_motion_video(track))
+        if video.get('display_aspect_ratio') != shape:
+            raise ValueError(f'The copy does not state {shape}. Nothing was saved.')
+        if declared_shape_facts(path) != declared_shape_facts(revised) or not shape_bytes_only(path, revised):
+            raise ValueError('Declaring the shape would have changed more than the shape, so no copy was saved.')
+        os.replace(revised, path)
+        report(f'The picture shape is now stated as {shape}, as you chose. Pictures, sound and timing are unchanged and '
+               'checked.')
+    finally:
+        revised.unlink(missing_ok=True)
+
+
 # Runs one saved queue job (a remux, copy, trim, audio export...) natively, publishes the verified output, and reports progress through MEEDYA_PROGRESS and MEEDYA_STATISTICS lines for the Swift app.
 # Input: job (dict from the app), batch (True for Run Queue mode without prompts). Output: none. Errors: any failure is reported with the stage name and ends with SystemExit(1).
 # Side effects: writes output files, sidecars and logs, may move the original to the Trash, may install HDR tools, prints progress to standard output.
@@ -24984,6 +25079,12 @@ def run_native_job(job, batch=False, nested=False):
                                'Nothing was saved.')
         # An IAMF copy is its own job and never takes the remux paths below (the .mp4 branches would copy the tracks).
         # Chosen sound re-encodes (#512); only an ordinary MKV, MP4 or MOV remux can make them.
+        # "This video is really 16:9 / 4:3" (#791): refused here, before anything is written, outside its limits.
+        if job.get('declaredShape') is not None:
+            refuse_declared_shape(job, extension, movie)
+        # "This video is really 16:9 / 4:3" (#791): refused here, before anything is written, outside its limits.
+        if job.get('declaredShape') is not None:
+            refuse_declared_shape(job, extension, movie)
         chosen_reencodes = reencode_request(job)
         if chosen_reencodes and (extension not in MEDIA_MUXERS or source.suffix.lower() not in VIDEO_INPUTS
                                  or job.get('iamf') not in (None, False)
@@ -26037,6 +26138,13 @@ def run_native_job(job, batch=False, nested=False):
             else:
                 # Print the remux's message.
                 progress(message)
+            # The shape the person declared goes into the finished, verified copy; a failure removes that copy.
+            if job.get('declaredShape') is not None:
+                try:
+                    declare_picture_shape(destination, job['declaredShape'], progress)
+                except BaseException:
+                    destination.unlink(missing_ok=True)
+                    raise
             # The output is in place: write the .meedyameta entry (a failure is reported, never raised: the media file is saved).
             if sidecar_plan is not None:
                 # One plain sentence about what was kept and where.

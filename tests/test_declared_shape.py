@@ -1,0 +1,72 @@
+"""The per-file choice "this video is really 16:9 / 4:3": off unless given, MPEG-2 into MKV, nothing else changed (#791)."""
+import json
+import shutil
+import tempfile
+import unittest
+from pathlib import Path
+
+import test_mixed_rate_joins as base
+from test_mixed_rate_joins import WORKER, media, packets, pictures, run
+
+
+@unittest.skipUnless(media.FFMPEG and base.MKVMERGE, 'FFmpeg and mkvmerge are needed')
+class DeclaredShape(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls._folder = tempfile.TemporaryDirectory()
+        cls.folder = Path(cls._folder.name)
+        (cls.folder / 'home').mkdir()
+        cls.environment = dict(base.os.environ, HOME=str(cls.folder / 'home'))
+        cls.source = cls.folder / 'square.mkv'
+        run(media.FFMPEG, '-v', 'error', '-nostdin', '-y', '-f', 'lavfi', '-i', 'testsrc2=s=720x576:r=25:d=2', '-f', 'lavfi',
+            '-i', 'sine=r=48000:d=2', '-c:v', 'mpeg2video', '-bf', '2', '-g', '12', '-aspect', '4:3', '-c:a', 'ac3', cls.source,
+            check=True)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls._folder.cleanup()
+
+    def remux(self, source, output, **job):
+        return run('/usr/bin/python3', '-B', WORKER, '--job',
+                   json.dumps({'source': str(source), 'destination': str(output), 'subtitles': True, 'aac': False, 'titles': '',
+                                'package': False, **job}),
+                   env=self.environment, timeout=600)
+
+    def shape(self, path):
+        return run(base.FFPROBE, '-v', 'error', '-select_streams', 'v', '-show_entries', 'stream=display_aspect_ratio',
+                   '-of', 'csv=p=0', path).stdout.strip()
+
+    def test_off_unless_asked(self):
+        output = self.folder / 'plain.mkv'
+        done = self.remux(self.source, output)
+        self.assertEqual(done.returncode, 0, done.stdout[-3000:])
+        self.assertEqual(self.shape(output), '4:3')
+
+    def test_declared_shape_changes_only_the_shape(self):
+        original = self.source.read_bytes()
+        output = self.folder / 'wide.mkv'
+        done = self.remux(self.source, output, declaredShape='16:9')
+        self.assertEqual(done.returncode, 0, done.stdout[-3000:] + done.stderr[-2000:])
+        self.assertEqual(self.shape(output), '16:9')
+        self.assertEqual(pictures(output)[0], pictures(self.source)[0])
+        for stream in ('v', 'a'):
+            self.assertEqual([(p['pts_time'], p['size']) for p in packets(output, stream)],
+                             [(p['pts_time'], p['size']) for p in packets(self.source, stream)])
+        self.assertEqual(self.source.read_bytes(), original)
+
+    def test_refused_outside_its_limits(self):
+        h264 = self.folder / 'h264.mkv'
+        run(media.FFMPEG, '-v', 'error', '-nostdin', '-y', '-f', 'lavfi', '-i', 'testsrc2=s=640x360:r=25:d=1', '-c:v', 'libx264',
+            h264, check=True)
+        for name, source, extra in (('codec.mkv', h264, {}), ('container.mp4', self.source, {}),
+                                    ('value.mkv', self.source, {'declaredShape': '2:1'}),
+                                    ('replace.mkv', self.source, {'overwrite': True})):
+            with self.subTest(name):
+                output = self.folder / name
+                done = self.remux(source, output, **{'declaredShape': '16:9', **extra})
+                self.assertNotEqual(done.returncode, 0, done.stdout[-2000:])
+                self.assertFalse(output.exists())
+
+
+if __name__ == '__main__':
+    unittest.main()
