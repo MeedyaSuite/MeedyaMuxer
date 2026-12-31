@@ -856,7 +856,7 @@ Under **File Metadata** the other fields are in groups that open and close. A gr
 
 - **AI disclosure**: made with AI, AI used in parts, AI enhanced (each Yes, No or Not stated) and a description.
 - **Playback start and stop**: where a player should start and stop, as H:MM:SS.mmm. Nothing is cut. The start must be before the stop, and neither after the end of the file.
-- **Catalogue IDs** (films and episodes): the IMDb and TMDB IDs can be changed; earlier IDs and age ratings by country are shown only.
+- **Catalogue IDs** (films and episodes): the IMDb ID, TMDB ID and EIDR can be changed; earlier IDs and age ratings by country are shown only. **EIDR** is an industry number for films and television, such as `10.5240/7791-8534-2C23-9030-8610-5`. Paste it, or a `doi.org` link to it; the app checks its last character and keeps the number only. It is saved in MP4, MOV and MKV files and in the `.nfo`. Look Up & Tag also has a box for it under **Or type an ID**. An episode has its own number, different from its series'.
 - **Music tags**, **Genre hierarchy** and **Stem** (music files): mood, energy, crowd response and mixing role; genre, subgenre and style; stem role and details. A stem role, or a genre, is needed when any other field of its group is set.
 - **Codec details**: the language of lyrics held as subtitles text can be changed; the other details are shown only.
 - **Play history** and **Downloaded details** (what a store said about a download) are shown only.

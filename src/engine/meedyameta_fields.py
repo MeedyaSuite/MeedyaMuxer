@@ -17,6 +17,7 @@ import re
 import struct
 
 import library_metadata as library
+import eidr
 import stereo_kind
 
 APPLE = 'com.apple.iTunes'
@@ -87,6 +88,9 @@ FIELDS = (
     field('IMDbId', 'catalogue', 'IMDb ID', 'imdb', meedya('IMDbId'), help='tt followed by digits.',
           mkv_names=('IMDB',)),
     field('TMDbId', 'catalogue', 'TMDB ID', 'digits', meedya('TMDbId'), help='Digits only.', mkv_names=('TMDB',)),
+    field('EIDRId', 'catalogue', 'EIDR', 'eidr', meedya('EIDRId'),
+          help='An industry number such as 10.5240/XXXX-XXXX-XXXX-XXXX-XXXX-C.', mkv_names=('EIDR',)),
+    field('EIDRFormerIds', 'catalogue', 'Former EIDRs', 'readonly', meedya('EIDRFormerIds'), editable=False),
     field('IMDbFormerIds', 'catalogue', 'Former IMDb IDs', 'readonly', meedya('IMDbFormerIds'), editable=False),
     field('TMDbFormerIds', 'catalogue', 'Former TMDB IDs', 'readonly', meedya('TMDbFormerIds'), editable=False),
     field('ParentalAgeRating', 'catalogue', 'Age ratings by country', 'readonly', meedya('ParentalAgeRating'),
@@ -142,11 +146,11 @@ BY_ID = {item['id']: item for item in FIELDS}
 LYRICS_NEEDED = {'SubtitlesSrtLanguage': 'subtitles-srt', 'SubtitlesVttLanguage': 'subtitles-vtt'}
 
 # Names this app writes or reads that core's list does not hold yet (a core issue is to add them).
-NOT_IN_CORE = ('IMDbId', 'TMDbId', 'IMDbFormerIds', 'TMDbFormerIds', 'ParentalAgeRating', 'SourceCodec',
+NOT_IN_CORE = ('IMDbId', 'TMDbId', 'EIDRId', 'IMDbFormerIds', 'TMDbFormerIds', 'EIDRFormerIds', 'ParentalAgeRating', 'SourceCodec',
                'CrossPlatformUrls', stereo_kind.TAG_HEADPHONE)
 # Store and source details written by MeedyaDL from the store's own answer: shown, never typed.
 DOWNLOADED_NAMES = re.compile(r'^(AppleMusic.*|iTunes(?!EXTC|MOVI).*|SongLink.*Url|LastModified|SourceStore|'
-                              r'CrossPlatformUrls|(?!IMDb|TMDb).*Former.*Ids?)$')
+                              r'CrossPlatformUrls|(?!IMDb|TMDb|EIDR).*Former.*Ids?)$')
 
 # The sound mark of one track: choice id -> (words, tag name).
 MARKS = {
@@ -341,6 +345,11 @@ def clean(item, value, language=None):
         return str(parse_time(value))
     if kind == 'imdb' and not re.fullmatch(r'tt[0-9]{5,10}', value):
         raise ValueError(f'{label}: enter tt followed by digits.')
+    if kind == 'eidr':
+        number = eidr.normalise(value)
+        if not number:
+            raise ValueError(f'{label}: enter a number like 10.5240/XXXX-XXXX-XXXX-XXXX-XXXX-C. One letter or digit may be wrong.')
+        return number
     if kind == 'digits' and not re.fullmatch(r'[0-9]{1,12}', value):
         raise ValueError(f'{label}: enter digits only.')
     if kind == 'count':
@@ -472,6 +481,9 @@ def _spellings(item, found, matroska):
         wanted = list(item['names'])
         wanted += [spelled for spelled in held if spelled not in wanted]
         return wanted
+    # EIDR has one Matroska name, EIDR, which write_matroska writes from the record (D-623).
+    if item['id'] == 'EIDRId':
+        return []
     wanted = [name if domain == APPLE else MKV_PREFIX + name for domain, name in item['names']]
     taken = {name.casefold() for name in wanted}
     # A catalogue ID keeps its own Matroska tag (IMDB, TMDB), which write_matroska writes from the record.

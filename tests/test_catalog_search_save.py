@@ -143,8 +143,8 @@ class SearchIsData(Case):
         for key in ('providers', 'candidates', 'typed_ids', 'local_artwork', 'artwork_roles', 'flac', 'previews_offered',
                     'default_destination', 'package_name', 'filename_episode', 'remember_offer', 'tvdb_credit'):
             self.assertIn(key, data)
-        self.assertEqual([item['provider'] for item in data['typed_ids']], ['tmdb', 'imdb'])
-        self.assertEqual([item['pattern'] for item in data['typed_ids']], ['[0-9]+', 'tt[0-9]+'])
+        self.assertEqual([item['provider'] for item in data['typed_ids']], ['tmdb', 'imdb', 'eidr'])
+        self.assertEqual([item['pattern'] for item in data['typed_ids']], ['[0-9]+', 'tt[0-9]+', worker.eidr.TYPED_PATTERN])
         self.assertEqual([item['role'] for item in data['artwork_roles']], ['poster', 'fanart', 'landscape', 'clearlogo'])
         self.assertEqual(data['local_artwork'], ['poster.jpg'])
         self.assertEqual(data['flac']['track'], 2)
@@ -161,7 +161,7 @@ class SearchIsData(Case):
         answered = self.search(use_filename_episode=True)
         self.assertEqual(answered['kind'], 'episode')
         self.assertEqual(answered['read']['season'], 1)
-        self.assertEqual([item['provider'] for item in answered['typed_ids']], ['tvdb'])
+        self.assertEqual([item['provider'] for item in answered['typed_ids']], ['tvdb', 'eidr'])
         self.assertEqual(answered['artwork_roles'][-1]['role'], 'season01-poster')
 
     # Scenario: metadata-only searches do not offer the FLAC or seek-preview questions.
@@ -268,6 +268,16 @@ class SaveStep(Case):
         self.assertTrue((self.folder / 'Example Film (2022) - library package').is_dir())
         self.assertIn('MEEDYA_SAVED=TOKEN:', out)
         self.assertIn('MEEDYA_REMEMBER_CATALOGS=TOKEN:{"movie": ["tmdb"]}', out)
+
+    # Scenario: a typed EIDR link is stored as the plain number; a wrong check character stops the save (D-623).
+    def test_a_typed_eidr_is_tidied_and_checked(self):
+        number = '10.5240/7791-8534-2C23-9030-8610-5'
+        code, _out, err = self.invoke(worker.run_catalog_save, self.job(ids={'eidr': 'https://doi.org/' + number.lower()}))
+        self.assertIsNone(code, err)
+        self.assertEqual(self.packages[0]['record']['ids']['eidr'], number)
+        code, _out, _err = self.invoke(worker.run_catalog_save, self.job(ids={'eidr': number[:-1] + '6'}))
+        self.assertIsNotNone(code)
+        self.assertEqual(len(self.packages), 1)
 
     # Scenario: with no picks the file's own metadata is kept (the old "Skip"), and no preview unless asked.
     def test_no_picks_saves_with_the_existing_metadata(self):

@@ -2142,6 +2142,10 @@ def _fuller_date(items, day):
     return bool(day and held and len(day) == 10 and held != day and held.startswith(day + 'T'))
 
 
+# The catalog numbers written as MeedyaMeta tags: (the record's key, the start of the tag name; "Id" or "FormerIds" follows).
+CATALOGUE_ID_TAGS = (('imdb', 'IMDb'), ('tmdb', 'TMDb'), ('eidr', 'EIDR'))
+
+
 # The iTunes-style list as a library package writes it.
 # packaged_items(current, record, resolution, cover=None, edited_fields=()): build the iTunes-style tag list a library package should carry. current is the list of (type, content) tags already in the file; record is the catalog record (a dict); resolution is the result of dimensions(); cover is optional JPEG/PNG bytes; edited_fields names the record fields a person changed by hand, which are then allowed to clear a tag.
 # Returns the new list: unchanged tags, then rewritten ones, then freeform additions. Raises ValueError for an unsupported cover. Pure function: no file is touched.
@@ -2230,7 +2234,7 @@ def packaged_items(current, record, resolution, cover=None, edited_fields=()):
         additions.append((b'----', freeform('ParentalAgeRating', json.dumps(record['parental_age_rating'],
                           ensure_ascii=False, separators=(',', ':')), b'MeedyaMeta')))
     # Provider IDs stored as freeform tags.
-    for provider, key in [('imdb', 'IMDbId'), ('tmdb', 'TMDbId')]:
+    for provider, key in [(p, k + 'Id') for p, k in CATALOGUE_ID_TAGS]:
         # The ID for this provider.
         value = record.get('ids', {}).get(provider)
         # Only write an identifier tag when the record has a value for this provider.
@@ -2248,6 +2252,9 @@ def packaged_items(current, record, resolution, cover=None, edited_fields=()):
     keep = []
     # Identities of the freeform tags this function writes.
     managed = {identity(payload) for _, payload in additions}
+    # An EIDR the person cleared is an empty value: its tag is removed (D-623). A record that does not mention it leaves it alone.
+    if record.get('ids', {}).get('eidr') == '':
+        managed.add((bytes(4) + b'MeedyaMeta', bytes(4) + b'EIDRId'))
     # Identities of the freeform tags already in the file.
     prior = {identity(payload): payload for key, payload in current if key == b'----'}
     # The identity of Apple's 'iTunMOVI' credits tag (cast, directors and so on).
@@ -2297,7 +2304,7 @@ def packaged_items(current, record, resolution, cover=None, edited_fields=()):
             # Record the credits identity so any old credits tag in the file is dropped instead of duplicated.
             managed.add(movie_info)
     # Track former provider IDs when an ID changes.
-    for provider, key in [('imdb', 'IMDb'), ('tmdb', 'TMDb')]:
+    for provider, key in CATALOGUE_ID_TAGS:
         # The ID in the new record, as it may have changed since the file was last tagged.
         current_id = record.get('ids', {}).get(provider)
         # The domain box content for this app's own tags: 4 zero version bytes then the domain name.
@@ -2573,6 +2580,10 @@ def from_matroska(path, probe, extract=None):
             if re.fullmatch(r'series/[0-9]+', series.get('TVDB2', '')):
                 # Keep the number.
                 record['ids']['tvdb_series'] = series['TVDB2'].split('/')[1]
+    # EIDR: the file's own tag (EIDR, or the MeedyaMeta name another app may have written) wins over the stored record (D-623).
+    stated = tags.get('EIDR') or tags.get('MEEDYAMETA:EIDRID')
+    if stated:
+        record.setdefault('ids', {})['eidr'] = stated
     # Return the record.
     return record
 
@@ -2813,6 +2824,9 @@ def write_matroska(path, record, workspace, tools, *, track_names=None, track_pr
     if ids.get('imdb'):
         # Add it as plain text.
         fields.append(('IMDB', str(ids['imdb'])))
+    # EIDR has no name in the Matroska specification; plain EIDR at item level, like IMDB (D-623).
+    if ids.get('eidr'):
+        fields.append(('EIDR', str(ids['eidr'])))
     # For a movie, a known TMDB ID is written in the form movie/NUMBER.
     if not episode and ids.get('tmdb'):
         # Add it.
@@ -2900,6 +2914,9 @@ def write_matroska(path, record, workspace, tools, *, track_names=None, track_pr
             if resolution:
                 # Add its name.
                 managed.add(MKV_VIDEO_QUALITY_TAG)
+            # One EIDR name only: ours is EIDR, and a cleared number removes both spellings (D-623).
+            if 'eidr' in ids:
+                managed.update({'EIDR', 'MEEDYAMETA:EIDRID'})
             # But never remove names that were left unchanged.
             managed -= kept_names
         # Walk the simple tags of this block.
@@ -3165,7 +3182,7 @@ def from_embedded(path, probe=None, matroska_extract=None):
     # Make sure an 'ids' dict exists.
     record.setdefault('ids', {})
     # Provider IDs saved as freeform tags.
-    for provider, key in [('imdb', 'IMDbId'), ('tmdb', 'TMDbId')]:
+    for provider, key in [(p, k + 'Id') for p, k in CATALOGUE_ID_TAGS]:
         # The tag value.
         current = tags.get('MeedyaMeta:' + key)
         # If present.
@@ -4862,7 +4879,7 @@ def nfo(record):
     # The first known provider in this priority order is marked as the default id (next() with a None fallback when none exist).
     preferred = next((p for p in ('tmdb', 'imdb', 'tvdb') if ids.get(p)), None)
     # One <uniqueid> element per known provider.
-    for provider in ('tmdb', 'imdb', 'tvdb'):
+    for provider in ('tmdb', 'imdb', 'tvdb', 'eidr'):
         # Skip providers with no id.
         if ids.get(provider):
             # default="true" on exactly one id tells the media server which id to trust first; lower-case because XML wants true/false.
@@ -6022,6 +6039,9 @@ def _package(source, output, record, probe, artwork=None, preview=None, faststar
             if (tags.get(b'hdvd') != video_quality_code(record, resolution)
                     or ('title' in edited_fields and tags.get(b'\xa9nam') != record['title'])):
                 # Plain sentence for the person.
+                raise ValueError('Apple tag or cover readback failed.')
+            # A new or cleared EIDR must read back as asked (D-623).
+            if 'eidr' in record.get('ids', {}) and tags.get('MeedyaMeta:EIDRId', '') != record['ids']['eidr']:
                 raise ValueError('Apple tag or cover readback failed.')
             # Compare the cover pictures of the source and the result with the chosen cover.
             verify_cover_pictures(source, target, chosen_cover, dropped_front=replacing or removing)

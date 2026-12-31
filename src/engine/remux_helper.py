@@ -122,6 +122,8 @@ import chapter_suggest
 import chapter_save
 # The disc readers and the disc saving steps (stage 4 of the disc plan, D-480); the join reads only copies made by disc_save.
 import disc_bluray
+# eidr: EIDR checks and the Wikidata lookup (D-623).
+import eidr
 import disc_common
 import disc_dvd
 import disc_save
@@ -41736,11 +41738,14 @@ def prepare_meedyameta_edits(source, record, document, changes, state, matroska_
     if custom['matroska']:
         keys, native = state[0], state[1]
         edit['uids'] = {index: native[keys[str(index)]]['properties']['uid'] for index in edit['tracks']}
-    for key, provider in (('IMDbId', 'imdb'), ('TMDbId', 'tmdb')):
+    for key, provider in (('IMDbId', 'imdb'), ('TMDbId', 'tmdb'), ('EIDRId', 'eidr')):
         if key in fields:
             ids = record.setdefault('ids', {})
             if fields[key]:
                 ids[provider] = fields[key]
+            elif provider == 'eidr':
+                # Kept as an empty value, which tells the writers to remove the tag (D-623).
+                ids[provider] = ''
             else:
                 ids.pop(provider, None)
     for line in meedyameta_fields.summary(rows, document['tracks'], fields, marks):
@@ -42250,7 +42255,8 @@ def run_lookup_tag_job(text, batch=True):
 #   --catalog-save JOB         (Run Log lines + MEEDYA_SAVED) writes the tagged package from all the answers at once
 
 # The ids a person may type, with the full pattern each must match (the same as enter_catalog_id asks for today).
-CATALOG_TYPED_IDS = {'movie': (('tmdb', r'[0-9]+'), ('imdb', r'tt[0-9]+')), 'episode': (('tvdb', r'[0-9]+'),)}
+CATALOG_TYPED_IDS = {'movie': (('tmdb', r'[0-9]+'), ('imdb', r'tt[0-9]+'), ('eidr', eidr.TYPED_PATTERN)),
+                     'episode': (('tvdb', r'[0-9]+'), ('eidr', eidr.TYPED_PATTERN))}
 # The most match candidates shown for one catalog, as in the old list.
 CATALOG_CANDIDATE_LIMIT = QUESTION_OPTION_LIMIT
 # The longest side of a preview picture handed to the app, in pixels.
@@ -42723,6 +42729,12 @@ def run_catalog_save(text, batch=True):
                 raise ValueError(f'A {name.upper()} ID is not used for this kind of file.')
             if not isinstance(value, str) or (value.strip() and not re.fullmatch(patterns[name], value.strip())):
                 raise ValueError(f'Unexpected {name.upper()} ID.')
+        # A typed EIDR also needs a correct check character, and is stored in its one form (D-623).
+        typed_eidr = str(typed.get('eidr') or '').strip()
+        if typed_eidr:
+            typed = dict(typed, eidr=eidr.normalise(typed_eidr))
+            if not typed['eidr']:
+                raise ValueError('Unexpected EIDR ID: one letter or digit is wrong.')
         # The FLAC answer is checked against the same rules as the question.
         transform = None
         if job.get('remove_flac') is True:

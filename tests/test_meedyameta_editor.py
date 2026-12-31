@@ -103,13 +103,15 @@ class RoundTrips(unittest.TestCase):
         self.assertEqual(len(marks), audio)
         first = marks[0]['id']
         saved = self.save(source, document, tracks={first: 'binaural'}, file={
-            'IsAI': '1', 'AIEnhanceDetail': 'tool x', 'PlaybackStartMs': '0:00:00.200', 'IMDbId': 'tt1234567'})
+            'IsAI': '1', 'AIEnhanceDetail': 'tool x', 'PlaybackStartMs': '0:00:00.200', 'IMDbId': 'tt1234567',
+            'EIDRId': '10.5240/7791-8534-2c23-9030-8610-5'})
         again = inspect(saved)
         self.assertEqual(rows(again)['IsAI']['value'], '1')
         self.assertEqual(rows(again)['AIEnhanceDetail']['value'], 'tool x')
         self.assertEqual(rows(again)['PlaybackStartMs']['value'], '00:00:00.200')
         self.assertEqual(rows(again)['PlaybackStart']['value'], '00:00:00.200')
         self.assertEqual(rows(again)['IMDbId']['value'], 'tt1234567')
+        self.assertEqual(rows(again)['EIDRId']['value'], '10.5240/7791-8534-2C23-9030-8610-5')
         found = {track['id']: track['mark']['value'] for track in again['tracks'] if 'mark' in track}
         self.assertEqual(found[first], 'binaural')
         self.assertEqual([value for key, value in found.items() if key != first], ['none'] * (audio - 1))
@@ -121,9 +123,9 @@ class RoundTrips(unittest.TestCase):
         self.assertEqual(kinds, [True] + [False] * (audio - 1))
         # Empty means removed; the mark changes to another one.
         cleared = self.save(saved, again, tracks={first: 'headphone'},
-                            file={'IsAI': '', 'PlaybackStartMs': '', 'IMDbId': ''})
+                            file={'IsAI': '', 'PlaybackStartMs': '', 'IMDbId': '', 'EIDRId': ''})
         last = inspect(cleared)
-        for key in ('IsAI', 'PlaybackStartMs', 'IMDbId'):
+        for key in ('IsAI', 'PlaybackStartMs', 'IMDbId', 'EIDRId'):
             self.assertEqual(rows(last)[key]['value'], '', key)
         self.assertNotIn('PlaybackStart', rows(last))
         self.assertEqual(rows(last)['AIEnhanceDetail']['value'], 'tool x')
@@ -131,7 +133,7 @@ class RoundTrips(unittest.TestCase):
         self.assertTrue(self.has_foreign(cleared))
         held = worker.read_meedyameta(cleared, worker.probe(cleared),
                                       worker.matroska_package_tools() if cleared.suffix == '.mkv' else None)
-        for key in ('isai', 'is_ai', 'imdbid', 'playbackstartms', 'playbackstart'):
+        for key in ('isai', 'is_ai', 'imdbid', 'eidrid', 'eidr', 'playbackstartms', 'playbackstart'):
             self.assertNotIn(key, held['file'])
         none = self.save(cleared, last, tracks={first: 'none'})
         self.assertEqual([t['mark']['value'] for t in inspect(none)['tracks'] if 'mark' in t], ['none'] * audio)
