@@ -7905,7 +7905,7 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
           audio_reencode=None, iamf_in_movie=None, make_chapter_pictures=True, picture_source=None,
           hide_bars_record=None, afd_record=None, afd_wanted=False, hide_bars_skipped=False, held_pictures=None, held_pictures_sidecar=False,
           subtitles_stay_in_folder=False, subtitle_destination=None, package_publishes=False, approved_layouts=None,
-          deep_pcm='compress', original_leaves=False):
+          deep_pcm='compress', original_leaves=False, decode_delay=None):
     # Replacing the source in place: check it is still the same file.
     if replace_revision is not None:
         # Make the source a Path so the checks below can use its methods.
@@ -9748,6 +9748,20 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
                 elif stream.get('codec_name') == 'h264':
                     # Add the H.264 setup-data removal filter.
                     command.extend((f'-bsf:{stream["index"]}', H264_SETUP_REMOVAL))
+        # A join whose later clips store pictures out of order: MKV states only the first clip's reordering, so the decode
+        # times FFmpeg works out are wrong. They are rebuilt from the picture lengths, early by decode_delay seconds;
+        # pictures and their show times are not changed (#791). Put after any filter already named for the video.
+        if decode_delay:
+            for stream in expected['streams']:
+                if is_motion_video(stream):
+                    option = f'-bsf:{stream["index"]}'
+                    times = f'setts=dts=if(N\\,PREV_OUTDTS+PREV_OUTDURATION\\,DTS-{float(decode_delay):.6f}/TB)'
+                    if option in command:
+                        at = command.index(option) + 1
+                        command[at] = f'{command[at]},{times}'
+                    else:
+                        command.extend((option, times))
+                    break
         # The IAMF sound inside the movie (D-309, #345): cut from input 0, written LAST, never the default, and described in
         # the expected list by placeholders that are replaced by the written streams once the file has been read back and the
         # IAMF checks have passed.
@@ -39943,6 +39957,19 @@ def keep_section_shapes(output, parts, movies, work, extension):
     return output
 
 
+# How early the decode times of a joined file must start, or None when FFmpeg can work them out itself: that is when no
+# later clip stores its pictures further out of order than the first one does, which is all a joined MKV states. Eight
+# picture pairs' worth is more than HEVC or H.264 reorders in practice; check_section_times decides whether it was right.
+def join_decode_delay(parts):
+    depths, longest = [], 0.0
+    for part in parts:
+        video = next(track for track in probe(part)['streams'] if is_motion_video(track))
+        depths.append(int(video.get('has_b_frames') or 0))
+        times = [float(when) for when, _ in video_packet_times(part, video['index'])]
+        longest = max([longest, *(b - a for a, b in zip(times, times[1:]))])
+    return 8 * longest if depths and max(depths) > depths[0] else None
+
+
 # Inside each section, every picture must follow the one before it after the same time as in its own clip. A join whose
 # first clip stores its pictures in order and whose later one does not can be written into MP4 with squeezed times,
 # which the packet checks of the step before do not see. 2 ms allows for the millisecond times of the staged MKV. The
@@ -40576,7 +40603,7 @@ def run_join_job(job, nested=False, staged=False, batch=False):
                         # The sound stays PCM here: the join lines it up to the exact sample, which ALAC and FLAC cannot do in MP4 and
                         # MOV. The finished sound is stored as ALAC or FLAC in the last step below (D-603).
                         remux(output, exported, progress, apple_hevc=True, make_chapter_pictures=False, remove_added_setup=remove_setup,
-                              deep_pcm='keep',
+                              deep_pcm='keep', decode_delay=join_decode_delay(staged),
                               remove_added_sei=remove_setup and not own_sei, sound_placed_later=sound_led,
                               stream_hdr=False if hdr_skip else None, approved_layouts=join_stated_layouts(movies[0], extension),
                               update_progress=lambda fraction: job_progress.inner(fraction) or print(

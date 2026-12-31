@@ -246,16 +246,21 @@ class DifferentSetupData(JoinCase):
                     self.assertNotIn('differ in picture shape', log)
 
     @unittest.skipUnless(HEVC_HARDWARE, "Apple's HEVC encoder is needed")
-    def test_times_that_cannot_be_kept_are_refused(self):
-        """Pictures stored in order first, reordered ones second: nothing with squeezed times is published."""
+    def test_pictures_stored_in_order_first_and_reordered_second(self):
+        """The joined MKV states the first clip's reordering, so the decode times are rebuilt for MP4 and MOV."""
         hardware = clip(self.folder / 'hw_first.mp4', 25, 2)
         for extension in ('mp4', 'mov'):
-            output = self.folder / f'hx.{extension}'
-            done = self.worker('--join', {'sources': [str(hardware), str(self.fast)], 'destination': str(output)})
-            if done.returncode:
-                self.assertFalse(output.exists())
-            else:
+            with self.subTest(extension):
+                output, _ = self.join(f'hx.{extension}', (hardware, self.fast))
                 self.assert_exact(output, (hardware, self.fast))
+                # No picture is asked for before it has been decoded.
+                self.assertEqual([p for p in packets(output) if float(p['dts_time']) > float(p['pts_time']) + 1e-6], [])
+                slow = clip(self.folder / 'hw_fast.mp4', 50, 2)
+                # The same two at ONE rate still do not join (the sound and pictures overlap at the join): nothing is written.
+                same = self.folder / f'same.{extension}'
+                done = self.worker('--join', {'sources': [str(slow), str(self.fast)], 'destination': str(same)})
+                self.assertNotEqual(done.returncode, 0)
+                self.assertFalse(same.exists())
 
     def test_mkv_still_refuses(self):
         output = self.folder / 'no.mkv'
