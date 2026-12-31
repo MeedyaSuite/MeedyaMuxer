@@ -623,3 +623,4 @@ machine-detectable:
 | [D-622](622-a-switch-controls-the-nfo-file-and-it-is-on-by-default.md) | 2026-12-31 | A switch controls the .nfo file, and it is on by default | in force |
 | [D-623](623-eidr-is-typed-or-looked-up-free-in-wikidata-and-saved-in-the-file-and-nfo.md) | 2026-12-31 | EIDR is typed or looked up free in Wikidata, and saved in the file and .nfo | in force |
 | [D-624](624-eidr-details-tag-names-when-wikidata-is-asked-and-when-a-number-is-taken.md) | 2026-12-31 | EIDR details: tag names, when Wikidata is asked, and when a number is taken (settled from principles) | in force |
+| [D-625](625-meedyadl-keeps-an-eidr-that-is-already-there-and-does-not-look-one-up.md) | 2026-12-31 | MeedyaDL keeps an EIDR that is already there and does not look one up | in force |
