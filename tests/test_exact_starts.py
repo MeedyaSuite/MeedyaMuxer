@@ -535,7 +535,9 @@ class JoinCheckStartTests(unittest.TestCase):
         # Every read must have limited itself to an interval.
         self.assertTrue(all('-read_intervals' in command for command in reads), reads)
         # The interval of each read for the given source.
-        return [command[command.index('-read_intervals') + 1] for command in reads if command[-1] == str(source)]
+        # The frame rate notice (#791) reads the first four seconds of every clip; it is not part of looking for a start.
+        return [interval for command in reads if command[-1] == str(source)
+                for interval in [command[command.index('-read_intervals') + 1]] if interval != '%+4']
 
     # Scenario: a start at 71.5 s of the 100 s clip. Failure means the check reads far more than the window around it.
     def test_only_the_window_around_each_start_is_read(self):

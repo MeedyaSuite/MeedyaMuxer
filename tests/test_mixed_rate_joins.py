@@ -325,5 +325,78 @@ class ProResFromMov(JoinCase):
         self.assertFalse(output.exists())
 
 
+X265_PLAIN = ('-c:v', 'libx265', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p10le', '-tag:v', 'hvc1')
+
+
+def x265(parameters=''):
+    return (*X265_PLAIN, '-x265-params', 'log-level=error' + (':' + parameters if parameters else ''))
+
+
+MASTERING = 'master-display=G(13250,34500)B(7500,3000)R(34000,16000)WP(15635,16450)L({},1)'
+
+
+@unittest.skipUnless(media.FFMPEG and MKVMERGE and X265_HERE, 'FFmpeg, mkvmerge and x265 are needed')
+class ReviewFindings(JoinCase):
+    """Round 1 review of #791: each of these published a file before, and must now write nothing."""
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls.one = clip(cls.folder / 'one.mp4', 25, 1, x265('bframes=0'))
+        cls.two = clip(cls.folder / 'two.mp4', 50, 1, x265('bframes=0'))
+
+    def refused(self, sources, name, words, **job):
+        output = self.folder / name
+        done = self.worker('--join', {'sources': [str(s) for s in sources], 'destination': str(output), **job})
+        said = done.stdout + done.stderr
+        self.assertNotEqual(done.returncode, 0, said[-3000:])
+        self.assertFalse(output.exists())
+        self.assertIn(words, said)
+
+    def test_a_file_with_two_picture_descriptions_is_not_joined_or_trimmed(self):
+        made, _ = self.join('made.mp4', (self.one, self.two))
+        for extension in ('mkv', 'mp4'):
+            self.refused((self.one, made), f'again.{extension}', 'separate picture descriptions')
+            self.refused((made,), f'cut.{extension}', 'separate picture descriptions', trims=[{'start': '0.4', 'end': '1.4'}])
+            output = self.folder / f'trim.{extension}'
+            done = self.worker('--job', {'source': str(made), 'destination': str(output), 'subtitles': True, 'aac': False,
+                                         'titles': '', 'package': False, 'trim': {'start': '0.4', 'end': '1.4'}})
+            self.assertNotEqual(done.returncode, 0, done.stdout[-3000:])
+            self.assertFalse(output.exists())
+            self.assertIn('separate picture descriptions', done.stdout + done.stderr)
+
+    def test_a_decoder_helper_that_fails_publishes_nothing(self):
+        helper = self.folder / 'helper'
+        helper.write_text('#!/bin/sh\necho "Video could not be decoded." >&2\nexit 1\n')
+        helper.chmod(0o755)
+        before = self.environment.get('MEEDYA_APPLE_DECODE')
+        self.environment['MEEDYA_APPLE_DECODE'] = str(helper)
+        try:
+            self.refused((self.one, self.two), 'unread.mp4', 'could not read')
+        finally:
+            self.environment.pop('MEEDYA_APPLE_DECODE') if before is None else None
+
+    def test_hdr_details_are_compared_when_shapes_differ_too(self):
+        first = clip(self.folder / 'h1.mp4', 25, 1, x265(MASTERING.format(10000000)))
+        brighter = clip(self.folder / 'h2.mp4', 25, 1, x265(MASTERING.format(40000000)))
+        wide = clip(self.folder / 'h3.mp4', 25, 1, x265(MASTERING.format(10000000)), extra=('-aspect', '2:1'))
+        self.refused((first, brighter, wide), 'hdr3.mp4', 'different HDR details')
+
+    def test_interlaced_and_progressive_hevc_are_not_joined(self):
+        laced = clip(self.folder / 'i.mp4', 25, 1, (*x265('interlace=tff'), '-vf', 'setfield=tff'))
+        for name, sources in (('pi', (self.one, laced)), ('ip', (laced, self.one))):
+            self.refused(sources, f'{name}.mp4', 'interlaced')
+
+    def test_prores_field_order_must_agree(self):
+        pcm = ('-c:a', 'pcm_s24le')
+        standard = ('-c:v', 'prores_ks', '-profile:v', '2', '-pix_fmt', 'yuv422p10le')
+        flat = clip(self.folder / 'p.mov', 25, 1, standard, pcm)
+        top = clip(self.folder / 't.mov', 25, 1, (*standard, '-flags', '+ildct', '-vf', 'setfield=tff'), pcm)
+        bottom = clip(self.folder / 'b.mov', 25, 1, (*standard, '-flags', '+ildct', '-vf', 'setfield=bff'), pcm)
+        for name, sources in (('pt', (flat, top)), ('tp', (top, flat)), ('tb', (top, bottom))):
+            self.refused(sources, f'{name}.mov', 'interlaced', acceptDetailLoss=True)
+        self.join('tt.mov', (top, clip(self.folder / 't2.mov', 25, 1, (*standard, '-flags', '+ildct', '-vf', 'setfield=tff'), pcm)),
+                  acceptDetailLoss=True)
+
+
 if __name__ == '__main__':
     unittest.main()

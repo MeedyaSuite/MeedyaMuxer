@@ -54,6 +54,33 @@ class DeclaredShape(unittest.TestCase):
                              [(p['pts_time'], p['size']) for p in packets(self.source, stream)])
         self.assertEqual(self.source.read_bytes(), original)
 
+    def details(self, path):
+        """What MKVToolNix sees, apart from identifiers that every copy gets afresh and the shape itself."""
+        found = json.loads(run(base.MKVMERGE, '-J', path).stdout)
+        tracks = [{k: v for k, v in t['properties'].items() if k not in ('codec_private_data', 'codec_private_length',
+                                                                          'display_dimensions')} for t in found['tracks']]
+        extract = shutil.which('mkvextract')
+        return (tracks, found['container']['properties'].get('title'), run(extract, path, 'chapters', '-').stdout,
+                run(extract, path, 'tags', '-').stdout)
+
+    def test_every_container_detail_is_kept(self):
+        subtitles, chapters, rich = self.folder / 's.srt', self.folder / 'c.xml', self.folder / 'rich.mkv'
+        subtitles.write_text('1\n00:00:00,500 --> 00:00:01,000\nHello\n\n', encoding='utf-8')
+        chapters.write_text(
+            '<?xml version="1.0"?><Chapters><EditionEntry><EditionUID>111</EditionUID><ChapterAtom><ChapterUID>1001</ChapterUID>'
+            '<ChapterTimeStart>00:00:00.000</ChapterTimeStart><ChapterDisplay><ChapterString>One</ChapterString>'
+            '<ChapterLanguage>eng</ChapterLanguage></ChapterDisplay><ChapterDisplay><ChapterString>Un</ChapterString>'
+            '<ChapterLanguage>fre</ChapterLanguage></ChapterDisplay><ChapterAtom><ChapterUID>1002</ChapterUID>'
+            '<ChapterTimeStart>00:00:01.000</ChapterTimeStart><ChapterDisplay><ChapterString>Sub</ChapterString>'
+            '<ChapterLanguage>eng</ChapterLanguage></ChapterDisplay></ChapterAtom></ChapterAtom></EditionEntry></Chapters>')
+        run(base.MKVMERGE, '-q', '-o', rich, '--title', 'My film', '--chapters', chapters, '--language', '1:en-GB',
+            self.source, '--language', '0:zh-Hant', '--track-enabled-flag', '0:0', subtitles)
+        plain, wide = self.folder / 'rich-plain.mkv', self.folder / 'rich-wide.mkv'
+        self.assertEqual(self.remux(rich, plain).returncode, 0)
+        done = self.remux(rich, wide, declaredShape='16:9')
+        self.assertEqual(done.returncode, 0, done.stdout[-3000:] + done.stderr[-2000:])
+        self.assertEqual(self.details(wide), self.details(plain))
+
     def test_refused_outside_its_limits(self):
         h264 = self.folder / 'h264.mkv'
         run(media.FFMPEG, '-v', 'error', '-nostdin', '-y', '-f', 'lavfi', '-i', 'testsrc2=s=640x360:r=25:d=1', '-c:v', 'libx264',

@@ -5762,6 +5762,26 @@ def picture_descriptions_in(path):
     return max(found) if found else None
 
 
+# Whether the picture descriptions of a video track state different sizes or pixel shapes (pasp). True when it cannot
+# be read, which keeps the shape wording.
+def descriptions_differ_in_shape(path):
+    try:
+        with open(path, 'rb') as file:
+            movie = library.mp4_movie_index(file)[2]
+        for number in range(sum(1 for kind, _ in movie if kind == b'trak')):
+            track = picture_shapes._track_of(movie, number)[1]
+            if dict(library.atoms(dict(track)[b'mdia'])).get(b'hdlr', b'')[8:12] != b'vide':
+                continue
+            entries = picture_shapes.sample_table(picture_shapes._tables(track)[1])[3]
+            # A picture description: width and height at bytes 24 to 28, its own boxes from byte 78.
+            if len({(entry[24:28], dict(library.atoms(entry[78:])).get(b'pasp')) for _, entry in entries}) > 1:
+                return True
+        return False
+    except Exception:
+        LOG.info('Picture descriptions of %s could not be compared.', path, exc_info=True)
+        return True
+
+
 # Returns a note for the user when the file holds several picture descriptions, or None.
 def several_descriptions_note(path):
     # The count (or None).
@@ -5776,15 +5796,29 @@ def several_descriptions_note(path):
             'that follows them. The pictures themselves are unchanged. Keep the original file if you need each shape.')
 
 
+# Raises ValueError when an MP4 or MOV that is to be joined or trimmed holds several picture descriptions: the join and
+# the cut read only the first one, so the parts that use another would not decode (#791). `movie` is the file's probe.
+def refuse_descriptions_to_cut(name, path, movie):
+    found = (same_container(movie, '.mp4') or same_container(movie, '.mov')) and picture_descriptions_in(path)
+    if found:
+        raise ValueError(f'{name} holds {found} separate picture descriptions (different picture settings in different '
+                         'parts). Joining or trimming it would keep only one of them, so parts of it would not play. Use '
+                         'the original files it was made from instead. Nothing was saved.')
+
+
 # Raises ValueError (message for the user) when found is truthy: the file holds several picture descriptions and the
 # output is MP4 or MOV (#215; D-110).
-def refuse_several_descriptions(name, found, extension):
+def refuse_several_descriptions(name, found, extension, path=None):
     """MP4 and MOV output of a file whose video holds several picture descriptions (R19-A S3). FFmpeg
     writes the first description only, and Apple players then show every picture in the LAST shape, yet the file
     reads as saved and checked. Refused until each description is carried across (#215; D-110)."""
     # Only refuse when descriptions were counted.
     if found:
         # Message names the file, the count, and the safe options (MKV or keeping the original).
+        if path is not None and not descriptions_differ_in_shape(path):
+            raise ValueError(f'{name} holds {found} separate picture descriptions (different picture settings in different '
+                             f'parts). Saving it again as {extension[1:].upper()} would keep only one of them for every part. '
+                             'Keep the original file. Nothing was saved.')
         raise ValueError(f'{name} holds {found} picture shapes as separate descriptions. Saving it again as '
                          f'{extension[1:].upper()} would show every part in the last shape. Save it as MKV, or keep the '
                          'original file.')
@@ -6705,8 +6739,6 @@ def stated_hdr_details(path, index):
 # Clips that differ only in setup data are kept in one MP4 or MOV only when they state the same HDR details: a section's
 # own description takes the first one's HDR boxes (#791, D-629).
 def refuse_unequal_hdr_details(sources, movies):
-    if len(picture_shapes_stated(movies)) > 1:
-        return
     details = []
     for source, movie in zip(sources, movies):
         video = [track for track in movie['streams'] if is_motion_video(track)]
@@ -6716,6 +6748,35 @@ def refuse_unequal_hdr_details(sources, movies):
     if any(other != details[0] for other in details[1:]):
         raise ValueError('These clips carry different HDR details in their setup data, which one video track cannot '
                          'keep for each of them. Re-encode them with the same settings first. Nothing was joined.')
+
+
+# How the first picture of a video track is scanned: progressive, or which field comes first.
+def picture_scan(path, index):
+    done = subprocess.run((tool('ffprobe'), '-v', 'error', '-select_streams', str(index), '-read_intervals', '%+#1',
+                           '-show_frames', '-show_entries', 'frame=interlaced_frame,top_field_first', '-of', 'json', str(path)),
+                          capture_output=True, text=True)
+    frames = json.loads(done.stdout or '{}').get('frames', []) if not done.returncode else []
+    if not frames:
+        raise ValueError('Whether a clip is interlaced could not be read. Nothing was joined.')
+    if not frames[0].get('interlaced_frame'):
+        return 'progressive'
+    return 'top field first' if frames[0].get('top_field_first') else 'bottom field first'
+
+
+# One video track is labelled with one scan. ProRes clips are always compared; HEVC clips when their setup data differs
+# and each section gets its own description in MP4 or MOV (#791, D-629).
+def refuse_unequal_scan(sources, movies, extension):
+    videos = [next((track for track in movie['streams'] if is_motion_video(track)), None) for movie in movies]
+    if len(videos) < 2 or any(video is None for video in videos):
+        return
+    codecs = {video.get('codec_name') for video in videos}
+    if not (codecs == {'prores'} or codecs == {'hevc'} and extension in QUICKTIME_EXTENSIONS
+            and len({video.get('extradata_hash') for video in videos}) > 1):
+        return
+    if len({picture_scan(source, video['index']) for source, video in zip(sources, videos)}) > 1:
+        raise ValueError('Some of these clips are interlaced and some are not, or their fields are in a different order, '
+                         'and one video track can state only one of these. Convert them to the same kind first. Nothing '
+                         'was joined.')
 
 
 SHAPE_JOIN_INFORMATION = ('These clips differ in picture shape. MP4 and MOV keep each shape, so each clip is shown in '
@@ -8008,7 +8069,7 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
     if extension in QUICKTIME_EXTENSIONS and not SHAPE_JOIN and (
             same_container(before, '.mp4') or same_container(before, '.mov')):
         # Refuse it (D-110).
-        refuse_several_descriptions(source.name, picture_descriptions_in(source), extension)
+        refuse_several_descriptions(source.name, picture_descriptions_in(source), extension, source)
     # Plain chapter list, set below.
     plain_chapters = None
     # With edited chapters the person has already been shown what the format leaves out, and the source's chapters are
@@ -24772,6 +24833,8 @@ def cut_for_trim(job, source, movie, destination, extension, conversion):
     # Ask the trim rules whether this trim is allowed; the function gives a list of reasons it is not.
     reasons = remux_trim.refusals(job, extension, movie, source.suffix.lower(), source.suffix.lower() in VIDEO_INPUTS,
                                   source.suffix.lower() in VIDEO_INPUTS and needs_whole_copy(source, movie))
+    # A file with several picture descriptions would keep only the first (#791).
+    refuse_descriptions_to_cut(source.name, source, movie)
     # Any reason refuses the trim.
     if reasons:
         # Join the reasons into one message.
@@ -24977,6 +25040,43 @@ def shape_bytes_only(before, after):
     return same
 
 
+# What MKVToolNix sees in an MKV: the properties of the file and of each track, the attachments, chapters and tags.
+# Identifiers that every new copy gets afresh are left out, as are the two places the shape itself is written.
+def mkvtoolnix_view(path, folder):
+    found = json.loads(run(tool('mkvmerge'), '-J', str(path)))
+    container = {key: value for key, value in found['container']['properties'].items()
+                 if key not in ('segment_uid', 'muxing_application', 'writing_application', 'date_utc', 'date_local')}
+    tracks = [(track['type'], track['codec'], {key: value for key, value in track['properties'].items()
+               if track['type'] != 'video' or key not in ('codec_private_data', 'codec_private_length', 'display_dimensions')})
+              for track in found['tracks']]
+    attachments = [(item.get('file_name'), item.get('content_type'), item.get('description'), item.get('size'))
+                   for item in found.get('attachments', [])]
+    texts = {}
+    for kind in ('chapters', 'tags'):
+        target = Path(folder) / f'{path.name}.{kind}.xml'
+        run(tool('mkvextract'), str(path), kind, str(target))
+        texts[kind] = target.read_text(encoding='utf-8') if target.is_file() and target.stat().st_size else ''
+    return container, tracks, attachments, texts
+
+
+# FFmpeg's copy drops or renames details it does not know. Put the source's title, track identifiers, BCP 47 languages,
+# enabled marks, chapters and tags back into the new copy.
+def restore_mkvtoolnix_view(source, revised, folder):
+    container, tracks, _, texts = mkvtoolnix_view(source, folder)
+    if len(json.loads(run(tool('mkvmerge'), '-J', str(revised)))['tracks']) != len(tracks):
+        raise ValueError('Declaring the shape would have changed more than the shape, so no copy was saved.')
+    edits = ['--edit', 'info', *(('--set', f'title={container["title"]}') if container.get('title') else ('--delete', 'title'))]
+    for number, (_, _, properties) in enumerate(tracks, 1):
+        edits += ['--edit', f'track:{number}', '--set', f'track-uid={properties["uid"]}',
+                  '--set', f'flag-enabled={int(properties.get("enabled_track", True))}']
+        if properties.get('language_ietf'):
+            edits += ['--set', f'language-ietf={properties["language_ietf"]}']
+    for kind, option in (('chapters', ('--chapters',)), ('tags', ('--tags',))):
+        target = str(Path(folder) / f'{source.name}.{kind}.xml') if texts[kind] else ''
+        edits += [*option, target if kind == 'chapters' else f'all:{target}']
+    run(tool('mkvpropedit'), str(revised), *edits)
+
+
 # Writes the declared shape into both places a player reads: the video's own headers and the container. Pictures, sound,
 # times, chapters, tags and attachments are checked unchanged; otherwise the file is not replaced.
 def declare_picture_shape(path, shape, report):
@@ -24985,11 +25085,14 @@ def declare_picture_shape(path, shape, report):
         run(tool('ffmpeg'), '-v', 'error', '-nostdin', '-n', '-i', str(path), '-map', '0', '-copy_unknown', '-c', 'copy',
             '-map_metadata', '0', '-map_chapters', '0', '-avoid_negative_ts', 'disabled', '-bsf:v:0',
             f'mpeg2_metadata=display_aspect_ratio={shape.replace(":", "/")}', '-aspect:v:0', shape, str(revised))
-        video = next(track for track in probe(revised)['streams'] if is_motion_video(track))
-        if video.get('display_aspect_ratio') != shape:
-            raise ValueError(f'The copy does not state {shape}. Nothing was saved.')
-        if declared_shape_facts(path) != declared_shape_facts(revised) or not shape_bytes_only(path, revised):
-            raise ValueError('Declaring the shape would have changed more than the shape, so no copy was saved.')
+        with tempfile.TemporaryDirectory(dir=path.parent, prefix='.meedya-shape-') as folder:
+            restore_mkvtoolnix_view(path, revised, folder)
+            video = next(track for track in probe(revised)['streams'] if is_motion_video(track))
+            if video.get('display_aspect_ratio') != shape:
+                raise ValueError(f'The copy does not state {shape}. Nothing was saved.')
+            if (mkvtoolnix_view(path, folder) != mkvtoolnix_view(revised, folder)
+                    or declared_shape_facts(path) != declared_shape_facts(revised) or not shape_bytes_only(path, revised)):
+                raise ValueError('Declaring the shape would have changed more than the shape, so no copy was saved.')
         os.replace(revised, path)
         report(f'The picture shape is now stated as {shape}, as you chose. Pictures, sound and timing are unchanged and '
                'checked.')
@@ -32797,7 +32900,7 @@ def align_join_tracks(source, movie, baseline, quiet=False):
             # A readable list of the fields that differ between the wanted and the closest signature.
             differences = ', '.join(
                 'setup data (the codec\'s own settings at the start of the track, which can carry HDR10 or encoder '
-                f'messages) differs ({join_setup_words(value, closest[field])}), though the picture size and shape are the same'
+                f'messages) differs{join_setup_words(value, closest[field]).removeprefix("codec setup data")}, though the picture size and shape are the same'
                 if field == 'extradata_hash'
                 else f'{field.replace("_", " ")} ({value} → {closest[field]})'
                 for field, value in expected.items() if closest[field] != value)
@@ -37029,6 +37132,11 @@ def join_blockers(job, sources, trims, extension, trimming=False, facts_out=None
             # Add it.
             problems.append(join_blocker(error, extension, error=error))
 
+    # A source that already holds several picture descriptions would lose all but the first (#791).
+    for source, movie in zip(sources, movies):
+        meet(lambda: refuse_descriptions_to_cut(source.name, source, movie))
+    # Interlaced and progressive clips, or the two field orders, cannot share one video track (#791).
+    meet(lambda: refuse_unequal_scan(sources, movies, extension))
     # MP2 sound cannot go into MP4.
     meet(lambda: refuse_sound_mp4_cannot_hold(sources, movies, extension, job))
     # Clips whose HDR kinds conflict (D-097).
@@ -39346,8 +39454,8 @@ def no_recompressed_hevc_start_across_shapes(sources, movies, methods, choices):
         # Change this section's method in place (lead-in, or keyframe when no lead-in exists).
         now = give_way(methods, choices, number)
         # Add the notice, wording the new method.
-        said.append(f'Clip {number + 1} ({source.name}): a re-compressed start is not used when clips differ in picture '
-                    'shape, because a player can then show the next clip in the wrong shape. It starts '
+        said.append(f'Clip {number + 1} ({source.name}): a re-compressed start is not used when the joined file keeps a separate '
+                    'picture description for different clips, because a player can then show the next clip wrongly. It starts '
                     + ('with a hidden lead-in' if now == exact_starts.LEAD_IN else 'at its keyframe') + ' instead.')
     # Return the notices (empty when nothing changed).
     return said
@@ -40105,6 +40213,7 @@ DUPLICATE_PICTURE_NUMBER = 'Duplicate POC'
 
 
 # How many pictures Apple's decoder shows for a file, or None where this copy of the app has no decoder helper.
+# A helper that is there and fails raises ValueError: a file it cannot read is never published.
 def apple_picture_count(output, most):
     # Apple's decoder helper, or None when the app has none.
     helper = lead_in_checks.apple_helper()
@@ -40116,12 +40225,11 @@ def apple_picture_count(output, most):
     try:
         # apple_pictures returns the list of pictures Apple's decoder showed; the length is the count.
         return len(lead_in_checks.apple_pictures(helper, str(output), 0, most + 1))
-    # The helper failed.
-    except lead_in_checks.CheckFailed:
+    # The helper failed, or gave an answer that cannot be read.
+    except (lead_in_checks.CheckFailed, OSError, ValueError) as error:
         # Log the traceback.
         LOG.warning('Apple\'s decoder could not count the pictures.', exc_info=True)
-        # Return None: the count is unknown because the helper failed.
-        return None
+        raise ValueError(f'Apple\'s decoder could not read the joined file ({str(error).rstrip(".")}). Nothing was joined.') from error
 
 
 # Inputs: the joined file path. Output: None. Raises ValueError when FFmpeg reports damage or a repeated picture-order
