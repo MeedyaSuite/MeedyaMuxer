@@ -43545,7 +43545,7 @@ def take_answer_channel():
 
 def dispatch():
     # These module-level names are rebound below, so global is needed.
-    global tvdb_credentials, tmdb_credential, imdb_directory, RUN_TOKEN, JOB_POSITION, JOB_NAME
+    global tvdb_credentials, tmdb_credential, imdb_directory, RUN_TOKEN, JOB_POSITION, JOB_NAME, QUEUE_RUN
     # Settings sent by the app (none unless --settings-input is given).
     settings = {}
     # The app may pass settings as JSON on standard input.

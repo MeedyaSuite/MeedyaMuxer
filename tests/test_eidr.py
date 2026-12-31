@@ -444,6 +444,17 @@ class DroppedWritingTests(unittest.TestCase):
 
 
 # Real files: the number is written to a generated MP4 and MKV, read back, and cleared.
+class QueueFlagTests(unittest.TestCase):
+    # The real entry point must set the module's flag, or a queued job could open a dialog and wait on it (D-628).
+    def test_batch_sets_the_flag_the_ask_step_reads(self):
+        seen = []
+        with mock.patch.object(worker.sys, 'argv', ['worker', '--batch', '--leftovers']), \
+                mock.patch.object(worker.leftovers, 'at_start', lambda _: seen.append(worker.QUEUE_RUN)), \
+                mock.patch.object(worker, 'QUEUE_RUN', False):
+            worker.dispatch()
+        self.assertEqual(seen, [True])
+
+
 class RoundTripTests(base.GeneratedFileTests):
     source = base.CoverPackageTests.source
 
