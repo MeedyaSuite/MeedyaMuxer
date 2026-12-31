@@ -8,6 +8,7 @@ Version 0.38.0, internal test builds 89 to 115. Not published.
 
 ### Added
 
+- A switch in Settings, Catalogs, to stop saving `.nfo` files. It is on unless you turn it off.
 - Fix Streaming Layout for files you already have, also on network drives.
 - Saving from unprotected DVD and Blu-ray folders and disc images.
 - Dolby Vision 8.4 from HLG, and HDR10+ made by measuring the picture.

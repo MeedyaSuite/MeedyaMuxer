@@ -383,6 +383,17 @@ enum VideoNamedPictureSetting {
     static var isOn: Bool { UserDefaults.standard.object(forKey: key) as? Bool ?? true }
 }
 
+/// "Save an .nfo file beside each video" (Settings, Catalogs; D-622). On unless switched off. Passed to the worker as
+/// MEEDYA_SAVE_NFO ("1" on, "0" off).
+enum SaveNfoSetting {
+    // The UserDefaults key.
+    static let key = "saveNfo"
+    // The environment variable the worker reads.
+    static let environmentKey = "MEEDYA_SAVE_NFO"
+    // Whether the file is written; a missing setting counts as on.
+    static var isOn: Bool { UserDefaults.standard.object(forKey: key) as? Bool ?? true }
+}
+
 /// "Copy picture-area signals into the .meedyameta file" (Settings, Pictures; D-463, #618). Off unless switched on, because reading AFD
 /// and Dolby Vision Level 5 takes two extra passes over the saved video (three with Dolby Vision). Passed to the worker as MEEDYA_KEEP_DISPLAY_SIGNALS ("1" on, "0" off).
 enum DisplaySignalsSetting {

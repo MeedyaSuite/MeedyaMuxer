@@ -628,6 +628,17 @@ class ReadBackAndSettingTests(Folders):
             self.assertTrue(library.video_named_choice(None))
 
 
+class NfoSwitchTests(Folders):
+    def test_the_jobs_own_choice_beats_the_setting_which_beats_the_default(self):
+        with mock.patch.dict(os.environ, {'MEEDYA_SAVE_NFO': '0'}):
+            self.assertTrue(library.save_nfo_choice(True))
+            self.assertFalse(library.save_nfo_choice(None))
+        with mock.patch.dict(os.environ, {'MEEDYA_SAVE_NFO': '1'}):
+            self.assertFalse(library.save_nfo_choice(False))
+        with mock.patch.dict(os.environ, {}, clear=True):
+            self.assertTrue(library.save_nfo_choice(None))
+
+
 class PackageFolderTests(base.GeneratedFileTests):
     source = base.CoverPackageTests.source
 
@@ -660,6 +671,25 @@ class PackageFolderTests(base.GeneratedFileTests):
         listed = json.loads((folder / 'The Film.manifest.json').read_text())['artwork']
         self.assertEqual(sorted(listed), ['The Film-fanart.jpg', 'The Film-poster.jpg', 'The Film.jpg', 'folder.jpg'])
 
+
+    # With the switch off the package has no .nfo, and publishing it leaves an .nfo already there untouched (D-622).
+    def test_switch_off_writes_no_nfo_and_keeps_the_one_there(self):
+        source, _ = self.source(1)
+        record = worker.library.from_embedded(source, worker.probe, None)
+        record.update(type='movie', title='The Film')
+        out = source.parent / 'shared'
+        out.mkdir()
+        (out / 'The Film.nfo').write_bytes(b'mine')
+        folder = source.parent / 'staged'
+        media = source.parent / 'The Film.mp4'
+        shutil.copy(source, media)
+        worker.library.package(media, folder, record, worker.probe, None, flat=True, save_nfo=False)
+        self.assertNotIn('The Film.nfo', [path.name for path in folder.iterdir()])
+        trashed = []
+        worker.library.publish_flat_package(folder, out, 'The Film.mp4', trash=lambda path: trashed.append(path.name))
+        self.assertEqual((out / 'The Film.nfo').read_bytes(), b'mine')
+        self.assertEqual(trashed, [])
+        self.assertEqual(json.loads((out / 'The Film.manifest.json').read_text())['nfo_aliases'], [])
 
 if __name__ == '__main__':
     unittest.main()

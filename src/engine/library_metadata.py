@@ -4885,6 +4885,14 @@ def nfo(record):
     return ET.tostring(root, encoding='utf-8', xml_declaration=True)
 
 
+# save_nfo_choice(choice): whether to write the .nfo file beside a video. The choice given by the job wins, then the app's setting
+# (the environment variable MEEDYA_SAVE_NFO, "1" or "0"), then the built-in default, which is on (D-518, D-622).
+def save_nfo_choice(choice=None):
+    if choice is not None:
+        return bool(choice)
+    return os.environ.get('MEEDYA_SAVE_NFO', '1') != '0'
+
+
 # video_named_choice(choice): whether to save the second picture, named exactly after the video, that Plex and Infuse look for.
 # choice is the job's own answer, or None when it has none. The order is the job, then the app's setting (which the app passes as
 # MEEDYA_VIDEO_NAMED_PICTURE, "1" or "0"), then the built-in default, which is on (D-518, D-616).
@@ -5609,7 +5617,7 @@ def package(*arguments, update_progress=None, **named):
 # takes the front cover out and puts none in. Every other picture, track and tag is kept. A picture the rules refuse stops the job before anything is written.
 # Returns the video size dict from dimensions(). Raises ValueError with a plain sentence for any refusal or failed verification,
 # RuntimeError for APAC audio. Side effects: writes files in the scratch folder and finally in output; runs cp and MKVToolNix.
-def _package(source, output, record, probe, artwork=None, preview=None, faststart=None, transform=None, *, subtitle_sidecars=None, matroska_tools=None, update_progress=None, track_names=None, edited_fields=(), track_properties=None, verify_track_properties=None, media_only=False, custom=None, note=None, embed_mkv_cover=True, cover_change=None, flat=False, video_named=None):
+def _package(source, output, record, probe, artwork=None, preview=None, faststart=None, transform=None, *, subtitle_sidecars=None, matroska_tools=None, update_progress=None, track_names=None, edited_fields=(), track_properties=None, verify_track_properties=None, media_only=False, custom=None, note=None, embed_mkv_cover=True, cover_change=None, flat=False, video_named=None, save_nfo=None):
     # flat: the files are published straight beside other titles by publish_flat_package, which gives them their final names; otherwise
     # this package is its own folder and names them here. video_named: whether to add the "<name>.jpg" copy (None reads the setting).
     video_named = video_named_choice(video_named)
@@ -6033,10 +6041,12 @@ def _package(source, output, record, probe, artwork=None, preview=None, faststar
         steps.next()
         # The NFO is named after the media file, e.g. "Film.nfo".
         filename_nfo = target.stem + '.nfo'
-        # Write the NFO bytes.
-        (staging / filename_nfo).write_bytes(nfo(record))
-        # Names written so far, for the manifest (no generic "movie.nfo": it clashes when films share a folder, D-616).
-        nfo_names = [filename_nfo]
+        # Names written so far, for the manifest (no generic "movie.nfo": it clashes when films share a folder, D-616). With the
+        # switch off nothing is written, so an .nfo already beside the video is left as it is (D-622).
+        nfo_names = []
+        if save_nfo_choice(save_nfo):
+            (staging / filename_nfo).write_bytes(nfo(record))
+            nfo_names.append(filename_nfo)
         # The pictures this package holds, under their staged names (the final names are given when the files are placed).
         pictures = pictures_to_write(art, record, video_named)
         # Write every picture into the package (names were validated above, so they cannot contain a path).

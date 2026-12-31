@@ -25657,6 +25657,8 @@ def run_native_job(job, batch=False, nested=False):
                                 flat=True,
                                 # The job's own choice about the second picture, else the app's setting (D-518, D-616).
                                 video_named=job.get('videoNamedPicture'),
+                                # Likewise for the .nfo file (D-622).
+                                save_nfo=job.get('saveNfo'),
                                 # An MKV's cover picture swap is reported in the Run Log (D-381).
                                 note=progress,
                                 update_progress=lambda value: fraction(0.60 + 0.30 * value))

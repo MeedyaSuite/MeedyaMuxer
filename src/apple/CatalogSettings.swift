@@ -435,6 +435,9 @@ struct CatalogSettings: View {
     // The second picture, named exactly after the video, that Plex and Infuse look for (D-616). On unless switched off.
     @AppStorage(VideoNamedPictureSetting.key) private var videoNamedPicture = true
 
+    // The .nfo text file beside each video (D-622). On unless switched off.
+    @AppStorage(SaveNfoSetting.key) private var saveNfo = true
+
     // The page content.
     /// The page's content: credentials, the choice of catalogs and the lookup settings.
     var body: some View {
@@ -506,6 +509,12 @@ struct CatalogSettings: View {
                         detail: "Plex and Infuse look for posters and episode pictures under different names from Kodi, Jellyfin and Emby. "
                         + "With this on, the app saves a second copy under the names Plex and Infuse use, so all five can find them. "
                         + "Switch it off if you use neither.")
+            // Whether to write the .nfo file (D-622).
+            Toggle("Save an .nfo file beside each video", isOn: $saveNfo)
+            // What the file is for, and what switching it off does.
+            SettingNote(summary: "A small text file with the title, cast and plot, which many media players read.",
+                        detail: "A small text file with the title, cast and plot. Kodi, Jellyfin and Emby read it, as can Plex and Infuse in some "
+                        + "cases. Switch it off if you do not want the extra file. An .nfo file already there is then left as it is.")
         }
         // When the page appears, read the saved values from the Keychain.
         .onAppear {

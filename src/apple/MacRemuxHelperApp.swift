@@ -9749,6 +9749,8 @@ final class Workflow: ObservableObject, ListUndoSource {
         environment[SingAlongTextSetting.environmentKey] = SingAlongTextSetting.isOn ? "1" : "0"
         // Whether to also save the pictures Plex and Infuse look for (D-616): "1" on, "0" off.
         environment[VideoNamedPictureSetting.environmentKey] = VideoNamedPictureSetting.isOn ? "1" : "0"
+        // Whether to write the .nfo file beside each video (D-622): "1" on, "0" off.
+        environment[SaveNfoSetting.environmentKey] = SaveNfoSetting.isOn ? "1" : "0"
         // Whether to note the picture-area signals of the finished video in its .meedyameta file (D-463): "1" on, "0" off.
         environment[DisplaySignalsSetting.environmentKey] = DisplaySignalsSetting.isOn ? "1" : "0"
         // Whether to hide the black bars for the whole film in the new file (D-465): "1" on, "0" off.
