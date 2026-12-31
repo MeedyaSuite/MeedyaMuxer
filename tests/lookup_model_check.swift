@@ -91,6 +91,11 @@ struct LookUpModelCheck {
         expect(job["download_catalog_artwork"] as? Bool == true && (job["artwork_roles"] as? [String]) == ["poster"], "artwork choice")
         expect((job["local_artwork"] as? [String: String]) == ["fanart": "/p/f.jpg"], "chosen picture files")
         expect(job["remove_flac"] as? Bool == true && job["previews"] as? Bool == true && job["remember_catalogs"] as? Bool == true, "extras")
+        // What to do with an old EIDR goes with the job only when the person chose it for this file (D-627).
+        expect(job["eidr_change"] == nil, "nothing chosen, nothing sent")
+        var eidrChoices = choices
+        eidrChoices.eidrChange = "keep"
+        expect(LookUpRules.saveJob(source: "/m/Film.mkv", reply: reply, choices: eidrChoices).contains("\"eidr_change\":\"keep\""), "the choice is sent")
         // Ratings are for films with a TMDB entry only; "remember" needs a chosen entry.
         choices.kind = "episode"
         let episodeJob = (try? JSONSerialization.jsonObject(with: Data(LookUpRules.saveJob(source: "/m/Film.mkv", reply: reply, choices: choices).utf8))) as? [String: Any] ?? [:]

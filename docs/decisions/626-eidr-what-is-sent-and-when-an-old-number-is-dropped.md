@@ -2,6 +2,7 @@
 
 **Date:** 2026-12-31
 **Status:** in force
+**Superseded in part by:** D-627 (what happens to a number when the title changes), D-628 (when a change of kind counts).
 **Question:** not put to the owner. These are NOT the owner's own choices: a review of the D-623 build found faults, and the assistant settled these refinements of D-624 from the owner's principles (when unsure, change nothing). The owner may change any of them.
 **Answer:**
 - Only IDs that this lookup or the person set or confirmed are sent to Wikidata. Skipping a lookup sends nothing.

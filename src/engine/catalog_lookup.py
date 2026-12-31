@@ -225,6 +225,10 @@ def search_with_variants(search, name, usable=None, note=None):
 # ---------------------------------------------------------------- settings
 
 # Clean the catalog settings sent by the app. Pure.
+# What to do with a file's EIDR when a lookup finds it is a different title (D-627). The first is the default.
+EIDR_CHANGE_CHOICES = ('replace', 'keep', 'remove', 'ask')
+
+
 def parse_settings(raw):
     """The Settings → Catalogs choices sent by the app (a dict, or nothing for the standalone launcher).
 
@@ -253,7 +257,8 @@ def parse_settings(raw):
     return {'mode': mode, 'uncertain': uncertain, 'episode': chosen('episode'), 'movie': chosen('movie'),
             'music': chosen('music'),
             # Ask Wikidata for a missing EIDR (D-623). Only when the app says so: the app sends its tick, which is on by default.
-            'wikidata': raw.get('wikidata') is True}
+            'wikidata': raw.get('wikidata') is True,
+            'eidr_change': raw.get('eidrChange') if raw.get('eidrChange') in EIDR_CHANGE_CHOICES else 'replace'}
 
 
 # ---------------------------------------------------------------- what counts as sure and possible (D-214)

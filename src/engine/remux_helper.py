@@ -19130,31 +19130,104 @@ def track_ids(record):
     record['ids'] = TrackedIds(record.get('ids') or {})
 
 
-# Fills record['ids']['eidr'] from Wikidata after a catalog match or typed IDs (D-623, D-626). before: the record's IDs as they
-# were; typed: a number the person typed now (it wins and is never dropped); kind_before: the record's type before the lookup.
-# A number already there is dropped only when the title changed, and record['eidr_dropped'] then tells the writers to remove it
-# and keep it as a former number. An empty one (the person cleared it) is left alone. Nothing is sent unless the Settings
-# tick is on, and only IDs set or confirmed now are sent. A failure only leaves the number out.
-def fill_eidr(record, before, typed=None, kind_before=None):
+# True while the worker runs one job of a queue or batch (--batch), or Look Up & Tag on several files: nobody is asked then.
+QUEUE_RUN = False
+
+
+# Asks which EIDR to keep when a new one is found for a different title (D-627). Returns True for the new one, False for the old
+# one (also on Cancel), or None when nobody can be asked: a queue or batch, a run the app did not start, or a dialog that failed.
+def ask_eidr(old, new):
+    if QUEUE_RUN or not dialogs_allowed():
+        return None
+    try:
+        answer = dialog('return button returned of (display dialog (item 1 of argv) buttons {"Use the New Number", '
+                        '"Keep the Old Number"} default button "Keep the Old Number" cancel button "Keep the Old Number")',
+                        'This file is now matched to a different title.\n\n'
+                        f'It has the EIDR number {old}\nThe new title\'s number is {new}\n\n'
+                        'If you use the new number, the old one is kept in the file as a former number.')
+    except RuntimeError:
+        return None
+    return answer == 'Use the New Number'
+
+
+# Fills or replaces record['ids']['eidr'] after a catalog match or typed IDs (D-623, D-627, D-628). before: the record's IDs as
+# they were; typed: a number the person typed now (it always wins); change: this job's choice, else the setting, for a number
+# that belongs to a different title. record['eidr_for'] says which kind of title the number was for. record['eidr_dropped']
+# tells the writers to keep a replaced or removed number as a former one. An empty number (the person cleared it) is left alone.
+# Wikidata is asked only when the Settings tick is on, and only with IDs set or confirmed now. A failure only changes nothing.
+def fill_eidr(record, before, typed=None, change=None):
     ids = record.get('ids') or {}
-    if typed or record.get('type') not in ('movie', 'episode'):
+    kind = record.get('type')
+    if kind not in ('movie', 'episode'):
         return
-    changed = bool(kind_before and kind_before != record['type']) or any(
-        before.get(key) and ids.get(key) and str(ids[key]) != str(before[key]) for key in EIDR_TITLE_IDS)
-    if changed and ids.get('eidr') and ids.get('eidr') == before.get('eidr'):
+    if typed:
+        record['eidr_for'] = [typed, kind]
+        return
+    old = ids.get('eidr')
+    if old == '':
+        return
+    meant = record.get('eidr_for')
+    other_kind = bool(old and meant and meant[0] == old and meant[1] not in ('', kind))
+    if old and not (other_kind or any(
+            before.get(key) and ids.get(key) and str(ids[key]) != str(before[key]) for key in EIDR_TITLE_IDS)):
+        return
+
+    # The old number stays, marked as another title's so that the next lookup looks again.
+    def keep(found=None):
+        record['eidr_for'] = [old, 'other']
+        also = f' Wikidata has {found} for the new one.' if found else ''
+        progress(f'Metadata warning: EIDR {old} may belong to the title this file was matched to before, and was kept.{also} '
+                 'Check it, or clear it.')
+
+    confirmed = {key: ids[key] for key in getattr(ids, 'written', ()) if key in ids}
+    query = eidr.build_query(kind, confirmed)
+    if not query:
+        if other_kind:
+            keep()
+        return
+    choice = change or catalog_settings.get('eidr_change') or 'replace'
+    if old and choice == 'keep':
+        keep()
+        return
+    number = item = None
+    reason = 'the Wikidata lookup is switched off'
+    if catalog_settings.get('wikidata'):
+        number, item, reason = eidr.lookup(kind, confirmed, library.CATALOG_OPENER)
+    if not old:
+        if number:
+            record.setdefault('ids', {})['eidr'] = number
+            record.setdefault('sources', {})['eidr'] = item
+            record['eidr_for'] = [number, kind]
+            catalog_note(f'EIDR {number} from Wikidata.')
+        elif catalog_settings.get('wikidata'):
+            catalog_note(f'No EIDR added: {reason}.')
+        return
+    if number == old:
+        record['eidr_for'] = [old, kind]
+        catalog_note(f'EIDR {old} is also the number for the title matched now.')
+        return
+    if number and choice == 'ask':
+        answer = ask_eidr(old, number)
+        if answer is None:
+            keep(number)
+            return
+        if not answer:
+            record['eidr_for'] = [old, kind]
+            catalog_note(f'Kept EIDR {old}, as you chose.')
+            return
+    if number:
+        record['eidr_dropped'] = old
+        ids['eidr'] = number
+        record.setdefault('sources', {})['eidr'] = item
+        record['eidr_for'] = [number, kind]
+        catalog_note(f'EIDR {old} replaced by {number} from Wikidata; the old one is kept as a former number.')
+    elif choice == 'remove':
         record['eidr_dropped'] = ids.pop('eidr')
         (record.get('sources') or {}).pop('eidr', None)
-        catalog_note(f'Removed EIDR {record["eidr_dropped"]}: the file is now matched to a different title.')
-    if 'eidr' in ids or not catalog_settings.get('wikidata'):
-        return
-    confirmed = {key: ids[key] for key in getattr(ids, 'written', ()) if key in ids}
-    number, item, reason = eidr.lookup(record['type'], confirmed, library.CATALOG_OPENER)
-    if number:
-        record.setdefault('ids', {})['eidr'] = number
-        record.setdefault('sources', {})['eidr'] = item
-        catalog_note(f'EIDR {number} from Wikidata.')
-    elif eidr.build_query(record['type'], confirmed):
-        catalog_note(f'No EIDR added: {reason}.')
+        record.pop('eidr_for', None)
+        catalog_note(f'Removed EIDR {old}: the file is matched to a different title. It is kept as a former number.')
+    else:
+        keep()
 
 
 # Look one file up without the provider question (D-214 to D-216). Sure matches are applied with no question. When no
@@ -19639,8 +19712,6 @@ def library_ui(source, log_path, *, metadata_only=False):
     matroska_tools = matroska_package_tools() if source.suffix.lower() == '.mkv' else None
     # Read the tags already inside the file into a record.
     record = library.from_embedded(source, probe, matroska_tools[1] if matroska_tools else None)
-    # The kind the file says, before any question changes it (D-626).
-    kind_before = record['type']
     # A movie record.
     if record['type'] == 'movie':
         # The file name may say it is an episode.
@@ -19680,7 +19751,7 @@ def library_ui(source, log_path, *, metadata_only=False):
                 # Stop.
                 return
 
-    fill_eidr(record, ids_before, kind_before=kind_before)
+    fill_eidr(record, ids_before)
 
     # Local artwork files found beside the source.
     assets = library.local_artwork(source)
@@ -42289,7 +42360,12 @@ def run_lookup_tag_job(text, batch=True):
                                    'or saved. Use Look Up & Tag in the Metadata tab to choose by hand.')
         apply_filename_episode(record, episode_hint)
         # The automatic lookup: never the "which catalogs" question; destination None so Needs review points at the source.
-        outcome = lookup_automatic(record, source, episode_hint, None)
+        global QUEUE_RUN
+        asking, QUEUE_RUN = QUEUE_RUN, QUEUE_RUN or batch
+        try:
+            outcome = lookup_automatic(record, source, episode_hint, None)
+        finally:
+            QUEUE_RUN = asking
         if outcome != 'applied':
             held = ' It is listed under Needs review.' if outcome == 'held' else ''
             raise NoSureMatch(f'no sure catalog match for {source.name}, so nothing was saved. Use Look Up & Tag in the '
@@ -42773,7 +42849,7 @@ def run_catalog_save(text, batch=True):
     try:
         progress(f'Run log: {log_path}')
         job = catalog_request(text, ('source', 'destination'), (
-            'kind', 'use_filename_episode', 'picks', 'ids', 'add_tmdb_ratings', 'download_catalog_artwork', 'artwork_roles',
+            'kind', 'eidr_change', 'use_filename_episode', 'picks', 'ids', 'add_tmdb_ratings', 'download_catalog_artwork', 'artwork_roles',
             'local_artwork', 'remove_flac', 'previews', 'metadata_only', 'remember_catalogs'))
         # Everything is checked before any network call or write.
         source = catalog_source(job['source'])
@@ -42791,6 +42867,8 @@ def run_catalog_save(text, batch=True):
         typed = job.get('ids') or {}
         if not isinstance(typed, dict):
             raise ValueError('The typed catalog ids could not be read.')
+        if job.get('eidr_change') not in (None, *catalog_lookup.EIDR_CHANGE_CHOICES):
+            raise ValueError('The choice for an old EIDR number could not be read.')
         local = job.get('local_artwork') or {}
         if not isinstance(local, dict):
             raise ValueError('The chosen pictures could not be read.')
@@ -42799,7 +42877,7 @@ def run_catalog_save(text, batch=True):
                   if isinstance(role, str) and isinstance(path, str) and path}
         progress(f'Reading metadata: {source.name}')
         record, tools, hint = catalog_read(source)
-        kind_before, ids_before = record['type'], dict(record.get('ids') or {})
+        ids_before = dict(record.get('ids') or {})
         kind = catalog_settle_kind(record, hint, job.get('use_filename_episode'), job.get('kind'))
         track_ids(record)
         # Typed ids: each is checked against its full pattern (a bad one is refused, as enter_catalog_id does).
@@ -42864,9 +42942,8 @@ def run_catalog_save(text, batch=True):
         for name, value in typed.items():
             if value.strip():
                 record.setdefault('ids', {})[name] = value.strip()
-        # A matched or typed title may still lack its EIDR (D-623).
-        if picks or kind != kind_before or any(value.strip() for value in typed.values()):
-            fill_eidr(record, ids_before, typed.get('eidr'), kind_before)
+        # A matched or typed title may lack its EIDR, or have another title's (D-623, D-627).
+        fill_eidr(record, ids_before, typed.get('eidr'), job.get('eidr_change'))
         # Local pictures found beside the file are kept; catalog pictures replace the matching role when asked.
         artwork = library.local_artwork(source)
         images = record.pop('catalog_artwork', {})
@@ -43532,6 +43609,7 @@ def dispatch():
         note_shown_auro(sys.argv[1], shown.get('detected'), shown.get('unchecked'), shown.get('unexamined'))
     # True when the first argument is --batch.
     batch = sys.argv[1:2] == ['--batch']
+    QUEUE_RUN = batch
     # Batch mode: the flag is consumed.
     if batch:
         # Take the flag off the argument list so later checks see only the job's own arguments.

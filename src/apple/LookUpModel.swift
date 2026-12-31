@@ -349,6 +349,8 @@ struct LookUpChoices: Equatable {
     var picks: [String: String] = [:]
     // IDs typed by the person: provider → text.
     var typedIDs: [String: String] = [:]
+    // What to do with an old EIDR if the title changes, for this file only (nil means the Settings choice).
+    var eidrChange: String?
     // Catalogues where the person chose "Use none", so a new search does not pick the sure entry again.
     var declined: Set<String> = []
     // Whether to add the TMDB age ratings next to the existing ones.
@@ -422,6 +424,7 @@ enum LookUpRules {
         // of the entry they picked.
         let ids = changedIDs(reply: reply, choices: choices)
         if !ids.isEmpty { job["ids"] = ids }
+        if let change = choices.eidrChange { job["eidr_change"] = change }
         if choices.addRatings, picked.contains(where: { $0.provider == "tmdb" }), (choices.kind ?? reply.kind) == "movie" { job["add_tmdb_ratings"] = true }
         if choices.downloadArtwork {
             job["download_catalog_artwork"] = true

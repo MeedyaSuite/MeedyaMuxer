@@ -280,6 +280,13 @@ struct LookUpView: View {
                             }
                         }
                     }
+                    // Only for a file that already has an EIDR (D-627).
+                    if reply.typedIDs.contains(where: { $0.provider == "eidr" && !$0.current.isEmpty }) {
+                        Picker("If the title is different, the old EIDR", selection: $session.choices.eidrChange) {
+                            Text("Use the Settings choice").tag(String?.none)
+                            ForEach(EIDRChangeChoice.allCases) { Text($0.label).tag(String?.some($0.rawValue)) }
+                        }
+                    }
                 }
                 .padding(6)
             }

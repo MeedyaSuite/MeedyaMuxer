@@ -2145,6 +2145,22 @@ def _fuller_date(items, day):
 
 
 # True when a lookup dropped the file's EIDR (it belonged to another title) and put no other in its place (D-626).
+def note_eidr_for(record, stored, says_film):
+    """Notes which kind of title the record's EIDR belongs to, as record['eidr_for'] = [number, kind] (D-628). Called as a file
+    is read, before anything can change the record's type. kind is 'movie', 'episode', 'other' (another title's) or '' (not
+    known). stored: this app's own record held in the file, or nothing; says_film: the file's own tag says it is a film. This
+    app writes its guess of "film" into files it saves, so the tag counts only when no stored record is there."""
+    number = record.get('ids', {}).get('eidr')
+    if not number:
+        record.pop('eidr_for', None)
+        return
+    held = record.get('eidr_for')
+    if isinstance(held, list) and len(held) == 2 and held[0] == number:
+        return
+    kind = 'episode' if record.get('type') == 'episode' else 'movie' if not stored and says_film else ''
+    record['eidr_for'] = [number, kind]
+
+
 def eidr_dropped(record):
     return bool(record.get('eidr_dropped') and not record.get('ids', {}).get('eidr'))
 
@@ -2594,6 +2610,7 @@ def from_matroska(path, probe, extract=None):
     record.pop('eidr_dropped', None)
     if record.get('ids', {}).get('eidr'):
         record['ids']['eidr'] = eidr.normalise(record['ids']['eidr']) or record['ids']['eidr']
+    note_eidr_for(record, tags.get(MATROSKA_RECORD), tags.get('TMDB', '').startswith('movie/'))
     # Return the record.
     return record
 
@@ -3210,6 +3227,7 @@ def from_embedded(path, probe=None, matroska_extract=None):
     record.pop('eidr_dropped', None)
     if record['ids'].get('eidr'):
         record['ids']['eidr'] = eidr.normalise(record['ids']['eidr']) or record['ids']['eidr']
+    note_eidr_for(record, existing, tags.get(b'stik') == 9)
     # Producers from credits.
     if credits.get('producers'):
         # Store the names.

@@ -7,6 +7,7 @@ import io
 import json
 import sys
 import tempfile
+import time
 import unittest
 import urllib.error
 import urllib.parse
@@ -185,8 +186,11 @@ class FillingTests(unittest.TestCase):
         self.notes, self.asked = [], []
 
     # A record read from a file, then what a lookup or the person writes into its IDs, then fill_eidr.
-    def fill(self, file_ids, written=(), popped=(), typed=None, found=GOOD, on=True, kind='movie', kind_before=None):
+    def fill(self, file_ids, written=(), popped=(), typed=None, found=GOOD, on=True, kind='movie', meant=None,
+             change='replace', answer_ask=None):
         record = {'type': kind, 'title': 'F', 'ids': dict(file_ids)}
+        if meant is not None:
+            record['eidr_for'] = [file_ids['eidr'], meant]
         before = dict(record['ids'])
         worker.track_ids(record)
         for key in popped:
@@ -199,9 +203,11 @@ class FillingTests(unittest.TestCase):
             self.asked.append(dict(ids))
             return answer if eidr.build_query(asked_kind, ids) else (None, None, 'there is no ID to search with')
 
-        with mock.patch.dict(worker.catalog_settings, {'wikidata': on}), \
-                mock.patch.object(worker, 'catalog_note', self.notes.append), mock.patch.object(worker.eidr, 'lookup', lookup):
-            worker.fill_eidr(record, before, typed, kind_before)
+        with mock.patch.dict(worker.catalog_settings, {'wikidata': on, 'eidr_change': change}), \
+                mock.patch.object(worker, 'catalog_note', self.notes.append), mock.patch.object(worker, 'progress', self.notes.append), \
+                mock.patch.object(worker, 'ask_eidr', return_value=answer_ask) as self.question, \
+                mock.patch.object(worker.eidr, 'lookup', lookup):
+            worker.fill_eidr(record, before, typed)
         return record
 
     def test_a_missing_number_is_filled_and_its_source_noted(self):
@@ -251,22 +257,125 @@ class FillingTests(unittest.TestCase):
         record = self.fill({'imdb': 'tt0000001', 'eidr': OLD}, {'imdb': 'tt0000002', 'eidr': GOOD}, typed=GOOD)
         self.assertEqual(record['ids']['eidr'], GOOD)
 
-    def test_a_different_title_drops_it_says_so_and_does_not_call_it_cleared(self):
-        for on, found in ((True, GOOD), (True, None), (False, None)):
-            self.notes.clear()
-            record = self.fill({'imdb': 'tt0000001', 'eidr': OLD}, {'imdb': 'tt0000002'}, found=found, on=on)
-            self.assertEqual(record['ids'].get('eidr'), found)
-            self.assertEqual(record['eidr_dropped'], OLD)
-            self.assertTrue(any(OLD in note for note in self.notes), self.notes)
+    # A lookup that matches the file to another film: its IMDb number changes.
+    def retitled(self, **named):
+        return self.fill({'imdb': 'tt0000001', 'eidr': OLD}, {'imdb': 'tt0000002'}, **named)
 
-    def test_a_change_of_kind_is_a_different_title(self):
-        record = self.fill({'eidr': OLD}, kind='episode', kind_before='movie', found=None)
-        self.assertNotIn('eidr', record['ids'])
-        self.assertEqual(record['eidr_dropped'], OLD)
+    def warned(self):
+        return [note for note in self.notes if note.startswith('Metadata warning: EIDR') and OLD in note]
+
+    def test_every_setting_when_a_new_number_is_found(self):
+        for change, answer in (('replace', None), ('remove', None), ('ask', True)):
+            record = self.retitled(change=change, answer_ask=answer)
+            self.assertEqual((record['ids']['eidr'], record['eidr_dropped'], record['eidr_for']), (GOOD, OLD, [GOOD, 'movie']), change)
+        record = self.retitled(change='ask', answer_ask=False)
+        self.assertEqual((record['ids']['eidr'], record['eidr_for']), (OLD, [OLD, 'movie']))
+        self.assertNotIn('eidr_dropped', record)
+        # Cannot ask: the old one stays, both numbers are named, and a later lookup asks again.
+        self.notes.clear()
+        record = self.retitled(change='ask', answer_ask=None)
+        self.assertEqual((record['ids']['eidr'], record['eidr_for']), (OLD, [OLD, 'other']))
+        self.assertTrue(any(GOOD in note for note in self.warned()), self.notes)
+
+    def test_keep_asks_nothing_and_warns(self):
+        record = self.retitled(change='keep')
+        self.assertEqual((record['ids']['eidr'], record['eidr_for']), (OLD, [OLD, 'other']))
+        self.assertEqual(self.asked, [])
+        self.assertTrue(self.warned())
+
+    def test_every_setting_when_nothing_is_found(self):
+        for change in ('replace', 'ask', 'remove'):
+            for on, found in ((True, None), (False, None)):
+                self.notes.clear()
+                record = self.retitled(change=change, found=found, on=on)
+                if change == 'remove':
+                    self.assertNotIn('eidr', record['ids'])
+                    self.assertEqual(record['eidr_dropped'], OLD)
+                    self.assertTrue(any(OLD in note for note in self.notes), self.notes)
+                else:
+                    self.assertEqual((record['ids']['eidr'], record['eidr_for']), (OLD, [OLD, 'other']), change)
+                    self.assertNotIn('eidr_dropped', record)
+                    self.assertTrue(self.warned())
+                self.question.assert_not_called()
+
+    def test_the_same_number_found_again_drops_nothing(self):
+        record = self.retitled(found=OLD)
+        self.assertEqual((record['ids']['eidr'], record['eidr_for']), (OLD, [OLD, 'movie']))
+        self.assertNotIn('eidr_dropped', record)
+
+    def test_a_number_kept_once_is_looked_up_again_with_the_same_ids(self):
+        record = self.fill({'imdb': 'tt0000002', 'eidr': OLD}, {'imdb': 'tt0000002'}, meant='other')
+        self.assertEqual((record['ids']['eidr'], record['eidr_dropped']), (GOOD, OLD))
+
+    def test_another_kind_of_title_is_a_change_and_not_known_is_not(self):
+        record = self.fill({'eidr': OLD}, {'tvdb': '7'}, kind='episode', meant='movie')
+        self.assertEqual((record['ids']['eidr'], record['eidr_dropped']), (GOOD, OLD))
+        for change in ('replace', 'keep', 'remove', 'ask'):
+            record = self.fill({'eidr': OLD}, {'tvdb': '7'}, kind='episode', meant='', change=change)
+            self.assertEqual(record['ids']['eidr'], OLD, change)
+
+    def test_nothing_confirmed_keeps_it_and_warns_for_another_kind(self):
+        record = self.fill({'eidr': OLD}, kind='episode', meant='movie', change='remove')
+        self.assertEqual(record['ids']['eidr'], OLD)
+        self.assertEqual(self.asked, [])
+        self.assertTrue(self.warned())
+
+    def test_typed_wins_under_every_setting(self):
+        for change in ('replace', 'keep', 'remove', 'ask'):
+            record = self.fill({'imdb': 'tt0000001', 'eidr': OLD}, {'imdb': 'tt0000002', 'eidr': GOOD}, typed=GOOD, change=change)
+            self.assertEqual((record['ids']['eidr'], record['eidr_for']), (GOOD, [GOOD, 'movie']), change)
+
+    def test_what_to_do_on_a_change_is_read_from_the_settings(self):
+        self.assertEqual(catalog_lookup.parse_settings(None)['eidr_change'], 'replace')
+        self.assertEqual(catalog_lookup.parse_settings({'eidrChange': 'nonsense'})['eidr_change'], 'replace')
+        self.assertEqual(catalog_lookup.parse_settings({'eidrChange': 'ask'})['eidr_change'], 'ask')
+
+    def test_the_question_is_only_put_when_someone_can_answer(self):
+        asked = []
+
+        def dialog(script, *values):
+            asked.append(values[0])
+            return replies.pop(0)
+
+        replies = ['Use the New Number', 'Keep the Old Number', None]
+        with mock.patch.object(worker, 'dialog', dialog), mock.patch.object(worker, 'dialogs_allowed', return_value=True):
+            self.assertEqual([worker.ask_eidr(OLD, GOOD) for _ in range(3)], [True, False, False])
+            self.assertIn(OLD, asked[0])
+            self.assertIn(GOOD, asked[0])
+            with mock.patch.object(worker, 'QUEUE_RUN', True):
+                self.assertIsNone(worker.ask_eidr(OLD, GOOD))
+        with mock.patch.object(worker, 'dialog', side_effect=AssertionError), \
+                mock.patch.object(worker, 'dialogs_allowed', return_value=False):
+            self.assertIsNone(worker.ask_eidr(OLD, GOOD))
+        with mock.patch.object(worker, 'dialog', side_effect=RuntimeError('x')), \
+                mock.patch.object(worker, 'dialogs_allowed', return_value=True):
+            self.assertIsNone(worker.ask_eidr(OLD, GOOD))
 
     def test_the_setting_is_only_on_when_the_app_says_so(self):
         self.assertTrue(catalog_lookup.parse_settings({'wikidata': True})['wikidata'])
         self.assertFalse(catalog_lookup.parse_settings(None)['wikidata'])
+
+    # A film's file saved as an episode: the change is seen by both lookup routes, with no kind handed to them (D-628).
+    def test_a_films_number_on_an_episode_is_replaced_by_both_lookup_routes(self):
+        def resolve(kind, wanted, providers, uncertain, ask, note, record):
+            record['ids']['tvdb'] = '7'
+            return mock.Mock(applied=[('tvdb', {'id': '7'})], skip_all=False, held=None, skipped=None)
+
+        def provider(record, **_named):
+            record['ids']['tvdb'] = '7'
+            return True
+
+        for mode in ('automatic', 'ask'):
+            record = {'type': 'episode', 'title': 'F', 'show': 'S', 'season': 1, 'episode': 2, 'ids': {'eidr': OLD},
+                      'eidr_for': [OLD, 'movie']}
+            with mock.patch.dict(worker.catalog_settings, {'wikidata': True, 'mode': mode, 'eidr_change': 'replace'}), \
+                    mock.patch.object(worker.catalog_lookup, 'resolve', resolve), \
+                    mock.patch.object(worker, 'lookup_library_metadata', provider), \
+                    mock.patch.object(worker, 'ticked_providers', return_value=[]), \
+                    mock.patch.object(worker, 'episode_providers', return_value=[]), \
+                    mock.patch.object(worker.eidr, 'lookup', return_value=(GOOD, 'Q1', '')):
+                worker.lookup_for_job(record, Path('S S01E02.mp4'), None, None, False)
+            self.assertEqual((record['ids']['eidr'], record['eidr_dropped']), (GOOD, OLD), mode)
 
     def test_skip_in_ask_mode_sends_nothing(self):
         record = {'type': 'movie', 'title': 'F', 'ids': {'imdb': 'tt0000001'}}
@@ -283,6 +392,46 @@ class FillingTests(unittest.TestCase):
         with mock.patch.object(worker, 'dialog', return_value='tt0000001'):
             worker.enter_catalog_id(record, 'imdb', 'tt[0-9]+')
         self.assertEqual(record['ids'].written, set())
+
+
+# What a file says its number belongs to, noted as the file is read (D-628).
+class BelongingTests(unittest.TestCase):
+    def note(self, kind, stored=None, film=False, held=None):
+        record = {'type': kind, 'ids': {'eidr': GOOD}}
+        if held:
+            record['eidr_for'] = held
+        library.note_eidr_for(record, stored, film)
+        return record.get('eidr_for')
+
+    def test_only_what_the_file_states_counts(self):
+        self.assertEqual(self.note('movie'), [GOOD, ''])
+        self.assertEqual(self.note('movie', film=True), [GOOD, 'movie'])
+        self.assertEqual(self.note('episode'), [GOOD, 'episode'])
+        # This app's own stored record may hold a guess, so it is not proof of a film.
+        self.assertEqual(self.note('movie', stored={'type': 'movie'}, film=True), [GOOD, ''])
+        self.assertEqual(self.note('episode', stored={'type': 'episode'}, held=[GOOD, 'movie']), [GOOD, 'movie'])
+        self.assertEqual(self.note('movie', stored={'type': 'movie'}, held=[OLD, 'episode']), [GOOD, ''])
+        record = {'type': 'movie', 'ids': {}, 'eidr_for': [GOOD, 'movie']}
+        library.note_eidr_for(record, None, True)
+        self.assertNotIn('eidr_for', record)
+
+
+class LongWaitTests(unittest.TestCase):
+    def test_any_wait_header_pauses_for_a_day_at_most_without_an_error(self):
+        for wait in ('1' + '0' * 400, '9' * 5000, 'Wed, 21 Oct 2026 07:28:00 GMT', '\u00b2'):
+            with tempfile.TemporaryDirectory() as folder:
+                limiter = music_catalog.RequestLimiter(Path(folder, 'lock'), interval=0)
+                number, _item, reason = eidr.lookup('movie', {'imdb': 'tt0111161'}, Opener(busy(wait=wait)), limiter, lambda _: None)
+                self.assertIsNone(number)
+                left = float(Path(folder, 'lock').with_suffix('.wait').read_text()) - time.time()
+                self.assertTrue(0 < left <= eidr.PAUSE_LIMIT + 1, (wait[:20], left))
+
+    def test_an_impossible_saved_wait_is_ignored(self):
+        for saved in ('inf', '1e30', 'nan', 'junk'):
+            with tempfile.TemporaryDirectory() as folder:
+                limiter = music_catalog.RequestLimiter(Path(folder, 'lock'), interval=0)
+                Path(folder, 'lock').with_suffix('.wait').write_text(saved)
+                self.assertEqual(eidr.lookup('movie', {'imdb': 'tt0111161'}, Opener([row()]), limiter, lambda _: None)[0], GOOD, saved)
 
 
 class DroppedWritingTests(unittest.TestCase):
@@ -339,6 +488,25 @@ class RoundTripTests(base.GeneratedFileTests):
         target = source.parent / 'The Film.mp4'
         worker.remux(source, target, lambda _: None, sort_tracks=True)
         self.check(target)
+
+    # A file with no type tag, saved in the Metadata tab, still does not claim to be a film.
+    def test_a_guessed_film_is_not_proof_after_a_save(self):
+        source, _ = self.source(1)
+        target = source.parent / 'Plain.mp4'
+        worker.remux(source, target, lambda _: None, sort_tracks=True)
+        record = library.from_embedded(target, worker.probe, None)
+        record.setdefault('ids', {})['eidr'] = GOOD
+        folder = target.parent / 'plain-saved'
+        library.package(target, folder, record, worker.probe, None, flat=True)
+        again = library.from_embedded(next(folder.glob('*.mp4')), worker.probe, None)
+        self.assertEqual(again['eidr_for'], [GOOD, ''])
+        # A stated film stays known as one, even when saved as an episode with no match.
+        stated = self.saved(target, {'eidr': GOOD}, 'stated')
+        record = library.from_embedded(stated, worker.probe, None)
+        record.update(eidr_for=[GOOD, 'movie'], type='episode', show='S', season=1, episode=2)
+        folder = target.parent / 'held'
+        library.package(stated, folder, record, worker.probe, None, flat=True)
+        self.assertEqual(library.from_embedded(next(folder.glob('*.mp4')), worker.probe, None)['eidr_for'], [GOOD, 'movie'])
 
     def test_mkv(self):
         source, _ = self.source(1)

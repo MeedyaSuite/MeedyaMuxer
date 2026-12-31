@@ -439,6 +439,8 @@ struct CatalogSettings: View {
     @AppStorage(SaveNfoSetting.key) private var saveNfo = true
     // Whether a lookup asks Wikidata for a missing EIDR (D-623). On unless switched off.
     @AppStorage(WikidataSetting.key) private var wikidata = true
+    // What happens to another title's EIDR (D-627).
+    @AppStorage(EIDRChangeChoice.key) private var eidrChange = EIDRChangeChoice.replace.rawValue
 
     // The page content.
     /// The page's content: credentials, the choice of catalogs and the lookup settings.
@@ -512,6 +514,13 @@ struct CatalogSettings: View {
                         + "for films and television). Only the title's IMDb, TMDB, TheTVDB or Apple number, and the app's name, "
                         + "version and the project's web address, are sent. Many films are found; many television episodes are not.")
             Link("EIDR numbers from Wikidata (CC0)", destination: URL(string: "https://www.wikidata.org/")!)
+            // For a file looked up again and matched to a different title (D-627).
+            Picker("When the title changes, an old EIDR number", selection: $eidrChange) {
+                ForEach(EIDRChangeChoice.allCases) { Text($0.label).tag($0.rawValue) }
+            }
+            SettingNote(summary: "Queued and batch jobs never ask: they keep the old number and say so.",
+                        detail: "Queued and batch jobs never ask: they keep the old number and say so. A replaced or removed number "
+                        + "stays in the file as a former number. With Wikidata switched off, no new number is found.")
             // Whether to save the second picture for Plex and Infuse (D-616).
             Toggle("Also save the pictures Plex and Infuse look for", isOn: $videoNamedPicture)
             // Why there are two names, and when to switch it off.

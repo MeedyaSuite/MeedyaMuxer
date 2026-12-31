@@ -626,3 +626,4 @@ machine-detectable:
 | [D-625](625-meedyadl-keeps-an-eidr-that-is-already-there-and-does-not-look-one-up.md) | 2026-12-31 | MeedyaDL keeps an EIDR that is already there and does not look one up | in force |
 | [D-626](626-eidr-what-is-sent-and-when-an-old-number-is-dropped.md) | 2026-12-31 | EIDR: what is sent, and when an old number is dropped (settled from principles; supersedes D-624 in part) | in force |
 | [D-627](627-what-happens-to-an-eidr-when-the-title-changes-is-a-setting-and-the-default-replaces-it-only-when-a-new-one-is-found.md) | 2026-12-31 | What happens to an EIDR when the title changes is a setting; the default replaces it only when a new one is found | in force |
+| [D-628](628-a-file-only-says-what-its-eidr-belongs-to-when-it-states-it-and-queued-jobs-never-ask.md) | 2026-12-31 | A file only says what its EIDR belongs to when it states it, and queued jobs never ask | in force |

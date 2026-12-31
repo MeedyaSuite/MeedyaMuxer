@@ -259,6 +259,10 @@ final class LookUpSession: ObservableObject {
                 let path = String(decoding: body, as: UTF8.self)
                 phase = .saved(path)
                 message = remembered ? "Saved. These catalogues will be used automatically from now on." : "Saved."
+                // A kept EIDR that may be another title's is said here, or it would only be in the worker's lines (D-627).
+                for line in result.lines {
+                    if let range = line.range(of: "Metadata warning: EIDR") { message = (message ?? "") + " " + String(line[range.lowerBound...]) }
+                }
             } else {
                 phase = .ready
                 fail("The tagged copy could not be saved. " + (EngineCall.failureReason(in: result.lines) ?? "Nothing was written."), lines: result.lines)

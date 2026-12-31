@@ -18,6 +18,28 @@ enum WikidataSetting {
     static func isOn(in store: SettingsStore) -> Bool { store.object(forKey: key) as? Bool ?? true }
 }
 
+/// What happens to a file's EIDR when a lookup finds it is a different title (Settings, Catalogs; D-627).
+enum EIDRChangeChoice: String, CaseIterable, Identifiable {
+    // The raw values are stored and sent to the worker.
+    case replace, keep, remove, ask
+    var id: String { rawValue }
+    // The key the choice is stored under.
+    static let key = "catalogEIDRChange"
+    // The wording beside the choice.
+    var label: String {
+        switch self {
+        case .replace: return "Replace it only when a new one is found"
+        case .keep: return "Keep it and warn"
+        case .remove: return "Replace it, or remove it when none is found"
+        case .ask: return "Ask which to keep when a new one is found"
+        }
+    }
+    // A missing or damaged setting means the first choice.
+    static func current(in store: SettingsStore) -> EIDRChangeChoice {
+        (store.object(forKey: key) as? String).flatMap(Self.init(rawValue:)) ?? .replace
+    }
+}
+
 /// How a lookup starts. Automatic is the default; asking each time is the older "Choose which catalogs" question.
 ///
 /// The raw string value is what is stored in settings and sent to the worker, so do not rename the cases.
@@ -229,6 +251,8 @@ enum CatalogChoices {
         payload["music"] = musicBrainzOn(in: store) ? [musicBrainzName] : [String]()
         // Whether a missing EIDR is asked of Wikidata (D-623); on unless switched off.
         payload["wikidata"] = WikidataSetting.isOn(in: store)
+        // What to do with another title's EIDR (D-627).
+        payload["eidrChange"] = EIDRChangeChoice.current(in: store).rawValue
         // The finished payload.
         return payload
     }

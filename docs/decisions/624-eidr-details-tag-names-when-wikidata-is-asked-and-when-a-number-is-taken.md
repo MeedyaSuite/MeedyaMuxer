@@ -2,7 +2,7 @@
 
 **Date:** 2026-12-31
 **Status:** in force
-**Superseded in part by:** D-626 (when an old number is dropped, and what a dropped number means).
+**Superseded in part by:** D-626 (when an old number is dropped, and what a dropped number means), D-627 (the default no longer drops it).
 **Question:** not put to the owner. These are NOT the owner's own choices: the assistant settled them from earlier decisions and the owner's principles while building D-623, and the owner may change any of them.
 **Answer:**
 - Tags: MP4 and MOV `MeedyaMeta:EIDRId` and `MeedyaMeta:EIDRFormerIds`; MKV `EIDR` (not in the Matroska specification); `.nfo` `<uniqueid type="eidr">`, never the default. The value is the full upper-case `10.5240/...` form.

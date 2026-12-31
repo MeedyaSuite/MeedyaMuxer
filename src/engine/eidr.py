@@ -25,6 +25,8 @@ ANSWER_LIMIT = 1024 * 1024
 RETRY_WAIT = 5
 # Asked to wait longer than that, the app asks nothing for at least this long (seconds): a whole batch.
 BATCH_PAUSE = 3600
+# And never longer than a day, whatever it says.
+PAUSE_LIMIT = 86400
 # Where this query's own "last request" time is kept (music_catalog.RequestLimiter).
 LIMITER_FILE = Path('Library/Application Support/MeedyaMuxer/wikidata.lock')
 LOG = logging.getLogger('MacRemuxHelper')
@@ -120,7 +122,8 @@ def lookup(kind, ids, opener, limiter=None, sleep=time.sleep):
     # A long wait the service asked for is noted beside the limiter's file, so every job of the batch honours it.
     pause = limiter.path.with_suffix('.wait')
     try:
-        if time.time() < float(pause.read_text()):
+        # Only a time within the limit is believed, so a huge or damaged saved value cannot switch the lookup off for good.
+        if 0 < float(pause.read_text()) - time.time() <= PAUSE_LIMIT:
             return None, None, 'Wikidata asked the app to wait, so it was not asked'
     except (OSError, ValueError):
         pass
@@ -136,8 +139,10 @@ def lookup(kind, ids, opener, limiter=None, sleep=time.sleep):
                     raise
                 asked = str((error.headers or {}).get('Retry-After') or '').strip()
                 # A date or a number of seconds above the limit: do not ask again for the rest of the batch.
-                if asked and not (asked.isdigit() and int(asked) <= RETRY_WAIT):
-                    seconds = max(int(asked) if asked.isdigit() else 0, BATCH_PAUSE)
+                # Only plain digits are read as seconds, and no more than nine of them.
+                waited = int(asked[:9]) if re.fullmatch(r'[0-9]+', asked) else None
+                if asked and (waited is None or waited > RETRY_WAIT):
+                    seconds = min(max(waited or 0, BATCH_PAUSE), PAUSE_LIMIT)
                     try:
                         pause.parent.mkdir(parents=True, exist_ok=True)
                         pause.write_text(str(time.time() + seconds))
@@ -146,7 +151,7 @@ def lookup(kind, ids, opener, limiter=None, sleep=time.sleep):
                     raise
                 if attempt == 2:
                     raise
-                sleep(int(asked) if asked else RETRY_WAIT)
+                sleep(waited if asked else RETRY_WAIT)
         if len(data) > ANSWER_LIMIT:
             raise ValueError('the answer is too large')
         rows = json.loads(data)['results']['bindings']

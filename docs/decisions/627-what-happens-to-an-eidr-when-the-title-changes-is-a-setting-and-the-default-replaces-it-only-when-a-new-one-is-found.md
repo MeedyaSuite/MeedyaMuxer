@@ -7,5 +7,5 @@
 Read as: a setting with the three options offered plus a fourth, "ask which to keep, if a new one is found". The default is "replace only if found". ("Ocluds" read as "include".)
 **Rules out:** removing an EIDR by default when no new one is found.
 **Supersedes:** D-624 and D-626 in part (a changed catalog ID no longer drops the number by default).
-**Where:** not built yet.
+**Where:** `fill_eidr` in `src/engine/remux_helper.py`; `eidr_change` in `src/engine/catalog_lookup.py`; Settings, Catalogs and Look Up & Tag.
 **Issue:** #788

@@ -18,6 +18,7 @@ import sys
 import tempfile
 # unittest is the test framework.
 import unittest
+from unittest import mock
 from pathlib import Path
 from unittest.mock import patch
 
@@ -280,6 +281,16 @@ class SaveStep(Case):
         self.assertEqual(len(self.packages), 1)
 
     # Scenario: with no picks the file's own metadata is kept (the old "Skip"), and no preview unless asked.
+    def test_an_unreadable_choice_for_an_old_eidr_stops_the_save(self):
+        code, _out, err = self.invoke(worker.run_catalog_save, self.job(eidr_change='delete'))
+        self.assertNotEqual(code, 0)
+        self.assertIn('old EIDR', err)
+
+    def test_the_jobs_choice_for_an_old_eidr_is_passed_on(self):
+        with mock.patch.object(worker, 'fill_eidr') as filled:
+            self.invoke(worker.run_catalog_save, self.job(eidr_change='keep'))
+        self.assertEqual(filled.call_args[0][3], 'keep')
+
     def test_no_picks_saves_with_the_existing_metadata(self):
         code, _out, err = self.invoke(worker.run_catalog_save, self.job())
         self.assertIsNone(code, err)

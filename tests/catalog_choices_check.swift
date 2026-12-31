@@ -59,6 +59,12 @@ struct CatalogChoicesCheck {
         // The payload (built before any change) must name musicbrainz in its music list.
         expect((payload["music"] as? [String]) == ["musicbrainz"], "the payload names MusicBrainz when ticked")
         expect(payload["wikidata"] as? Bool == true, "the Wikidata EIDR tick is on by default")
+        // What happens to an old EIDR: replaced only when a new one is found, unless chosen otherwise (D-627).
+        expect(payload["eidrChange"] as? String == "replace", "replace by default")
+        store.set("ask", forKey: EIDRChangeChoice.key)
+        expect(CatalogChoices.workerPayload(in: store, skipAll: false)["eidrChange"] as? String == "ask", "the stored choice is sent")
+        store.set("junk", forKey: EIDRChangeChoice.key)
+        expect(CatalogChoices.workerPayload(in: store, skipAll: false)["eidrChange"] as? String == "replace", "a damaged value means replace")
         // Untick MusicBrainz.
         CatalogChoices.setMusicBrainz(false, in: store)
         // The choice must be remembered.
