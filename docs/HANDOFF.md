@@ -11,9 +11,9 @@ Updated 31 December 2026.
 - Full test suite at commit `81a7ff6c` (all naming, sing-along and wording changes): 5,927 tests, 1 failure, 5 skipped. The failure was a random one: the decoding-message count for a damaged file depended on thread timing. Fixed in the commit that carries this page; the analysis tests pass (the once-failing one 20 times in a row). The full suite has not been run again since that fix or the damaged-checksum-list fix (`fe8ad8d0`).
 - Build 115's DMG is in `.claude/worktrees/b115-build-final/build/release/`.
 
-- Joining mixed frame rates (#791, #207, D-629) is built and pushed, after build 115: not reviewed by another tool, full suite not run, no real files or players. The "this video is really 16:9 / 4:3" choice is in the engine only (`declaredShape` job field); the app has no control for it.
+- Joining mixed frame rates (#791, #207, D-629) is built and pushed, after build 115. Opus review round 1 found five serious faults; they are fixed, the re-check is pending. Smaller points: #796. No full suite on the fixes, no Codex review, no real files or players. The "this video is really 16:9 / 4:3" choice is in the engine only (`declaredShape` job field); the app has no control for it.
 - Known not to join: Apple hardware HEVC first and x265 with B-frames second, at one frame rate, into MP4 or MOV (#791).
-- Owner decision D-630 (downmixes carry Dolby Surround / Pro Logic by default) is recorded and not built (#793).
+- Downmixes carry Dolby Surround / Pro Logic by default (D-630, D-631): designed, not built. Plan: `docs/plans/downmix-surround.md` (#793). Related: #794, #795.
 
 ## Not checked (nobody has done these)
 - Playing on Plex, Jellyfin, a television, QuickTime or Apple TV; a real network drive; a real disc; real HDR10+ or Dolby Vision films.
