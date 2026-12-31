@@ -5802,7 +5802,7 @@ def refuse_descriptions_to_cut(name, path, movie):
     found = (same_container(movie, '.mp4') or same_container(movie, '.mov')) and picture_descriptions_in(path)
     if found:
         raise ValueError(f'{name} holds {found} separate picture descriptions (different picture settings in different '
-                         'parts). Joining or trimming it would keep only one of them, so parts of it would not play. Use '
+                         'parts). Joining or trimming it would keep only one of them, so parts of it could play wrongly. Use '
                          'the original files it was made from instead. Nothing was saved.')
 
 
@@ -25045,17 +25045,24 @@ def shape_bytes_only(before, after):
 def mkvtoolnix_view(path, folder):
     found = json.loads(run(tool('mkvmerge'), '-J', str(path)))
     container = {key: value for key, value in found['container']['properties'].items()
-                 if key not in ('segment_uid', 'muxing_application', 'writing_application', 'date_utc', 'date_local')}
+                 # The stated length is worked out from the packets, whose times and lengths declared_shape_facts compares.
+                 if key not in ('segment_uid', 'muxing_application', 'writing_application', 'date_utc', 'date_local', 'duration')}
+    # Not compared: the places the shape itself is written, and a sound track's stated block length. FFmpeg's copy leaves it
+    # out, and whether putting it back keeps a shorter last block as it was depends on the file, so declare_picture_shape
+    # tries both and the packet lengths decide.
+    left_out = {'video': ('codec_private_data', 'codec_private_length', 'display_dimensions', 'display_unit'),
+                'audio': ('default_duration',)}
     tracks = [(track['type'], track['codec'], {key: value for key, value in track['properties'].items()
-               if track['type'] != 'video' or key not in ('codec_private_data', 'codec_private_length', 'display_dimensions')})
-              for track in found['tracks']]
+               if key not in left_out.get(track['type'], ())}) for track in found['tracks']]
     attachments = [(item.get('file_name'), item.get('content_type'), item.get('description'), item.get('size'))
                    for item in found.get('attachments', [])]
     texts = {}
     for kind in ('chapters', 'tags'):
         target = Path(folder) / f'{path.name}.{kind}.xml'
         run(tool('mkvextract'), str(path), kind, str(target))
-        texts[kind] = target.read_text(encoding='utf-8') if target.is_file() and target.stat().st_size else ''
+        text = target.read_text(encoding='utf-8') if target.is_file() and target.stat().st_size else ''
+        # mkvpropedit writes "undetermined" as the language of a tag that states none, which says the same thing.
+        texts[kind] = re.sub(r'[ \t]*<TagLanguageIETF>und</TagLanguageIETF>\r?\n', '', text)
     return container, tracks, attachments, texts
 
 
@@ -25063,7 +25070,9 @@ def mkvtoolnix_view(path, folder):
 # enabled marks, chapters and tags back into the new copy.
 def restore_mkvtoolnix_view(source, revised, folder):
     container, tracks, _, texts = mkvtoolnix_view(source, folder)
-    if len(json.loads(run(tool('mkvmerge'), '-J', str(revised)))['tracks']) != len(tracks):
+    copied = json.loads(run(tool('mkvmerge'), '-J', str(revised)))['tracks']
+    stated = json.loads(run(tool('mkvmerge'), '-J', str(source)))['tracks']
+    if len(copied) != len(tracks):
         raise ValueError('Declaring the shape would have changed more than the shape, so no copy was saved.')
     edits = ['--edit', 'info', *(('--set', f'title={container["title"]}') if container.get('title') else ('--delete', 'title'))]
     for number, (_, _, properties) in enumerate(tracks, 1):
@@ -25071,6 +25080,11 @@ def restore_mkvtoolnix_view(source, revised, folder):
                   '--set', f'flag-enabled={int(properties.get("enabled_track", True))}']
         if properties.get('language_ietf'):
             edits += ['--set', f'language-ietf={properties["language_ietf"]}']
+        # FFmpeg's copy states some details its own way: put the source's back, or take out one it added.
+        for key, name in (('audio_bits_per_sample', 'bit-depth'), ('default_duration', 'default-duration')):
+            wanted, got = stated[number - 1]['properties'].get(key), copied[number - 1]['properties'].get(key)
+            if wanted != got:
+                edits += ['--delete', name] if wanted is None else ['--set', f'{name}={wanted}']
     for kind, option in (('chapters', ('--chapters',)), ('tags', ('--tags',))):
         target = str(Path(folder) / f'{source.name}.{kind}.xml') if texts[kind] else ''
         edits += [*option, target if kind == 'chapters' else f'all:{target}']
@@ -25090,8 +25104,17 @@ def declare_picture_shape(path, shape, report):
             video = next(track for track in probe(revised)['streams'] if is_motion_video(track))
             if video.get('display_aspect_ratio') != shape:
                 raise ValueError(f'The copy does not state {shape}. Nothing was saved.')
-            if (mkvtoolnix_view(path, folder) != mkvtoolnix_view(revised, folder)
-                    or declared_shape_facts(path) != declared_shape_facts(revised) or not shape_bytes_only(path, revised)):
+            view = mkvtoolnix_view(path, folder)
+            facts = declared_shape_facts(path)
+            same = declared_shape_facts(revised) == facts
+            if not same:
+                # A stated block length can lengthen a shorter last block of sound: take those back out and look again.
+                edits = [part for number, (kind, _, properties) in enumerate(view[1], 1) if kind == 'audio'
+                         for part in ('--edit', f'track:{number}', '--delete', 'default-duration')]
+                if edits:
+                    run(tool('mkvpropedit'), str(revised), *edits)
+                    same = declared_shape_facts(revised) == facts
+            if not same or view != mkvtoolnix_view(revised, folder) or not shape_bytes_only(path, revised):
                 raise ValueError('Declaring the shape would have changed more than the shape, so no copy was saved.')
         os.replace(revised, path)
         report(f'The picture shape is now stated as {shape}, as you chose. Pictures, sound and timing are unchanged and '
@@ -40161,6 +40184,8 @@ def keep_section_shapes(output, parts, movies, work, extension):
     check_section_times(output, written, parts, movies)
     # Sections of one shape with different setup data: Apple's decoder must show every picture as well, where the app has it.
     if len(setups) > len({shape for shape, _ in setups}):
+        if lead_in_checks.apple_helper() is not None:
+            progress('Checking every picture with Apple\'s decoder. On a long film this can take a while.')
         shown = apple_picture_count(output, first)
         if shown is None:
             LOG.warning('Apple\'s decoder could not check the joined file; FFmpeg decoded every picture.')
@@ -40224,7 +40249,10 @@ def apple_picture_count(output, most):
     # Count the pictures Apple's decoder shows, reading at most 'most + 1' so a surplus is noticed.
     try:
         # apple_pictures returns the list of pictures Apple's decoder showed; the length is the count.
-        return len(lead_in_checks.apple_pictures(helper, str(output), 0, most + 1))
+        # The whole film is read, so the time allowed grows with it, with no upper limit: 20 pictures a second is well
+        # under what a busy Mac manages at 4K. The ordinary ceiling is for short runs of pictures.
+        limit = max(lead_in_checks.apple_limit(most + 1), (most + 1) / 20 + 120)
+        return len(lead_in_checks.apple_pictures(helper, str(output), 0, most + 1, limit))
     # The helper failed, or gave an answer that cannot be read.
     except (lead_in_checks.CheckFailed, OSError, ValueError) as error:
         # Log the traceback.

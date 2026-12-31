@@ -173,10 +173,10 @@ def apple_limit(count):
 
 
 # Runs the Apple decode helper (AppleDecodeCheck): arguments are the file, the start time and the picture count; it prints one line 'time hash' per picture. Raises CheckFailed on a stall (timeout), a non-zero exit, or output that cannot be read.
-def apple_pictures(helper, path, start, count):
+def apple_pictures(helper, path, start, count, limit=None):
     """[(time, hash)] of the first count pictures Apple's decoder gives from a time on."""
-    # The time allowed.
-    limit = apple_limit(count)
+    # The time allowed: the caller's own, where it reads far more than a run around a start.
+    limit = limit or apple_limit(count)
     # Always remove the reference file, even if the decoder fails.
     try:
         # Run it, with that limit.

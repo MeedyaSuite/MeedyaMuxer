@@ -36,7 +36,7 @@ Version 0.38.0, internal test builds 89 to 115. Not published.
 - A file that holds more than one picture description is no longer joined or trimmed into a file that cannot play; it is refused with the reason.
 - Clips that are interlaced and progressive, or with different field order, are no longer joined under one label.
 - Clips with different HDR details are refused even when their picture shapes differ too.
-- If Apple's decoder cannot read a joined file, nothing is saved.
+- If Apple's decoder cannot read a joined file, nothing is saved. The time allowed for that check grows with the film, so a long film is not refused for taking a while.
 - HEVC clips of one size and shape made with different encoder settings can be joined into MP4 and MOV.
 - Check Video: the number of decoding messages for a damaged file no longer changes from one run to the next.
 - The sing-along text files are saved beside the film again.

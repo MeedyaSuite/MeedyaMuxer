@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import media_fixtures as media
@@ -396,6 +397,25 @@ class ReviewFindings(JoinCase):
             self.refused(sources, f'{name}.mov', 'interlaced', acceptDetailLoss=True)
         self.join('tt.mov', (top, clip(self.folder / 't2.mov', 25, 1, (*standard, '-flags', '+ildct', '-vf', 'setfield=tff'), pcm)),
                   acceptDetailLoss=True)
+
+
+class LongFilmsGetTimeForApplesDecoder(unittest.TestCase):
+    """The check reads the whole joined film, so its time limit has to grow with the film (#791)."""
+    def test_time_limit_grows_with_the_pictures(self):
+        sys.path.insert(0, str(Path(WORKER).parent))
+        import lead_in_checks
+        import remux_helper
+        seen = []
+
+        def fake(command, limit=None):
+            seen.append(limit)
+            return subprocess.CompletedProcess(command, 0, '0.0 x\n', '')
+
+        with mock.patch.object(lead_in_checks, '_run', fake), mock.patch.object(lead_in_checks, 'apple_helper', lambda: 'helper'):
+            remux_helper.apple_picture_count('film.mp4', 260_000)
+            remux_helper.apple_picture_count('clip.mp4', 100)
+        self.assertGreaterEqual(seen[0], 260_000 / 20)
+        self.assertGreaterEqual(seen[1], lead_in_checks.apple_limit(101))
 
 
 if __name__ == '__main__':

@@ -81,6 +81,24 @@ class DeclaredShape(unittest.TestCase):
         self.assertEqual(done.returncode, 0, done.stdout[-3000:] + done.stderr[-2000:])
         self.assertEqual(self.details(wide), self.details(plain))
 
+    def test_ordinary_sound_and_containers_are_still_saved(self):
+        """FFmpeg's copy writes some sound details, the shape's unit and an 'undetermined' tag language its own way."""
+        video = ('-map', '0:v:0', '-c:v', 'copy')
+        sound = ('-f', 'lavfi', '-i', 'sine=r=48000:d=2', '-map', '1:a')
+        for name, codec in (('mp2.mkv', 'mp2'), ('mp3.mkv', 'libmp3lame'), ('aac.mkv', 'aac'), ('eac3.mkv', 'eac3'),
+                            ('pcm.mkv', 'pcm_s24le'), ('flac.mkv', 'flac'), ('opus.mkv', 'libopus'), ('moving.mov', 'ac3')):
+            with self.subTest(name):
+                source, output = self.folder / name, self.folder / f'wide-{name}.mkv'
+                made = run(media.FFMPEG, '-v', 'error', '-nostdin', '-y', '-i', self.source, *sound, *video, '-c:a', codec, source)
+                if made.returncode:
+                    self.skipTest(f'FFmpeg could not make {name}')
+                plain = self.remux(source, self.folder / f'plain-{name}.mkv')
+                if plain.returncode:
+                    self.skipTest(f'{name} is not saved unchanged either')
+                done = self.remux(source, output, declaredShape='16:9')
+                self.assertEqual(done.returncode, 0, done.stdout[-3000:] + done.stderr[-2000:])
+                self.assertEqual(self.shape(output), '16:9')
+
     def test_refused_outside_its_limits(self):
         h264 = self.folder / 'h264.mkv'
         run(media.FFMPEG, '-v', 'error', '-nostdin', '-y', '-f', 'lavfi', '-i', 'testsrc2=s=640x360:r=25:d=1', '-c:v', 'libx264',
