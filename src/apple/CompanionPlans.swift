@@ -159,6 +159,33 @@ enum DeepPCMChoice {
     }
 }
 
+/// Settings, Audio: "When surround sound is folded into fewer speakers" (#793, D-630). Whether a downmix hides the surround in the
+/// remaining speakers, so a surround receiver can bring it out again, or is a plain mix. A file's own choice in Edit Options wins over the
+/// setting, and the setting wins over this default (D-518). The stored words are the worker's own.
+enum DownmixStyle {
+    /// The UserDefaults key the setting is saved under.
+    static let key = "downmixStyle"
+    /// The default: the owner's rule (the surround mix).
+    static let standard = "surround"
+    /// Every value the worker accepts, in the order shown.
+    static let all = ["surround", "plain"]
+
+    /// The words shown for a stored value; an unknown value is returned as it is.
+    static func title(_ value: String) -> String {
+        switch value {
+        case "surround": return "Dolby Surround / Pro Logic mix (Recommended)"
+        case "plain": return "Plain mix"
+        default: return value
+        }
+    }
+
+    /// The stored setting. An unknown or missing value is the standard one.
+    static func setting(_ defaults: SettingsStore = UserDefaults.standard) -> String {
+        let stored = defaults.object(forKey: key) as? String ?? standard
+        return all.contains(stored) ? stored : standard
+    }
+}
+
 /// Settings, Remuxing: "Add Dolby Vision to" (build 84, D-362). Whether a batch-wide "Add Dolby Vision" reaches the main
 /// video only (the first video track, the one players show) or every video track that can take it. A tick made on one
 /// track in a file's own options always wins. Missing or unknown means the main video only.

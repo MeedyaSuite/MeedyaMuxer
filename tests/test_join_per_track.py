@@ -132,8 +132,8 @@ class MenuTests(unittest.TestCase):
     def test_the_titles_name_the_format_and_the_clip_it_comes_from(self):
         menu = menu_for(check(*two_track_pair(), lengths=(35, 5000)), 2)
         titles = {o['reference']: o['title'] for o in menu['options']}
-        self.assertEqual(titles[1], 'DTS 5.1(side) 768 kbit/s, as in clip 2 (the longest)')
-        self.assertEqual(titles[0], 'Dolby Digital 5.1(side) 448 kbit/s, as in clip 1')
+        self.assertEqual(titles[1], 'DTS 5.1(side), to match clip 2 (the longest)')
+        self.assertEqual(titles[0], 'Dolby Digital 5.1(side), to match clip 1')
 
     def test_the_menus_are_independent_of_each_other(self):
         # Track 2 can become DTS (clip 2's format), track 3 can become AAC (clip 2's format) or Dolby: each is judged alone.

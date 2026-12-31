@@ -192,6 +192,8 @@ import mp4_audio_boxes
 import audio_flags
 # Optional re-encode of oversized Dolby sound tracks (#512, D-327): rules, tables, header reading and checks.
 import audio_reencode as reencode
+# The surround folds of a downmix (issue #793).
+import downmix
 # The central DTS table (D-310, D-311): kinds, headphone mixes and their Run Log wording.
 import dts_variant
 # stereo_kind: the one table of two-channel sound kinds (stereo, binaural, matrixed, made for headphones; D-316, D-318).
@@ -7953,6 +7955,14 @@ def source_problem(path):
     return None
 
 
+# The filter of the optional Pro Logic II stereo copy: the surround fold, whatever the downmix setting says. A layout the fold
+# does not know keeps FFmpeg's own matrix, limited so that it cannot clip.
+def matrix_copy_filter(layout):
+    if downmix.fold_kind(layout, 'stereo'):
+        return downmix.fold_filter(layout, 'stereo')
+    return 'aresample=out_chlayout=stereo:matrix_encoding=dplii:rematrix_maxval=1.0'
+
+
 # The remux itself; see remux above.
 def _remux(source, destination, report, aac_actions=None, alac_tracks=None, approved_audio_changes=None,
           auto_titles=False, confirm_fallbacks=None, replace_revision=None, pgs_sidecars=False,
@@ -8517,7 +8527,7 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
                 # makes a Dolby Pro Logic II style downmix.
                 targets[len(planned)] = {'layout': 'stereo', 'channels': 2, 'rate': rate,
                                          'sample_format': sample_format,
-                                         'filter': 'aresample=out_chlayout=stereo:matrix_encoding=dplii',
+                                         'filter': matrix_copy_filter(stream.get('channel_layout')),
                                          'matrix': True}
                 # Add the companion to the plan.
                 planned.append((stream, codec, False))
@@ -15687,6 +15697,25 @@ def refuse_without_space_for_companions(source, destination, movie, planned, tar
                            f'(the copy plus up to {size_words(extra)} of lossless sound); {size_words(free)} is free.')
 
 
+# How a downmix is made for the job being run: 'surround' (hidden surround, D-630) or 'plain'. None: the app's setting, which it
+# passes as MEEDYA_DOWNMIX_STYLE; with neither, 'surround'. A job's own "downmix_style" wins (D-518).
+DOWNMIX_STYLES = ('surround', 'plain')
+DOWNMIX_STYLE = None
+
+
+def use_downmix_style(value):
+    """Take the choice a job states (None when it states none). Raises ValueError for a word that is not a choice."""
+    global DOWNMIX_STYLE
+    if value is not None and value not in DOWNMIX_STYLES:
+        raise ValueError('The saved job names a downmix choice this version does not know.')
+    DOWNMIX_STYLE = value
+
+
+def current_downmix_style():
+    stated = DOWNMIX_STYLE or os.environ.get('MEEDYA_DOWNMIX_STYLE')
+    return stated if stated in DOWNMIX_STYLES else 'surround'
+
+
 # Plan companion rate, layout and depth and identify changes requiring approval. speaker_fallback names what an ALAC
 # companion of a 7.1 track does (D-109): the choices in WIDE_FALLBACKS keep all eight channels in ALAC's 7.1 wide
 # layout; any other value, or none, leaves today's rules (a downmix that needs approval).
@@ -15697,7 +15726,7 @@ def refuse_without_space_for_companions(source, destination, movie, planned, tar
 # Returns a pair (settings dictionary, None) on success or (None, reason text) when the companion cannot be made.
 # The settings hold layout, channels, rate, depth, sample_format, filter chain, depth_reduced, changes and apple_encoder.
 # No side effects except probing the encoder through helpers.
-def companion_parameters(track, codec, layouts, speaker_fallback=None):
+def companion_parameters(track, codec, layouts, speaker_fallback=None, downmix_style=None):
     # The source channel layout name (for example '5.1'); None when ffprobe did not report one.
     layout = track.get('channel_layout')
     # Without a known layout a verified companion cannot be built, so give up with a reason.
@@ -15723,6 +15752,8 @@ def companion_parameters(track, codec, layouts, speaker_fallback=None):
         # Look the sample format up in a small table; 0 when it is not listed.
         source_depth = {'u8': 8, 'u8p': 8, 's16': 16, 's16p': 16}.get(track.get('sample_fmt'), 0)
     # Plain-English changes that need approval are collected here.
+    # The surround fold this copy makes, when it makes one.
+    fold = None
     changes = []
     # ffmpeg audio filters to apply, in order, are collected here.
     filters = []
@@ -15784,7 +15815,12 @@ def companion_parameters(track, codec, layouts, speaker_fallback=None):
             target_layout, target_channels = target
             # Explicitly select the mix so ALAC can be compared with the same rendered PCM.
             # aresample down-mixes to the target layout and outputs 32-bit planar samples (s32p) so no precision is lost before the encoder.
-            filters.append(f'aresample=out_chlayout={target_layout}:osf=s32p')
+            # The surround is hidden in the mix unless the plain mix was chosen (D-630).
+            if (downmix_style or current_downmix_style()) == 'surround' and downmix.fold_kind(layout, target_layout):
+                fold = downmix.fold_kind(layout, target_layout)
+                filters.append(downmix.fold_filter(layout, target_layout) + ',aformat=sample_fmts=s32p')
+            else:
+                filters.append(f'aresample=out_chlayout={target_layout}:osf=s32p')
             # Record the new layout and channel count.
             layout, channels = target_layout, target_channels
     # The layout can change in the steps above (a mix-down, for example 4.1 to 4.0), so Apple's list is checked again against the
@@ -15872,7 +15908,8 @@ def companion_parameters(track, codec, layouts, speaker_fallback=None):
     # Put the most important change first in the list.
     if channels < original_channels:
         # Down-mix change text, inserted at the front of the list.
-        changes.insert(0, f'Downmix: {original_layout} ({original_channels} channels) → {layout} ({channels} channels).')
+        hidden = ' The back surrounds are hidden in the surround pair (Surround EX / Pro Logic IIx).' if fold == 'ex' else ''
+        changes.insert(0, f'Downmix: {original_layout} ({original_channels} channels) → {layout} ({channels} channels).{hidden}')
     # Wide relabel (all channels kept).
     elif wide:
         # Insert the wide-layout wording first.
@@ -25129,6 +25166,8 @@ def declare_picture_shape(path, shape, report):
 def run_native_job(job, batch=False, nested=False):
     # A job that is a step inside another job (a disc save made as MP4 or MOV, D-547) writes to that job's log, keeps that job's
     # approvals and watched file as they were, and puts its progress into the last part of the bar.
+    # How this job's downmixes are made (#793); a word that is not a choice is refused before anything is written.
+    use_downmix_style(job.get('downmix_style'))
     outer = dict(detail_approval, accepted=set(detail_approval['accepted'])) if nested else None
     outer_watch = job_control.watched() if nested else None
     if nested:
@@ -29076,6 +29115,9 @@ def join_gate(source, track, target, reference_source=None, reference_track=None
             # A loss, not a refusal.
             # Either the clip has the mark and the matched file does not, or the matched file has it and the clip does not.
             has_mark = 'surround_mark' in reencode.unique_features(join_track_settings(source, track))
+            # A clip without the mark claims nothing: the mark is only written where it is true (D-631).
+            if not has_mark:
+                continue
             # A stereo track given more speakers: worded for that, with its own marker (D-488).
             if widened and has_mark:
                 # One item, and only one: the stated-mark check above may have listed it already.
@@ -29085,8 +29127,13 @@ def join_gate(source, track, target, reference_source=None, reference_track=None
                 continue
             answer['losses'].append({'heading': 'Dolby Surround mark', 'effect': (
                 'The matched file does not carry the mark, so the converted track no longer says its stereo holds '
-                'folded-in surround.' if has_mark else 'The matched file carries the mark and this track does not, so the '
-                'converted track would say its stereo holds folded-in surround when it does not.')})
+                'folded-in surround.')})
+        # A 6.1 or 7.1 clip folded into 5.1 hides its back surrounds in the surround pair, so a matched Surround EX mark is
+        # not one it must already state (D-630). It is written only when true for the whole track.
+        elif (feature == 'surround_ex' and join_fold_kind(track, target, speakers) == 'ex'
+              and 'surround_ex' not in reencode.unique_features(join_track_settings(source, track))
+              and join_track_settings(reference_source, reference_track).get('dsurex_mode') == 2):
+            continue
         # The encoder's default downmix pair (centre -4.5 dB, surround -6 dB) is an agreed loss; a deliberate level blocks (D-491).
         elif feature == 'downmix' and reencode.downmix_difference_is_default(
                 join_track_settings(source, track), join_track_settings(reference_source, reference_track),
@@ -29113,6 +29160,13 @@ def join_gate(source, track, target, reference_source=None, reference_track=None
                                                        reference_track.get('codec_name')))
             # Refused.
             answer['allowed'] = False
+    # The clip and the matched file both state the mark, but other parts of the track do not, so it is not written (D-631).
+    if (target.get('channels') == 2 and reference_track.get('join_whole_mark') is False and not widened
+            and 'surround_mark' in reencode.unique_features(join_track_settings(source, track))
+            and join_track_settings(reference_source, reference_track).get('dsur_mode') == 2):
+        answer['losses'].append({'heading': 'Dolby Surround mark', 'unmarked': True, 'why': 'other parts of this track are not marked',
+                                 'effect': 'Other parts of this track are not marked Dolby Surround, so the converted part is not '
+                                           'marked either.'})
     # A refusal clears the losses, as the gate itself does.
     if not answer['allowed']:
         # Nothing to agree to.
@@ -29141,7 +29195,7 @@ def join_label_phrases(source, track, target, clip=None, reference_source=None, 
     name = JOIN_AUDIO_TARGETS[target['codec_name']]
     # One phrase for each lost label (not the second compression, which the box states in words).
     phrases = [join_loss_phrase(track, f'{item["heading"]} label' if item.get('label') else item['heading'].lower().replace(' db', ' dB'),
-               item['why'] if item.get('label') else 'a track with more speakers cannot say it' if item.get('widened') else f'{name} cannot hold it' if is_lossless_target(
+               item['why'] if item.get('label') or item.get('unmarked') else 'a track with more speakers cannot say it' if item.get('widened') else f'{name} cannot hold it' if is_lossless_target(
                    target['codec_name']) else 'the converted track gets the downmix levels of the matched file'
                if item['heading'].startswith('Downmix levels (') and target['codec_name'] in JOIN_DOLBY_BIT_RATES
                else 'the matched file does not carry it', clip)
@@ -29742,8 +29796,31 @@ def speaker_places(source, target):
     return places
 
 
+# The speaker answers of a join: keep each speaker, mix with the surround hidden in a downmix (the default, D-630), or a plain mix.
+JOIN_SPEAKER_MODES = ('keep', 'mix', 'mix-plain')
+
+
+# Whether a speaker answer upmixes or downmixes (either kind of mix).
+def is_mix(mode):
+    return mode in ('mix', 'mix-plain')
+
+
+# The speaker answer a join job states: 'keep' when it states none. Raises ValueError for a word that is not an answer.
+def join_speaker_mode(job):
+    mode = job.get('speakers') or 'keep'
+    if mode not in JOIN_SPEAKER_MODES:
+        raise ValueError('The saved join names a speaker choice this version does not know. Check it again.')
+    return mode
+
+
+# The kind of surround fold this join makes of a track: 'surround' (into two channels), 'ex' (into 5.1 or 5.0), or None.
+def join_fold_kind(source, target, mode):
+    return downmix.fold_kind(speaker_layout(source), speaker_layout(target)) if mode == 'mix' else None
+
+
 # The filter that moves a track into the target's speakers. None means no speaker change is needed.
-# 'keep' places each speaker and leaves the rest silent. 'mix' upmixes or downmixes.
+# 'keep' places each speaker and leaves the rest silent. 'mix' and 'mix-plain' upmix or downmix; 'mix' hides the surround in a
+# downmix that can hold it, so a surround receiver can bring it out again (D-630).
 # speaker_filter: input source and target track dicts and a mode ('keep' or 'mix'). Output: an ffmpeg audio filter
 # text, or None. Raises ValueError (plain wording) when the layouts cannot be changed safely. Filters are
 # described at https://ffmpeg.org/ffmpeg-filters.html
@@ -29759,7 +29836,7 @@ def speaker_filter(source, target, mode):
         # The relabel alone, or no filter.
         return relabel.rstrip(',') or None
     # 'keep' mode:
-    if mode != 'mix':
+    if not is_mix(mode):
         # Only adding speakers is placed this way.
         places = speaker_places(old, new) if count < wanted else None
         # No safe placement.
@@ -29780,6 +29857,9 @@ def speaker_filter(source, target, mode):
         raise ValueError(f'The speaker layouts {old or count} and {new or wanted} cannot be mixed safely.')
     # For unnamed channels, first give them the layout names (channelmap).
     named = f'channelmap=channel_layout={old},' if unnamed_surround(source) else relabel
+    # A downmix that can hide the surround does, unless the plain mix was chosen.
+    if count > wanted and join_fold_kind(source, target, mode):
+        return f'{named}{downmix.fold_filter(old, new)}'
     # Down-mixing, or going to mono/stereo: resample with the target layout.
     if count > wanted or wanted <= 2:
         # The aresample option does the mixing.
@@ -30837,7 +30917,7 @@ def plan_lossless_audio(sources, movies, reference, speakers='keep', flac=False,
             continue
         # Keeping speakers uses the largest layout, so nothing is squeezed. Mixing follows the majority.
         # Layout shape: the reference's when mixing, otherwise the track with the most channels (the reference wins ties).
-        shape = expected if speakers == 'mix' else max(found, key=lambda t: (t.get('channels') or 0, t is expected))
+        shape = expected if is_mix(speakers) else max(found, key=lambda t: (t.get('channels') or 0, t is expected))
         # The target format: the reference's dict with the chosen channel count, PCM codec, and the lossy details cleared.
         target = dict(expected, channels=shape.get('channels'), codec_name='alac' if alac else 'flac' if flac else f'pcm_s{24 if deep else 16}le', profile=None, extradata_hash=None,
                       bits_per_raw_sample=('24' if deep else '16') if flac or alac else None, bit_rate=None,
@@ -30948,14 +31028,21 @@ def speaker_note(track, target, mode, matrix=None):
     # A matrix-encoded stereo track given more speakers.
     if matrix and old < new:
         # Mixing: the exact label. Not mixing: placed as before, and the matrix is not unfolded.
-        return (f', {reencode.MATRIX_UPMIX_LABEL[0].lower()}{reencode.MATRIX_UPMIX_LABEL[1:]}' if mode == 'mix' else
+        return (f', {reencode.MATRIX_UPMIX_LABEL[0].lower()}{reencode.MATRIX_UPMIX_LABEL[1:]}' if is_mix(mode) else
                 ', placed in the matching speakers with the others silent; its folded-in surround is not unfolded')
     # Without mixing...
-    if mode != 'mix':
+    if not is_mix(mode):
         # ...speakers are placed and the extra ones are silent.
         return ', placed in the matching speakers with the others silent'
-    # Mixing: more channels is an upmix, fewer is a downmix.
-    return ', upmixed' if old < new else ', downmixed'
+    # Mixing: more channels is an upmix, fewer is a downmix, which may hide the surround.
+    if old < new:
+        return ', upmixed'
+    kind = join_fold_kind(track, target, mode)
+    if kind == 'surround':
+        return ', downmixed with the surround hidden in the mix (Dolby Surround / Pro Logic II)'
+    if kind == 'ex':
+        return ', downmixed with the back surrounds hidden in the surround pair (Surround EX / Pro Logic IIx)'
+    return ', downmixed'
 
 
 # matrix_line: names one matrix-encoded stereo track that a join would give more speakers, for the speaker question. Inputs: the
@@ -30972,7 +31059,7 @@ def matrix_line(source, track, matrix):
 # channel is made up. Re-measured 21 December 2026 on FFmpeg 9.1.
 def matrix_upmix_note(speakers):
     # Mixing: the label, and what is estimated.
-    if speakers == 'mix':
+    if is_mix(speakers):
         # Plain words.
         return (f'{reencode.MATRIX_UPMIX_LABEL}: the centre, surround and bass channels are estimated, not decoded. Speech meant '
                 'for the centre plays equally from left, centre and right; the rear speakers can come out noticeably louder than the front, '
@@ -31160,8 +31247,18 @@ def join_track_menus(sources, movies, durations, speakers, container, whole, lim
             entry = dict(option)
             # The lossless ones are named by format; the others by the format they match and where it comes from.
             entry['title'] = {LOSSLESS_ALAC: 'Lossless ALAC', LOSSLESS_FLAC: 'Lossless FLAC', LOSSLESS_AUDIO: 'Lossless PCM'}.get(
-                option['reference']) or (f'{join_audio_label(slot["peers"][option["reference"]])}, as in clip {option["reference"] + 1}'
-                                          + (' (the longest)' if option['reference'] == longest else ''))
+                option['reference'])
+            if not entry['title']:
+                matched = slot['peers'][option['reference']]
+                number = option['reference'] + 1
+                entry['title'] = (f'{join_audio_label(dict(matched, bit_rate=0))}, to match clip {number}'
+                                  + (' (the longest)' if option['reference'] == longest else ''))
+                # The matched clip keeps its own rate; converted clips are made at the join's rate for the format.
+                if made := join_target_rate(matched):
+                    kept = int(matched.get('bit_rate') or 0)
+                    bracket = f' ({kept // 1000} kbit/s)' if kept else ''
+                    entry['detail'] = (f'Clip {number} stays as it is{bracket}. Converted clips are made at {made // 1000} kbit/s, '
+                                       f'to lose as little as possible.\n{entry["detail"]}')
             # Add it.
             options.append(entry)
         # Why choices are not offered: with options the check already wrote them with their prefix; without any, its lines are the reasons.
@@ -31325,7 +31422,8 @@ def join_choices_lines(job, sources, movies):
         # No pairing was needed or chosen.
         lines.append('  Track pairing: not changed (the clips have the same tracks, or no pairing was asked for)')
     # Speakers.
-    lines.append(f'  Speaker layouts that differ: {"upmix or downmix" if job.get("speakers") == "mix" else "keep each speaker, others silent"}')
+    words = {'mix': 'upmix or downmix, with a Dolby Surround / Pro Logic mix', 'mix-plain': 'upmix or downmix, plain mix'}
+    lines.append(f'  Speaker layouts that differ: {words.get(job.get("speakers"), "keep each speaker, others silent")}')
     # What audio is converted to.
     try:
         # The two forms of the answer.
@@ -31616,6 +31714,10 @@ def check_join_clips(sources, movies, durations, speakers='keep', container='.mk
             differences.extend(line for line in blocked if line not in differences)
             # Next reference.
             continue
+        # Whether each converted track may carry a surround mark (D-631), before its losses are listed.
+        marked = [[(track, target) for j, track, target in changes if j == i] for i in range(len(sources))]
+        join_mark_whole_tracks(sources, movies, marked, speakers)
+        changes = [(i, track, target) for i, found in enumerate(marked) for track, target in found]
         # What each Dolby conversion cannot carry (#515) and the speaker layouts the encoder cannot hold (#516).
         phrases, refusals = [], []
         # A matched PCM track that could not be written as it is (unstated 3 or 4 channels, or a layout MKV cannot state) is not offered (D-587).
@@ -31883,6 +31985,7 @@ def check_join_clips(sources, movies, durations, speakers='keep', container='.mk
     # The result: not ready, with lines, options and whether the person must choose a speaker mode.
     result = {'ready': False, 'differences': differences, 'options': options,
               'askSpeakers': speakers_differ(movies), 'matrixStereo': matrix_found,
+              'foldsSurround': join_folds_surround(movies),
               # What blocks each answer, grouped and without repeats (the picture's lines first), for the menus and the run log.
               'why': list(dict.fromkeys(other_blocks)) + why,
               # Only the lines that are not about sound, so the refusal words need not guess from wording (#679 a).
@@ -32055,6 +32158,73 @@ def join_dolby_loss(track, detail):
     return f'audio track {track["index"] + 1}: Dolby {detail}'
 
 
+# The frame setting that carries the surround mark for a target: Dolby Surround for two channels, Surround EX otherwise.
+def join_mark_setting(target):
+    return 'dsur_mode' if target.get('channels') == 2 else 'dsurex_mode'
+
+
+# join_mark_whole_tracks: notes on every Dolby conversion whether its whole output track may carry a surround mark (D-631):
+# every clip's part must be a copy that already carries the mark, or a surround fold (or a conversion of sound that states
+# the mark itself, in the same speakers). Silence made for a missing track holds no sound and does not count. A part that
+# cannot be paired means no mark. Changes `plans` (per clip, [(track, target)]) in place by giving each Dolby target
+# 'join_whole_mark'. Side effect: reads the tracks' first frames.
+def join_mark_whole_tracks(sources, movies, plans, speakers):
+    groups = [peers for key in (t['index'] + 1 for t in movies[0]['streams'] if t['codec_type'] == 'audio')
+              if (peers := join_audio_peers(movies, key))]
+    converted = [{track['index']: target for track, target in plan} for plan in plans]
+    for clip, plan in enumerate(plans):
+        for number, (track, target) in enumerate(plan):
+            if target.get('codec_name') not in JOIN_DOLBY_BIT_RATES:
+                continue
+            group = next((peers for peers in groups if peers[clip]['index'] == track['index']), None)
+            whole = group is not None and all(
+                join_part_qualifies(sources[j], part, converted[j].get(part['index']), target, speakers)
+                for j, part in enumerate(group))
+            plan[number] = (track, dict(target, join_whole_mark=whole))
+
+
+# One clip's part of an output track: does it carry, or will it truthfully get, the surround mark `target` would hold?
+def join_part_qualifies(source, part, planned, target, speakers):
+    if part.get('generated'):
+        return True
+    setting = join_mark_setting(target)
+    kind = 'surround' if setting == 'dsur_mode' else 'ex'
+    if planned is not None and join_fold_kind(part, planned, speakers) == kind:
+        return True
+    # A conversion that changes the speakers without the matching fold loses whatever the sound said about itself.
+    if planned is not None and part.get('channels') != planned.get('channels'):
+        return False
+    if planned is None and part.get('codec_name') not in JOIN_DOLBY_BIT_RATES:
+        return False
+    stated = join_track_settings(source, part)
+    return stated.get(setting) == 2 or (planned is not None and setting == 'dsur_mode' and bool(stated.get('lt_rt')))
+
+
+# Whether some clip of the join could have its surround hidden in a downmix (D-630): two clips give one sound track layouts
+# between which there is a surround fold. The app then asks which kind of mix to use.
+def join_folds_surround(movies):
+    groups = [join_audio_peers(movies, t['index'] + 1) for t in movies[0]['streams'] if t['codec_type'] == 'audio']
+    # Tracks that cannot be paired are all judged together.
+    if any(group is None for group in groups):
+        groups = [[t for movie in movies for t in movie['streams'] if t['codec_type'] == 'audio']]
+    return any(downmix.fold_kind(speaker_layout(one), speaker_layout(other))
+               for group in groups for one in group for other in group)
+
+
+# join_true_marks: the settings to write with the surround marks made true (D-631). For two channels the mark is written only
+# when the whole output track qualifies; otherwise the setting is left out ("not stated"), which also stops the matched
+# file's "not Dolby Surround" being claimed for folded sound. The same for the Surround EX mark of an 'ex' fold; a matched
+# value of 3 is left for the gate to refuse.
+def join_true_marks(settings, track, target, mode, whole_track):
+    found = dict(settings)
+    if target.get('channels') == 2:
+        if not (whole_track and found.get('dsur_mode') == 2):
+            found.pop('dsur_mode', None)
+    elif join_fold_kind(track, target, mode) == 'ex' and found.get('dsurex_mode') == 2 and not whole_track:
+        found.pop('dsurex_mode')
+    return found
+
+
 # join_dolby_plan: works out the Dolby settings a join must keep for one converted track, before anything is encoded.
 # Inputs: the file holding the reference track, the reference track, the clip's own track, and the target codec,
 # speaker layout and sample rate. Output: (settings to pass to the encoder, loss phrases the person must agree to).
@@ -32073,6 +32243,9 @@ def join_dolby_plan(reference_path, reference, track, codec, layout, sample_rate
     phrases = [] if found else [join_dolby_loss(track, 'settings that could not be read from the matched file')]
     # What the encoder can be given.
     wanted = reencode.carried(found, codec) if found else {}
+    # A converted clip only claims a surround mark that is true for the whole track (not for made-up silence, which has no source).
+    if source is not None:
+        wanted = join_true_marks(wanted, track, reference, speakers, bool(reference.get('join_whole_mark')))
     # The names the encoder refuses for these speakers, found with a tenth of a second of silence.
     refused = reencode.refused_settings(tool('ffmpeg'), codec, JOIN_DOLBY_BIT_RATES[codec] // 1000, layout,
                                         int(sample_rate), wanted)
@@ -32295,6 +32468,8 @@ def convert_join_audio(source, movie, conversions, reference_path, folder, speak
     command.extend(('-c', 'copy', '-map_chapters', '0'))
     # Target format by source track number.
     targets = {track['index']: target for track, target in conversions}
+    # The clip's converted tracks by number, as they were before.
+    tracks_by_index = {track['index']: track for track, _ in conversions}
     # Backstop for the plan's early refusal: a PCM track with no stated layout and a count that is guessed wrongly is never converted.
     for track, _ in conversions:
         # The refusal, when this track needs one.
@@ -32454,8 +32629,19 @@ def convert_join_audio(source, movie, conversions, reference_path, folder, speak
         if join_widened_matrix(movie, track, target):
             # Mixing: the filter only estimates the other channels. Not mixing: the stereo is only placed.
             note += (f', {reencode.MATRIX_UPMIX_LABEL[0].lower()}{reencode.MATRIX_UPMIX_LABEL[1:]}. FFmpeg\'s surround filter '
-                     'estimates the centre, surround and bass channels; it is not a Dolby Pro Logic decoder' if speakers == 'mix'
+                     'estimates the centre, surround and bass channels; it is not a Dolby Pro Logic decoder' if is_mix(speakers)
                      else ', placed in the front left and right speakers; the folded-in surround is not unfolded')
+        # A downmix that hides the surround: say what was marked, or how to hear it (D-630, D-631).
+        if count_down := join_fold_kind(track, target, speakers):
+            word, decoder = (('Dolby Surround', 'Pro Logic') if count_down == 'surround' else ('Surround EX', 'Pro Logic IIx'))
+            if codec not in JOIN_DOLBY_BIT_RATES:
+                note += (f'. {JOIN_AUDIO_TARGETS[codec]} cannot carry a {word} mark here. To hear the surround, set the receiver '
+                         f'to {decoder}')
+            elif wanted_settings[track['index']].get(join_mark_setting(target)) == 2:
+                note += f'. Marked as {word}, like the rest of this track'
+            else:
+                note += (f'. Not marked as {word}, because other clips in this track are not. To hear the surround, set the '
+                         f'receiver to {decoder}')
         # Tell the person which track is converted from what to what.
         progress(f'{source.name}: converting track {track["index"] + 1} from {join_audio_label(track)} '
                  f'to {join_audio_label(produced)}{note}.'
@@ -32566,6 +32752,11 @@ def convert_join_audio(source, movie, conversions, reference_path, folder, speak
                         if str(written_settings.get(name)) != str(value)]:
                 # Refuse.
                 raise ValueError(f'{source.name}: the converted audio did not keep its Dolby {", ".join(lost)}.')
+            # A surround mark must be there exactly when it was decided to write it, never otherwise (D-631).
+            mark = join_mark_setting(target)
+            if ((mark == 'dsur_mode' or join_fold_kind(tracks_by_index[index], target, speakers) == 'ex')
+                    and (written_settings.get(mark) == 2) != (wanted_settings[index].get(mark) == 2)):
+                raise ValueError(f'{source.name}: the converted audio does not have the surround mark that was decided.')
         # For filled PCM...
         if index in fills:
             # ...the timeline must still be unbroken.
@@ -37006,7 +37197,7 @@ def join_lossless_blockers(job, sources, movies, extension, trims=None, plan_out
     # The longest clip by the length kept, as the job picks it.
     longest = clips_by_longest(movies, join_section_durations(movies, trims))[0]
     # Plan it as the job will; a hole in a trimmed clip counts only inside the kept section.
-    plans, blocked = plan_lossless_audio(sources, described, longest, job.get('speakers') or 'keep', whole == LOSSLESS_FLAC, extension,
+    plans, blocked = plan_lossless_audio(sources, described, longest, join_speaker_mode(job), whole == LOSSLESS_FLAC, extension,
                                          alac=whole == LOSSLESS_ALAC, trims=trims)
     # The plan is handed on, so the check for a lost PCM label does not plan it again (D-584).
     if plan_out is not None:
@@ -37114,7 +37305,7 @@ def join_mkv_pcm_blockers(job, sources, movies, extension, trims=None, planned=N
             # The longest clip by the length kept is the pattern.
             longest = clips_by_longest(movies, join_section_durations(movies, trims))[0]
             # The conversions and the reasons the plan itself gives (those are reported by their own check).
-            plans, blocked = plan_lossless_audio(sources, described, longest, job.get('speakers') or 'keep', whole == LOSSLESS_FLAC, extension,
+            plans, blocked = plan_lossless_audio(sources, described, longest, join_speaker_mode(job), whole == LOSSLESS_FLAC, extension,
                                                  alac=whole == LOSSLESS_ALAC, trims=trims)
         # A plan that is refused for another reason is reported by that reason.
         if blocked:
@@ -39207,7 +39398,7 @@ def run_join_check(job):
                 # Describe each clip as it will look after pairing, so the checks use the paired order.
                 movies = [planned_clip(movies, rows, i) for i in range(len(movies))]
             # Describe the differences and safe choices, with the user's speaker-layout choice (default 'keep').
-            result = check_join_clips(sources, movies, durations, job.get('speakers') or 'keep',
+            result = check_join_clips(sources, movies, durations, join_speaker_mode(job),
                                       Path(job.get('destination') or 'x.mkv').suffix.lower(), limit=limit, trims=trims,
                                       deep_pcm=job.get('deepPCM'))
             # A join that needs no conversion is forecast as it stands (D-496): more drift than the limit stops it now, less is said.
@@ -39798,6 +39989,8 @@ def build_join(sources, movies, trims, methods, attempt_folder, plan, early):
             if lost := join_mkv_pcm_label_lines(sources, movies, plans, extension):
                 # Refuse, nothing is written.
                 raise ValueError(' '.join(lost))
+            # Whether each converted track may carry a surround mark (D-631).
+            join_mark_whole_tracks(staged, movies, plans, speakers)
             # Go through the conversions per clip.
             for i, conversions in enumerate(plans):
                 # Only convert clips that need it.
@@ -40601,7 +40794,7 @@ def run_join_job(job, nested=False, staged=False, batch=False):
         # What happens to 24-bit, 32-bit and float PCM in the finished join (D-603): stored as ALAC or FLAC in a last step, or kept.
         # An unknown word is refused here, before any work. 'deepPCMOriginalsLeave' says the clips are moved to the Trash afterwards.
         deep_choice = deep_pcm_choice(job.get('deepPCM'))
-        speakers = job.get('speakers') or 'keep'
+        speakers = join_speaker_mode(job)
         # Mark the Auro-3D tracks the user chose.
         mark_auro_clips(job, sources, movies)
         # Mark Auro-3D tracks that were found earlier.

@@ -85,5 +85,39 @@ class Folds(unittest.TestCase):
         self.assertAlmostEqual(abs(phasor(out['BR'], 1000)), 0.414214, delta=0.002)
 
 
+class Copies(unittest.TestCase):
+    """The copies made outside a join (step 5)."""
+    TRACK = {'channel_layout': '5.1', 'sample_rate': '48000', 'channels': 6, 'sample_fmt': 's32p', 'bits_per_raw_sample': '24'}
+
+    def test_a_downmixed_copy_hides_the_surround_unless_plain_is_chosen(self):
+        import remux_helper as worker
+        hidden, _ = worker.companion_parameters(self.TRACK, 'alac', {'stereo'}, downmix_style='surround')
+        self.assertIn('aphaseshift=shift=0.5', hidden['filter'])
+        plain, _ = worker.companion_parameters(self.TRACK, 'alac', {'stereo'}, downmix_style='plain')
+        self.assertNotIn('aphaseshift', plain['filter'])
+        self.assertTrue(plain['changes'][0].startswith('Downmix:'))
+        seven = dict(self.TRACK, channel_layout='7.1', channels=8)
+        ex, _ = worker.companion_parameters(seven, 'alac', {'5.1'}, downmix_style='surround')
+        self.assertIn('Surround EX / Pro Logic IIx', ex['changes'][0])
+
+    def test_a_job_word_that_is_not_a_choice_is_refused(self):
+        import remux_helper as worker
+        self.addCleanup(worker.use_downmix_style, None)
+        with self.assertRaises(ValueError):
+            worker.use_downmix_style('loud')
+        worker.use_downmix_style('plain')
+        self.assertEqual(worker.current_downmix_style(), 'plain')
+
+    @unittest.skipUnless(FFMPEG, 'needs ffmpeg')
+    def test_the_pro_logic_copy_cannot_go_over_full_scale(self):
+        import remux_helper as worker
+        speakers = downmix.LAYOUTS['5.1']
+        source = f"aevalsrc=exprs='{'|'.join(['sin(2*PI*997*t)'] * len(speakers))}':c=5.1:s={RATE}:d=1"
+        raw = subprocess.run([FFMPEG, '-v', 'error', '-nostdin', '-f', 'lavfi', '-i', source, '-af',
+                              worker.matrix_copy_filter('5.1'), '-f', 'f64le', '-c:a', 'pcm_f64le', '-'],
+                             capture_output=True, check=True).stdout
+        self.assertLessEqual(max(map(abs, struct.unpack(f'<{len(raw) // 8}d', raw)[4000:])), 1.0005)
+
+
 if __name__ == '__main__':
     unittest.main()

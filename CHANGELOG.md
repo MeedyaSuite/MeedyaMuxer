@@ -9,6 +9,7 @@ Version 0.38.0, internal test builds 89 to 115. Not published.
 ### Added
 
 - EIDR, the industry number for films and television: type or paste it, or have it filled from Wikidata after a lookup; it is saved in the file and the `.nfo`. A setting chooses what happens to an old EIDR when a file is matched to a different title; by default it is replaced only when a new one is found.
+- When surround sound is folded into fewer speakers, the surround is now hidden in the mix so a surround receiver can bring it out again (Dolby Surround / Pro Logic; Surround EX for 7.1 or 6.1 into 5.1). A setting and each file's options can choose a plain mix instead. In joins the surround mark is written only when the whole track has it, which also stops a plainly mixed clip being labelled Dolby Surround. The extra Pro Logic II stereo copy no longer clips, and can be up to about 10 dB quieter than before.
 - A switch in Settings, Catalogs, to stop saving `.nfo` files. It is on unless you turn it off.
 - Fix Streaming Layout for files you already have, also on network drives.
 - Saving from unprotected DVD and Blu-ray folders and disc images.

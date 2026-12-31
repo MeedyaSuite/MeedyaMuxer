@@ -7,5 +7,5 @@
 Keeping speakers is still the default for differing layouts (D-016); this is about what a downmix does when one happens.
 **Rules out:** offering it only as an opt-in extra; limiting it to stereo output; removing the plain downmix.
 **Supersedes:** nothing.
-**Where:** not built yet.
+**Where:** `src/engine/downmix.py`; `speaker_filter`, `companion_parameters` and the join functions in `src/engine/remux_helper.py`; Settings, Edit Options and the Join window; tests `tests/test_downmix.py`, `tests/test_downmix_join.py`. Not yet reviewed.
 **Issue:** #793

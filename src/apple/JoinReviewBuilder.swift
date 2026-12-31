@@ -32,6 +32,8 @@ enum JoinReviewBuilder {
         var format: String
         /// What to do about drift above the limit: "refuse", "ask" or "keep" (the `mp4OverLimit` option).
         var overMode: String
+        /// The Setting for how surround sound is folded into fewer speakers (see `DownmixStyle`), read once when the window opens.
+        var downmixStyle: String = "surround"
     }
 
     // MARK: Questions
@@ -76,13 +78,32 @@ enum JoinReviewBuilder {
     /// The question about clips with different speaker layouts.
     /// - Parameter matrix: the worker's lines about stereo tracks that hold folded-in surround (empty when none).
     /// - Returns: the question; keeping the speakers is selected and recommended, as the worker assumes it.
-    static func speakerQuestion(matrix: [String]) -> ReviewQuestion {
-        ReviewQuestion(id: speakersID, prompt: "The clips have different speaker layouts. How should one track be shared between them?",
-                       options: [ReviewOption(label: "Keep speakers",
-                                              detail: "A clip with fewer speakers plays from the matching ones and the rest stay silent. Nothing is squeezed into fewer speakers."),
-                                 ReviewOption(label: "Upmix or downmix",
-                                              detail: "Sound is spread across more speakers, or folded into fewer, to match the chosen format.")],
-                       recommended: 0, preselected: 0, note: JoinAudioChoice.matrixNote(matrix) ?? "")
+    static func speakerQuestion(matrix: [String], folds: Bool = false, style: String = "surround") -> ReviewQuestion {
+        let options = speakerWords(folds: folds, style: style).map { word -> ReviewOption in
+            switch word {
+            case "keep":
+                return ReviewOption(label: "Keep speakers",
+                                    detail: "A clip with fewer speakers plays from the matching ones and the rest stay silent. Nothing is squeezed into fewer speakers.")
+            case "mix" where folds:
+                return ReviewOption(label: "Upmix or downmix, with a Dolby Surround / Pro Logic mix",
+                                    detail: "Sound is spread across more speakers, or folded into fewer. Folded surround is hidden in the mix, so a surround receiver can bring it out again.")
+            case "mix-plain" where folds:
+                return ReviewOption(label: "Upmix or downmix, plain mix",
+                                    detail: "Sound is spread across more speakers, or folded into fewer, as ordinary sound. A receiver cannot bring the surround out again.")
+            default:
+                return ReviewOption(label: "Upmix or downmix",
+                                    detail: "Sound is spread across more speakers, or folded into fewer, to match the chosen format.")
+            }
+        }
+        return ReviewQuestion(id: speakersID, prompt: "The clips have different speaker layouts. How should one track be shared between them?",
+                              options: options, recommended: 0, preselected: 0, note: JoinAudioChoice.matrixNote(matrix) ?? "")
+    }
+
+    /// The worker's word for each answer of the speaker question, in the order shown. "Keep speakers" is always first (D-016); when a
+    /// downmix could hide the surround, the Setting decides which mix comes next (#793).
+    static func speakerWords(folds: Bool, style: String) -> [String] {
+        guard folds else { return ["keep", "mix"] }
+        return style == "plain" ? ["keep", "mix-plain", "mix"] : ["keep", "mix", "mix-plain"]
     }
 
     /// One answer of the worker, as a window answer.
@@ -136,7 +157,8 @@ enum JoinReviewBuilder {
         var made = JoinReviewCheck()
         made.pairing = pairing.map(pairingQuestions) ?? []
         made.rows = pairing.map(rows) ?? []
-        made.speakers = found.askSpeakers == true ? [speakerQuestion(matrix: found.matrixStereo ?? [])] : []
+        made.speakers = found.askSpeakers == true ? [speakerQuestion(matrix: found.matrixStereo ?? [], folds: found.foldsSurround == true,
+                                                                     style: context.downmixStyle)] : []
         made.sound = soundQuestions(review, setting: context.setting)
         made.allLosses = found.losses?.value ?? []
         made.driftMode = context.overMode
@@ -174,14 +196,16 @@ enum JoinReviewBuilder {
         }
     }
 
-    /// The worker's word for the speaker answer ("keep" or "mix"), or nil when the speaker question was not asked.
-    static func speakers(answers: [String: Int]) -> String? { answers[speakersID].map { $0 == 1 ? "mix" : "keep" } }
+    /// The worker's word for the speaker answer ("keep", "mix" or "mix-plain"), or nil when the speaker question was not asked.
+    static func speakers(answers: [String: Int], words: [String] = ["keep", "mix"]) -> String? {
+        answers[speakersID].map { words.indices.contains($0) ? words[$0] : "keep" }
+    }
 
     /// Whether the answers would make the worker find something different. Only the pairing and the speaker answer do; the sound answers
     /// only choose among answers the worker has already listed.
-    static func workerKey(pairing: JoinCheck.Pairing?, answers: [String: Int]) -> String {
+    static func workerKey(pairing: JoinCheck.Pairing?, answers: [String: Int], words: [String] = ["keep", "mix"]) -> String {
         // An unanswered speaker question is the worker's own assumption, "keep".
-        var key = speakers(answers: answers) ?? "keep"
+        var key = speakers(answers: answers, words: words) ?? "keep"
         if let pairing, let data = try? JSONSerialization.data(withJSONObject: layout(pairing: pairing, answers: answers), options: [.sortedKeys]) {
             key += "|" + String(decoding: data, as: UTF8.self)
         }
@@ -196,13 +220,14 @@ enum JoinReviewBuilder {
     ///   - state: the window's state at the moment Join was pressed.
     /// - Returns: the options and the clips (counted from 0) whose start was agreed to move to a keyframe; nil while Join is off.
     static func finalOptions(base: [String: Any], review: JoinReview, pairing: JoinCheck.Pairing?,
-                             state: JoinReviewState) -> (options: [String: Any], keyframeClips: [Int])? {
+                             state: JoinReviewState, style: String = "surround") -> (options: [String: Any], keyframeClips: [Int])? {
         guard let approval = state.approval else { return nil }
         var options = base
         let found = review.check
         // The pairing and the speaker answer the worker was last asked with are the ones sent.
         if let pairing { options["layout"] = layout(pairing: pairing, answers: state.answers) }
-        if found.askSpeakers == true, let speakers = speakers(answers: state.answers) { options["speakers"] = speakers } else { options["speakers"] = nil }
+        let words = speakerWords(folds: found.foldsSurround == true, style: style)
+        if found.askSpeakers == true, let speakers = speakers(answers: state.answers, words: words) { options["speakers"] = speakers } else { options["speakers"] = nil }
         // Nothing is converted unless the join needs it; then the chosen answers say how.
         options["convertAudioTo"] = nil
         options["convertAudioTracks"] = nil
@@ -329,10 +354,11 @@ final class JoinReviewDriver {
     /// - Parameter answers: the positions chosen so far, by question id.
     func recheck(answers chosen: [String: Int]) async -> Rechecked {
         guard var current = review else { return .refused(JoinRefusal(reason: JoinRefusal.notCompared, kind: .other, useMKV: false, status: JoinRefusal.notCompared)) }
-        let key = JoinReviewBuilder.workerKey(pairing: pairing, answers: chosen)
+        let words = JoinReviewBuilder.speakerWords(folds: current.check.foldsSurround == true, style: context.downmixStyle)
+        let key = JoinReviewBuilder.workerKey(pairing: pairing, answers: chosen, words: words)
         if key != lastKey {
             if let pairing { answers.options["layout"] = JoinReviewBuilder.layout(pairing: pairing, answers: chosen) }
-            if let speakers = JoinReviewBuilder.speakers(answers: chosen) { answers.options["speakers"] = speakers }
+            if let speakers = JoinReviewBuilder.speakers(answers: chosen, words: words) { answers.options["speakers"] = speakers }
             workerRuns += 1
             switch await compare() {
             case .refused(let refusal): return .refused(refusal)
@@ -356,7 +382,8 @@ final class JoinReviewDriver {
     /// The frozen answers of the job once Join is pressed: the request's options plus every answer, tick and agreement of the window.
     /// - Returns: nil while Join is off.
     func finish(state: JoinReviewState) -> JoinAnswers? {
-        guard let review, let result = JoinReviewBuilder.finalOptions(base: answers.options, review: review, pairing: pairing, state: state) else { return nil }
+        guard let review, let result = JoinReviewBuilder.finalOptions(base: answers.options, review: review, pairing: pairing, state: state,
+                                                             style: context.downmixStyle) else { return nil }
         var frozen = answers
         frozen.options = result.options
         frozen.keyframeClips = result.keyframeClips

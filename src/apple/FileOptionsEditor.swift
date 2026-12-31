@@ -154,6 +154,14 @@ struct QueueFileEditor: View {
             if let why = judge(.speakerFallback).caption {
                 Text(why).font(.caption).foregroundStyle(.secondary)
             }
+            // How surround sound is folded into fewer speakers, for this file (#793, D-630).
+            Picker("When surround sound is folded into fewer speakers", selection: Binding(
+                get: { options.downmixStyle ?? "setting" },
+                set: { options.downmixStyle = $0 == "setting" ? nil : $0 })) {
+                Text("Use setting (\(DownmixStyle.title(DownmixStyle.setting())))").tag("setting")
+                ForEach(DownmixStyle.all, id: \.self) { Text(DownmixStyle.title($0)).tag($0) }
+            }
+            .help("Applies when a copy has fewer speakers than the original. The surround mix hides the surround so a surround receiver can bring it out again.")
             // What to do with uncompressed sound of 24 bits or more (D-603): stored as ALAC or FLAC by default; this file may keep it as it is.
             Picker("Large uncompressed sound (24-bit and above)", selection: Binding(
                 // "setting" means "use the Settings default"; nil in the options is shown as "setting".

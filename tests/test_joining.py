@@ -786,8 +786,10 @@ class MatchingTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             # The refused call.
             worker.speaker_filter(surround, stereo, 'keep')
-        # With 'mix' the surround is down-mixed to stereo.
-        self.assertIn('aresample=ochl=stereo', worker.speaker_filter(surround, stereo, 'mix'))
+        # With 'mix-plain' the surround is down-mixed to stereo as ordinary sound.
+        self.assertIn('aresample=ochl=stereo', worker.speaker_filter(surround, stereo, 'mix-plain'))
+        # With 'mix' the surround is hidden in the two channels (#793, D-630).
+        self.assertIn('aphaseshift=shift=0.5', worker.speaker_filter(surround, stereo, 'mix'))
         # The mixing filter also trims the first 2048 samples; the reason is not recorded in this test.
         self.assertIn('atrim=start_sample=2048', worker.speaker_filter(stereo, surround, 'mix'))
 

@@ -114,6 +114,8 @@ private struct AudioSettings: View {
     @AppStorage(SpeakerFallback.key) private var speakerFallback = SpeakerFallback.standard
     // What to do with uncompressed sound of 24 bits or more (D-603); see DeepPCMChoice.
     @AppStorage(DeepPCMChoice.key) private var deepPCM = DeepPCMChoice.standard
+    // How surround sound is folded into fewer speakers (#793, D-630); see DownmixStyle.
+    @AppStorage(DownmixStyle.key) private var downmixStyle = DownmixStyle.standard
     // Stereo Dolby Digital replacement: off until switched on (#434, D-276).
     @AppStorage(Self.replaceStereoDolbyKey) private var replaceStereoDolby = false
     // The hint about sound tracks that may be larger than needed: on until switched off (#512).
@@ -208,6 +210,16 @@ private struct AudioSettings: View {
                         + "FLAC copy with exactly the same speakers and an ALAC copy marked 7.1 wide, whose side surrounds "
                         + "play from the front on Apple players. MOV cannot hold FLAC, so it gets the ALAC copy only. Nothing "
                         + "is mixed down unless you choose that. Each file can override this in Edit Options.")
+            // How surround sound is folded into fewer speakers (#793, D-630).
+            Picker("When surround sound is folded into fewer speakers", selection: Binding(
+                get: { DownmixStyle.all.contains(downmixStyle) ? downmixStyle : DownmixStyle.standard },
+                set: { downmixStyle = $0 })) {
+                ForEach(DownmixStyle.all, id: \.self) { Text(DownmixStyle.title($0)).tag($0) }
+            }
+            SettingNote(summary: "The surround is hidden inside the remaining speakers, so a surround receiver can bring it out again.",
+                        detail: "The surround is hidden inside the remaining speakers, so a surround receiver can bring it out again. On ordinary "
+                        + "speakers it plays as normal sound, slightly quieter than a plain mix. Made with FFmpeg, not a Dolby encoder. The extra "
+                        + "Dolby Pro Logic II stereo copy always uses the surround mix. Each file can override this in Edit Options.")
             // What a new file does with uncompressed sound of 24 bits or more (D-603). The Binding guards against a stored value that is no longer offered.
             Picker("Large uncompressed sound (24-bit and above)", selection: Binding(
                 // Read: show the stored choice only if it is still a known option, otherwise show the standard one.
@@ -1240,6 +1252,8 @@ private struct RemuxJob: Encodable {
     let speaker_fallback: String
     /// What to do with uncompressed sound of 24 bits or more: "compress" (ALAC or FLAC) or "keep" (D-603). A worker without this field uses "compress".
     let deep_pcm: String
+    /// How surround sound is folded into fewer speakers: "surround" (hidden in the mix) or "plain" (#793, D-630).
+    let downmix_style: String
     // Look up catalog metadata for this file.
     let lookup: Bool
     // Create trickplay (seek preview) images; the exact format is defined in the worker.
@@ -7609,6 +7623,8 @@ final class Workflow: ObservableObject, ListUndoSource {
                                speaker_fallback: selected.effectiveSpeakerFallback,
                                // Uncompressed sound of 24 bits or more: stored as ALAC or FLAC unless this file or the setting says keep it (D-603).
                                deep_pcm: selected.effectiveDeepPCM,
+                               // How a downmix is made: this file's own choice or the setting (#793, D-630).
+                               downmix_style: selected.effectiveDownmixStyle,
                                // Catalog lookup for video, or the music lookup for audio exports (#391).
                                lookup: selected.isAudio ? selected.musicLookup && CatalogChoices.musicBrainzOn(in: UserDefaults.standard) : selected.lookup, trickplay: selected.trickplay, catalog_artwork: selected.catalogArtwork,
                                // Whether a stereo Dolby track is replaced (Settings).
@@ -8634,7 +8650,8 @@ final class Workflow: ObservableObject, ListUndoSource {
             // driver runs the worker for the window; nothing is converted, agreed or queued without the person's answer there.
             let driver = JoinReviewDriver(request: request, runner: runner, context: JoinReviewBuilder.Context(
                 setting: UserDefaults.standard.string(forKey: JoinAudioChoice.key), clipNames: request.clips.map { $0.url.lastPathComponent },
-                format: request.format, overMode: request.options["mp4OverLimit"] as? String ?? "refuse"))
+                format: request.format, overMode: request.options["mp4OverLimit"] as? String ?? "refuse",
+                downmixStyle: DownmixStyle.setting()))
             let first: JoinReviewCheck
             switch await driver.begin() {
             case .refused(let refusal):
@@ -9730,6 +9747,8 @@ final class Workflow: ObservableObject, ListUndoSource {
         // AAC encoder chosen in Settings, defaulting to the fdk-aac library.
         environment["MEEDYA_AAC_ENCODER"] = UserDefaults.standard.string(forKey: AudioSettings.encoderKey)
             ?? "libfdk_aac"
+        // How surround sound is folded into fewer speakers (#793); a job's own "downmix_style" wins over this.
+        environment["MEEDYA_DOWNMIX_STYLE"] = DownmixStyle.setting()
         // Quality level for fdk variable bitrate.
         let vbrMode = UserDefaults.standard.integer(forKey: AudioSettings.vbrKey)
         // Only 1 to 5 are valid; anything else falls back to 3.

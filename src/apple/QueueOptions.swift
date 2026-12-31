@@ -94,6 +94,8 @@ struct QueueOptions {
     var dvdSubtitlesMP4: String? = nil
     /// What to do with uncompressed sound of 24 bits or more, for this file: "compress" (ALAC or FLAC) or "keep" (D-603). Nil follows the Settings choice (D-518).
     var deepPCM: String? = nil
+    /// How surround sound is folded into fewer speakers, for this file: "surround" or "plain" (#793, D-630). Nil follows the Settings choice (D-518).
+    var downmixStyle: String? = nil
 
     /// Every option a file can change for itself, one line each (OptionResolver, D-518). A new option added to this struct must be
     /// added here too, or a change made for one file is not remembered; tests/test_option_resolver.py checks the two lists agree.
@@ -112,7 +114,7 @@ struct QueueOptions {
         OptionField("reencodeByStream", \.reencodeByStream), OptionField("programmes", \.programmes),
         OptionField("pictureShape", \.pictureShape), OptionField("stereoscopic", \.stereoscopic),
         OptionField("speakerFallback", \.speakerFallback), OptionField("dvdSubtitlesMP4", \.dvdSubtitlesMP4),
-        OptionField("deepPCM", \.deepPCM)
+        OptionField("deepPCM", \.deepPCM), OptionField("downmixStyle", \.downmixStyle)
     ]
 
     /// Plain words for each option, by its field name: the "Custom" tooltip and the "Use for Other Files" sheet name changes with these.
@@ -127,7 +129,7 @@ struct QueueOptions {
         "hdr": "HDR choices", "measureEveryScene": "Measure every scene", "hdrByStream": "HDR choices for single video tracks",
         "hdrAddScope": "Add Dolby Vision to", "reencodeByStream": "Sound re-encodes", "programmes": "Channels",
         "pictureShape": "Picture shape", "stereoscopic": "Stereoscopic", "speakerFallback": "Speaker fallback",
-        "dvdSubtitlesMP4": "DVD subtitles in MP4", "deepPCM": "Large uncompressed sound"
+        "dvdSubtitlesMP4": "DVD subtitles in MP4", "deepPCM": "Large uncompressed sound", "downmixStyle": "Surround folded into fewer speakers"
     ]
 
     /// The options tied to one file's own tracks or channels, which "Use for Other Files" never copies (D-532): another file has other tracks.
@@ -147,6 +149,8 @@ struct QueueOptions {
     var effectiveSpeakerFallback: String { speakerFallback ?? SpeakerFallback.setting() }
     /// The choice for uncompressed sound of 24 bits or more that applies: this file's own, else the Settings choice, else the default (D-603, D-518).
     var effectiveDeepPCM: String { deepPCM ?? DeepPCMChoice.setting() }
+    /// The downmix choice that applies: this file's own, else the Settings choice, else the surround mix (#793, D-630, D-518).
+    var effectiveDownmixStyle: String { downmixStyle ?? DownmixStyle.setting() }
     /// The DVD subtitle choice that applies: this file's own, else the Settings choice, else both (D-547, D-518).
     var effectiveDVDSubtitles: String { DVDSubtitleChoice.resolved(own: dvdSubtitlesMP4) }
 

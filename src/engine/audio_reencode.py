@@ -753,7 +753,7 @@ def matrix_mark_loss(source_codec, speakers):
     {'heading', 'effect', 'widened': True}. `source_codec` names the track's own format ('dts' gives the DTS heading); `speakers`
     is the join's speaker mode ('mix' says the surround channels are estimated; anything else says nothing unfolds the sound)."""
     return {'heading': 'DTS Lt/Rt matrix mark' if source_codec == 'dts' else 'Dolby Surround mark',
-            'effect': MATRIX_LOSS_MIX if speakers == 'mix' else MATRIX_LOSS_KEEP, 'widened': True}
+            'effect': MATRIX_LOSS_MIX if speakers in ('mix', 'mix-plain') else MATRIX_LOSS_KEEP, 'widened': True}
 
 
 # The unique features that are only labels about the sound (dialogue level, and the service type, mixing level, room type and

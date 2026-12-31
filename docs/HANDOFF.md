@@ -13,7 +13,7 @@ Updated 31 December 2026.
 
 - Joining mixed frame rates (#791, #207, D-629) is built and pushed, after build 115. Opus review round 1 found five serious faults and round 2 two more, caused by those fixes (the 16:9 choice refused ordinary files; long films refused because Apple's decoder ran out of time). All fixed; round 3, the last allowed, is pending. Speed-up of that check: #797. Smaller points: #796. No full suite on the fixes, no Codex review, no real files or players. The "this video is really 16:9 / 4:3" choice is in the engine only (`declaredShape` job field); the app has no control for it.
 - Known not to join: Apple hardware HEVC first and x265 with B-frames second, at one frame rate, into MP4 or MOV (#791).
-- Downmixes carry Dolby Surround / Pro Logic by default (D-630, D-631): designed, not built. Plan: `docs/plans/downmix-surround.md` (#793). Related: #794, #795.
+- Downmixes carry Dolby Surround / Pro Logic by default (D-630, D-631): built and pushed (#793), **not yet reviewed**. No full suite, no listening test, not seen on screen. Plan: `docs/plans/downmix-surround.md`. Related: #794, #795.
 
 ## Not checked (nobody has done these)
 - Playing on Plex, Jellyfin, a television, QuickTime or Apple TV; a real network drive; a real disc; real HDR10+ or Dolby Vision films.

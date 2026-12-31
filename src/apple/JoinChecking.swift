@@ -115,6 +115,8 @@ struct JoinCheck: Decodable {
     let pairing: Pairing?
     // Whether the app must ask what to do about speaker layouts.
     let askSpeakers: Bool?
+    /// Whether some downmix of this join could hide the surround, so the person is asked which kind of mix (#793). Absent from an older worker.
+    let foldsSurround: Bool?
     /// One entry for each output track whose sound differs; two or more make the box ask once for each track (D-487). Absent from an older worker.
     let tracks: Lenient<[TrackChoice]>?
     /// The stereo tracks that hold folded-in surround and would get more speakers (clip, track and kind), for the speaker question (D-488).
