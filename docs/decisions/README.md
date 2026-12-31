@@ -628,3 +628,4 @@ machine-detectable:
 | [D-627](627-what-happens-to-an-eidr-when-the-title-changes-is-a-setting-and-the-default-replaces-it-only-when-a-new-one-is-found.md) | 2026-12-31 | What happens to an EIDR when the title changes is a setting; the default replaces it only when a new one is found | in force |
 | [D-628](628-a-file-only-says-what-its-eidr-belongs-to-when-it-states-it-and-queued-jobs-never-ask.md) | 2026-12-31 | A file only says what its EIDR belongs to when it states it, and queued jobs never ask | in force |
 | [D-629](629-hevc-clips-that-differ-only-in-setup-data-join-into-mp4-and-mov.md) | 2026-12-31 | HEVC clips that differ only in setup data join into MP4 and MOV, one description for each section | in force |
+| [D-630](630-downmixes-carry-dolby-surround-pro-logic-by-default.md) | 2026-12-31 | Downmixes carry Dolby Surround / Pro Logic by default, and it is a setting | in force |

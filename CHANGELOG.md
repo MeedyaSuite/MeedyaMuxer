@@ -31,6 +31,9 @@ Version 0.38.0, internal test builds 89 to 115. Not published.
 
 ### Fixed
 
+- Joining clips of different frame rates keeps every picture's length in MKV without a second attempt, and says that the rates differ.
+- ProRes clips from MOV files of the same ProRes type can be joined.
+- HEVC clips of one size and shape made with different encoder settings can be joined into MP4 and MOV.
 - Check Video: the number of decoding messages for a damaged file no longer changes from one run to the next.
 - The sing-along text files are saved beside the film again.
 - Saving again without looking the title up no longer replaces, renames or removes any picture already beside a video; only missing ones are added.
