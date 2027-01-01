@@ -148,13 +148,16 @@ class SpaceGuard:
 _guards = {}
 
 
-# Watch the drive holding folder for the rest of this job. Asking again for the same drive changes nothing.
+# Watch the drive holding folder for the rest of this job. Asking again for the same drive keeps the one guard but
+# reads through the newest folder, because the first one may have been removed since.
 def arm_space_guard(folder, read_free, read_expected):
     try:
         key = os.stat(folder).st_dev
     except OSError:
         key = str(folder)
     if key in _guards and not _guards[key].released:
+        with _guard_lock:
+            _guards[key].read_free, _guards[key].read_expected = read_free, read_expected
         return
     guard = _guards[key] = SpaceGuard(read_free, read_expected, _signal_tools, _say)
 

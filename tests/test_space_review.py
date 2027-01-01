@@ -38,7 +38,8 @@ class OrdinaryCopies(unittest.TestCase):
 
     def test_a_large_copy_asks_for_space_and_is_watched_and_is_never_refused(self):
         self.assertEqual(self.prepare(drive(92, 81)), (None, True, True))
-        self.assertEqual(self.prepare(drive(20, 30)), (None, True, True))
+        # A forecast too small to cover the copy is not chased; the copy is still watched.
+        self.assertEqual(self.prepare(drive(20, 30)), (None, False, True))
         self.assertEqual(self.prepare(drive(92, 81), wanted=False), (None, False, True))
 
     def test_room_to_spare_or_no_forecast_does_nothing(self):
@@ -93,6 +94,25 @@ class OneGuardPerDrive(unittest.TestCase):
         guard.step()
         guard.step()
         self.assertEqual(sent, [signal.SIGSTOP, signal.SIGSTOP])
+
+
+class LaterSmallPoints(unittest.TestCase):
+    def test_a_guard_takes_the_newest_folder_of_its_drive(self):
+        with tempfile.TemporaryDirectory() as first, tempfile.TemporaryDirectory() as second, \
+                patch.object(job_control, '_guards', {}), patch.object(job_control.threading, 'Thread'):
+            job_control.arm_space_guard(first, lambda: 1, lambda: 1)
+            job_control.arm_space_guard(second, lambda: 2, lambda: 2)
+            (guard,) = job_control._guards.values()
+            self.assertEqual((guard.read_free(), guard.read_expected()), (2, 2))
+
+    def test_a_forecast_that_cannot_cover_the_copy_is_not_chased(self):
+        with patch.object(free_space, 'room', return_value=drive(92, 1)), \
+                patch.object(make_room, 'wanted', return_value=True), patch.object(make_room, 'once') as once, \
+                patch.object(job_control, 'arm_space_guard') as arm, patch('shutil.disk_usage') as usage:
+            usage.return_value.free = 92 * 10**9
+            free_space.prepare(Path('.'), 100 * 10**9)
+        once.assert_not_called()
+        arm.assert_called_once()
 
 
 class ClearingWords(unittest.TestCase):

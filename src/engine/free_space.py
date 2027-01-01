@@ -103,7 +103,8 @@ def prepare(folder, needed):
         found = room(folder)
         if found.free >= needed or not found.expected:
             return
-        if make_room.wanted():
+        # Only when the forecast could cover the copy: otherwise macOS would be pushed to clear for nothing.
+        if make_room.wanted() and found.usable >= needed:
             make_room.once(folder, needed, found.free + found.expected, lambda: shutil.disk_usage(folder).free,
                            job_control._say)
         if shutil.disk_usage(folder).free < needed:
