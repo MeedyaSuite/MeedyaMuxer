@@ -8,6 +8,9 @@
 # Nothing here reads a recording that belongs to the owner: every clip is made by FFmpeg test sources.
 """Real FFmpeg and MKVToolNix on generated clips. Nothing here reads a recording of the owner's."""
 # contextlib gives @contextmanager, which turns a generator function into a with-statement helper.
+# Stand-in free space figures are used here, so this Mac's own forecast of clearable space is left out (D-633).
+import os
+os.environ["MEEDYA_CLEARABLE_SPACE"] = "0"
 import contextlib
 # Fraction keeps cut times exact (8 seconds is Fraction(8)), so no rounding error enters the comparisons.
 from fractions import Fraction

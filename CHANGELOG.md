@@ -32,6 +32,7 @@ Version 0.38.0, internal test builds 89 to 115. Not published.
 
 ### Fixed
 
+- Space checks now count the space macOS can clear, as Finder does (keeping 15 GB back), so jobs are no longer refused while Finder shows enough room. A job relying on it pauses while the drive is nearly full, and stops cleanly if the drive fills. A setting turns this off.
 - Queue: putting one failed job back no longer pushes the other failed jobs out of sight. Failed jobs have their own section at the top with a Clear Failed button, a job that goes back leaves that section, and a refused Put Back now says why.
 - Joining clips of different frame rates keeps every picture's length in MKV without a second attempt, and says that the rates differ.
 - ProRes clips from MOV files of the same ProRes type can be joined.

@@ -2,6 +2,9 @@
 # Copyright © 2026 MWBM Partners. All rights reserved.
 """Generated files only; real FFmpeg and MKVToolNix, through the real job runner and the sidecar's own prepare and finish."""
 # hashlib checks the stored bytes against their keys.
+# Stand-in free space figures are used here, so this Mac's own forecast of clearable space is left out (D-633).
+import os
+os.environ["MEEDYA_CLEARABLE_SPACE"] = "0"
 import hashlib
 # io captures what the worker prints.
 import io

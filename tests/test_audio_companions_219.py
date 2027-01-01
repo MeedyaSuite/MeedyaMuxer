@@ -12,6 +12,9 @@
 """Real FFmpeg on generated 24-bit 7.1 sound with a different tone in every channel. Apple's reader is a small
 read-only program (tests/audio_read_check.swift) built once into a temporary folder; nothing is played."""
 # array('i') holds decoded samples as signed 32-bit integers so channels can be compared exactly.
+# Stand-in free space figures are used here, so this Mac's own forecast of clearable space is left out (D-633).
+import os
+os.environ["MEEDYA_CLEARABLE_SPACE"] = "0"
 from array import array
 # atexit removes the temporary build folder when the interpreter exits.
 import atexit

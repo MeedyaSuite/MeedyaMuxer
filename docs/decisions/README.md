@@ -631,3 +631,4 @@ machine-detectable:
 | [D-630](630-downmixes-carry-dolby-surround-pro-logic-by-default.md) | 2026-12-31 | Downmixes carry Dolby Surround / Pro Logic by default, and it is a setting | in force |
 | [D-631](631-a-surround-mark-is-written-only-when-the-whole-output-track-qualifies.md) | 2026-12-31 | A surround mark is written only when the whole output track qualifies | in force |
 | [D-632](632-failed-jobs-have-their-own-section-and-leave-it-when-put-back.md) | 2027-01-01 | Failed jobs have their own section, and leave it when put back | in force |
+| [D-633](633-space-macos-can-clear-is-counted-keeping-15-gb-back.md) | 2027-01-01 | Space macOS can clear is counted, keeping 15 GB back | in force |

@@ -18,6 +18,10 @@ to stop, and the job finishes normally.
 # pathlib for files and processes, signal for stop requests, stat for file-type tests, subprocess to run helper commands,
 # tempfile for working folders, threading for the kill timer, time for deadlines.
 from contextlib import contextmanager
+# atexit lets paused tools carry on however the worker ends (https://docs.python.org/3/library/atexit.html).
+import atexit
+# errno names the "no space" error (https://docs.python.org/3/library/errno.html).
+import errno
 # fcntl takes file locks (https://docs.python.org/3/library/fcntl.html).
 import fcntl
 # json reads and writes the marker files (https://docs.python.org/3/library/json.html).
@@ -70,6 +74,97 @@ KINDS = {
 MARKER = '.meedya-working.json'
 # The name of the lock file used with the marker.
 LOCK = '.meedya-working.lock'
+# A job that relies on space macOS can clear (D-633): pause its tools when the drive is nearly full, so the
+# system has time to clear, and carry on when it has or after a wait. Bytes and seconds, chosen from one measured Mac.
+PAUSE_BELOW = 5 * 1000 ** 3
+RESUME_AT = 8 * 1000 ** 3
+WORTH_WAITING = 1000 ** 3
+CLEAR_WAIT = 180
+POLL = 0.5
+
+
+# The pause rule, kept apart from the thread so it can be tested with stand-in figures. read_free gives the bytes free
+# now, read_expected what macOS still expects to clear, send a signal to the tools.
+class SpaceGuard:
+    def __init__(self, read_free, read_expected, send, say, clock=time.monotonic):
+        self.read_free, self.read_expected, self.send, self.say, self.clock = read_free, read_expected, send, say, clock
+        # When the pause began or space last rose; None when not paused.
+        self.since = None
+        self.seen = 0
+        # Set after a wait that brought nothing, until there is room again.
+        self.gave_up = False
+        self.released = False
+        # step and release may run on different threads; a signal handler may call release, so the lock is re-entrant.
+        self.lock = threading.RLock()
+
+    def step(self):
+        with self.lock:
+            if self.released:
+                return
+            try:
+                free = self.read_free()
+                if self.since is not None:
+                    if free >= RESUME_AT:
+                        self._carry_on('Space was cleared. Carrying on.')
+                    elif free > self.seen:
+                        self.since, self.seen = self.clock(), free
+                    elif self.clock() - self.since >= CLEAR_WAIT:
+                        self.gave_up = True
+                        self._carry_on('macOS has not cleared more space. Carrying on; the job stops cleanly if the drive fills.')
+                elif free >= RESUME_AT:
+                    self.gave_up = False
+                elif free < PAUSE_BELOW and not self.gave_up and self.read_expected() >= WORTH_WAITING:
+                    self.since, self.seen = self.clock(), free
+                    self.send(signal.SIGSTOP)
+                    self.say('The drive is nearly full. Waiting for macOS to clear space…')
+            # A drive that cannot be measured must not leave the tools paused.
+            except OSError:
+                if self.since is not None:
+                    self._carry_on(None)
+
+    def _carry_on(self, words):
+        self.since = None
+        self.send(signal.SIGCONT)
+        if words:
+            self.say(words)
+
+    # Carry on and stay out of the way: the job is ending or being stopped.
+    def release(self):
+        with self.lock:
+            self.released = True
+            if self.since is not None:
+                self._carry_on(None)
+
+
+# The guards now watching, by folder.
+_guards = {}
+
+
+# Watch the drive holding folder for the rest of this job. Asking again for the same folder changes nothing.
+def arm_space_guard(folder, read_free, read_expected):
+    key = str(folder)
+    if key in _guards and not _guards[key].released:
+        return
+    guard = _guards[key] = SpaceGuard(read_free, read_expected, _signal_tools, _say)
+
+    def watch_drive():
+        while not guard.released:
+            guard.step()
+            time.sleep(POLL)
+
+    # A daemon thread ends with the worker; atexit below makes sure nothing is left paused first.
+    threading.Thread(target=watch_drive, daemon=True).start()
+
+
+# Let every paused tool carry on.
+def release_space_guards():
+    for guard in list(_guards.values()):
+        guard.release()
+
+
+atexit.register(release_space_guards)
+
+
 # What a folder holds. Only a folder that holds nothing but copies is ever cleared without asking.
 COPIES = 'only copies'
 # How many times remove_folder tries before it gives up (a paired ExFAT/FAT32 file can vanish under a delete, S1 D-606).
@@ -703,11 +798,14 @@ def remove_folder(path):
             # Still there: a paired file vanished under rmtree. Try again after a short pause.
             time.sleep(0.05)
         # Something could not be deleted.
-        except OSError:
+        except OSError as error:
             # Only after the first failure.
             if attempt == 0:
                 # Clear access rules and flags, then the loop tries again.
                 _unlock(path, subprocess)
+            # A completely full drive can refuse a delete for a moment (D-633).
+            if error.errno == errno.ENOSPC:
+                time.sleep(1)
     # Still failing after every attempt: say so plainly.
     _say(f'The temporary folder {path} could not be removed. It holds only copies; you can move it to the Trash.')
     # Report failure.
@@ -766,6 +864,7 @@ def sweep_staging(prefix, folder, age=86400):
 # No inputs. Waits up to PATIENCE seconds for the tools to end, then forces them to.
 def finish():
     # Ignore any further stop request from now on.
+    release_space_guards()
     signal.signal(signal.SIGTERM, signal.SIG_IGN)
     # Only a worker that was stopped, and that leads its own process group, needs to end tools.
     if not _state['stopping'] or os.getpgrp() != os.getpid():
@@ -802,6 +901,8 @@ def _requested(*_):
         # Nothing more to do.
         return
     # A protected step is running (publishing, moving to the Trash).
+    # Whatever happens next, nothing stays paused.
+    release_space_guards()
     if _state['protected']:
         # Remember it, so the stop is carried out when the step ends.
         _state['waiting'] = True
@@ -857,6 +958,9 @@ def _stop():
     _say('Stopping…')
     # Ask every tool to end politely (SIGTERM).
     _signal_tools(signal.SIGTERM)
+    # A paused tool does not act on the request until it carries on (D-633).
+    release_space_guards()
+    _signal_tools(signal.SIGCONT)
     # After PATIENCE seconds, force them with SIGKILL if still running.
     timer = threading.Timer(PATIENCE, _signal_tools, (signal.SIGKILL,))
     # A daemon timer does not keep the program alive.

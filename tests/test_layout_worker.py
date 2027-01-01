@@ -4,6 +4,9 @@
 
 """The scan judges and writes nothing; the fix run repairs what needs it, one bad file never ends the run, a Stop leaves finished files fixed."""
 # collections: a stand-in for the disk usage tuple.
+# Stand-in free space figures are used here, so this Mac's own forecast of clearable space is left out (D-633).
+import os
+os.environ["MEEDYA_CLEARABLE_SPACE"] = "0"
 import collections
 # hashlib: digests that prove a file was not touched.
 import hashlib

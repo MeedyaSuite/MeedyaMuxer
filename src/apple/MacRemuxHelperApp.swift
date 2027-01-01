@@ -116,6 +116,8 @@ private struct AudioSettings: View {
     @AppStorage(DeepPCMChoice.key) private var deepPCM = DeepPCMChoice.standard
     // How surround sound is folded into fewer speakers (#793, D-630); see DownmixStyle.
     @AppStorage(DownmixStyle.key) private var downmixStyle = DownmixStyle.standard
+    // Whether jobs count on space macOS can clear (D-633); see ClearableSpace.
+    @AppStorage(ClearableSpace.key) private var usesClearableSpace = true
     // Stereo Dolby Digital replacement: off until switched on (#434, D-276).
     @AppStorage(Self.replaceStereoDolbyKey) private var replaceStereoDolby = false
     // The hint about sound tracks that may be larger than needed: on until switched off (#512).
@@ -210,6 +212,16 @@ private struct AudioSettings: View {
                         + "FLAC copy with exactly the same speakers and an ALAC copy marked 7.1 wide, whose side surrounds "
                         + "play from the front on Apple players. MOV cannot hold FLAC, so it gets the ALAC copy only. Nothing "
                         + "is mixed down unless you choose that. Each file can override this in Edit Options.")
+            // Whether jobs count on space macOS can clear (D-633).
+            Picker(ClearableSpace.title, selection: $usesClearableSpace) {
+                Text("Also use space macOS can clear (Recommended)").tag(true)
+                Text("Only use space that is free now").tag(false)
+            }
+            SettingNote(summary: "macOS can clear space when a drive is nearly full, which is why Finder shows more than is free.",
+                        detail: "macOS can clear old local backup snapshots, caches, and this Mac's copies of files that are also in iCloud "
+                        + "(they download again when opened). It does so only when the drive is nearly full, and not at once, so 15 GB "
+                        + "is kept back and a job may pause while space is cleared. If not enough is cleared in time, the job stops "
+                        + "and your files are unchanged.")
             // How surround sound is folded into fewer speakers (#793, D-630).
             Picker("When surround sound is folded into fewer speakers", selection: Binding(
                 get: { DownmixStyle.all.contains(downmixStyle) ? downmixStyle : DownmixStyle.standard },
@@ -2555,14 +2567,9 @@ private struct FreeSpaceLabel: View {
         }
     }
 
-    /// Reads the file system's free byte count for `path` and formats it; nil on any failure. `nonisolated` lets it run off the main actor.
+    /// The space on the drive holding `path`, as text (D-633); nil on any failure. `nonisolated` lets it run off the main actor.
     private nonisolated static func read(_ path: String?) -> String? {
-        // Needs a path and a readable file-system report (systemFreeSize), otherwise nil.
-        guard let path,
-              let bytes = (try? FileManager.default.attributesOfFileSystem(forPath: path))?[.systemFreeSize]
-                as? NSNumber else { return nil }
-        // Human-readable size followed by "free".
-        return ByteCountFormatter.string(fromByteCount: bytes.int64Value, countStyle: .file) + " free"
+        path.flatMap { ClearableSpace.label(forPath: $0) }
     }
 }
 

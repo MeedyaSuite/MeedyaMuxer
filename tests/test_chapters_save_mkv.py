@@ -7,6 +7,9 @@
 # Trash is replaced by a folder (tests/chapter_saving.py Saver), so nothing real is deleted.
 """Generated clips only; real FFmpeg and MKVToolNix; the Trash is a folder. Nothing is played."""
 # copy.deepcopy takes an independent snapshot of the intended document.
+# Stand-in free space figures are used here, so this Mac's own forecast of clearable space is left out (D-633).
+import os
+os.environ["MEEDYA_CLEARABLE_SPACE"] = "0"
 import copy
 # Path builds file paths.
 from pathlib import Path

@@ -13,6 +13,8 @@ The rewrite goes to a hidden file beside the file, is checked by `mp4_edits.make
 file with one rename. When the volume has no room for it, or the file cannot be rewritten, the file is kept as it is,
 the Run Log says why, and the job does not fail: the optimisation is a convenience, never a reason to lose a copy.
 """
+# Free space, including what macOS can clear (D-633).
+import free_space
 # os: environment variable, file descriptors, rename and delete (https://docs.python.org/3/library/os.html).
 import os
 # errno names the error codes (ENOTSUP, EINVAL) that mean 'the strong flush is not supported here'.
@@ -274,11 +276,11 @@ def optimise(path, say=None, update_progress=None, free_bytes=None, setting=None
     # Bytes the rewrite needs.
     needed = needed_space(path)
     # Free bytes on the volume holding the file (or the test override).
-    free = free_bytes if free_bytes is not None else shutil.disk_usage(path.parent).free
+    fits, found = free_space.check(path.parent, needed, free_bytes)
     # Not enough room for a second copy.
-    if free < needed:
+    if not fits:
         # Say how much is needed and available. The next line of text is the continuation of the same message.
-        say(f'Not web-optimised: needs {gigabytes(needed)} free, {gigabytes(free)} free. {left_as_is(path)}')
+        say(f'Not web-optimised: needs {gigabytes(needed)} free, {gigabytes(found.free)} free. {left_as_is(path)}')
         # Keep the file as it is; the job does not fail.
         return 'no room'
     # Where the rewritten copy will be built.

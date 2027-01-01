@@ -15,6 +15,8 @@ Updated 1 January 2027.
 - Known not to join: Apple hardware HEVC first and x265 with B-frames second, at one frame rate, into MP4 or MOV (#791).
 - Downmixes carry Dolby Surround / Pro Logic by default (D-630, D-631): built and pushed (#793), Opus-reviewed once with no serious findings; the small fixes made after that review are **not reviewed**, and the Codex review has not been run. Full suite at `ae5faac2` (includes the #791 fixes): 6,023 tests, 0 failures, 5 skipped. Not run on the later small fixes (`c6dad819`; their affected modules passed). No listening test, not seen on screen. Plan: `docs/plans/downmix-surround.md`. Related: #794, #795, #799, #800, #801.
 
+- After build 116, not in any build: failed jobs have their own section (D-632, #802), and space checks count what macOS can clear (D-633, #803; **not reviewed**, never tried on a full drive; the optional disk-image test was not written). Full suite not run on either. Next: Opus review of D-633, then build 117.
+
 ## Not checked (nobody has done these)
 - Playing on Plex, Jellyfin, a television, QuickTime or Apple TV; a real network drive; a real disc; real HDR10+ or Dolby Vision films.
 - The app's windows by a person; VoiceOver; a Mac without Homebrew or developer tools.

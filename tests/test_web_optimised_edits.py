@@ -7,6 +7,9 @@
 """Edits of an existing MP4 or MOV follow the web-optimised setting (D-122, #265): chapter saves, Metadata Save
 Changes and title edits. Generated clips only; nothing is played and no app is launched."""
 # hashlib.sha256 fingerprints file contents to prove the original is untouched.
+# Stand-in free space figures are used here, so this Mac's own forecast of clearable space is left out (D-633).
+import os
+os.environ["MEEDYA_CLEARABLE_SPACE"] = "0"
 import hashlib
 # io.StringIO swallows printed output.
 import io

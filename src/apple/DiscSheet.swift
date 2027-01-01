@@ -66,10 +66,9 @@ private struct DiscFreeSpace: View {
         }
     }
 
-    /// The free space of the file system holding `path`, as text; nil on any failure.
+    /// The space on the drive holding `path`, as text (D-633); nil on any failure.
     private nonisolated static func read(_ path: String?) -> String? {
-        guard let path, let bytes = (try? FileManager.default.attributesOfFileSystem(forPath: path))?[.systemFreeSize] as? NSNumber else { return nil }
-        return ByteCountFormatter.string(fromByteCount: bytes.int64Value, countStyle: .file) + " free"
+        path.flatMap { ClearableSpace.label(forPath: $0) }
     }
 }
 

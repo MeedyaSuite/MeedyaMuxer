@@ -15,6 +15,8 @@ read, a file another MeedyaMuxer job holds) are never opened for writing; a clou
 opening it can start a download (cloud support is a later release). A file on a network drive (SMB, NFS, AFP, WebDAV) is repaired
 with extra care (D-606): the original is set aside until the new file has been checked again in its final place.
 """
+# Free space, including what macOS can clear (D-633).
+import free_space
 # ctypes: the one macOS call that sets a file's creation date.
 import ctypes
 # errno: names for the system's error numbers, to word them plainly.
@@ -414,7 +416,8 @@ def _repair_claimed(path, say, update_progress, free_bytes):
         # A drive that reports a total of 0 (some WebDAV drives) does not know its room: that is "unknown", not "no room" (D-609).
         unknown = usage is not None and usage.total == 0
         # The figure to compare.
-        free = free_bytes if usage is None else usage.free
+        # Room: free now plus what macOS can clear (D-633); an unknown total is not measured again.
+        fits, found = (True, None) if unknown else free_space.check(path.parent, needed, free_bytes)
         # A network drive gets extra care after the swap (D-606).
         network = is_network(path)
     # Cannot look.
@@ -422,9 +425,9 @@ def _repair_claimed(path, say, update_progress, free_bytes):
         # Failed, nothing changed.
         return Result('failed', _words(error), 'unreadable')
     # Not enough room (never claimed when the drive does not say how much it has).
-    if not unknown and free < needed:
+    if not fits:
         # Say how much.
-        return Result('failed', f'needs {web_optimised.gigabytes(needed)} free, {web_optimised.gigabytes(free)} free', 'no room')
+        return Result('failed', f'needs {web_optimised.gigabytes(needed)} free, {web_optimised.gigabytes(found.free)} free', 'no room')
     # Plain sentences about things that were not done, for the result.
     notes = []
     # The room could not be read: the copy itself fails cleanly when the disk is full, and the result says so.

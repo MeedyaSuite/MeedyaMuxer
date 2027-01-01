@@ -13,6 +13,8 @@ Nothing here ever opens the original for writing. Every format works the same wa
 4. The caller (`remux_helper.save_chapters`) replaces the original with the verified copy through the same route as
    Metadata Save Changes (`trash_original_and_publish`), after the revision of the original has been checked again.
 """
+# Free space, including what macOS can clear (D-633).
+import free_space
 # How it fits: remux_helper.save_chapters (the worker) calls stage() for a changed chapter list. This module builds a
 # verified staged copy and never touches the original; the caller publishes it. Per-format writers: stage_matroska
 # (MKV and WebM, through mkvpropedit), stage_quicktime (MP4, M4A, MOV, through chapter_mp4.py) and stage_sound (MP3,
@@ -118,12 +120,12 @@ def staged_copy(source, folder, free_bytes=None, say=None):
     # Room a real copy needs.
     needed = needed_space(size)
     # Free bytes on the staging volume (or the value the test passed).
-    free = free_bytes if free_bytes is not None else shutil.disk_usage(folder).free
+    fits, found = free_space.check(folder, needed, free_bytes)
     # Not enough room.
-    if free < needed:
+    if not fits:
         # Refuse; the message gives both amounts in GB.
         raise ValueError(f'There is not enough room to edit this file safely: it needs {gigabytes(needed)} free on '
-                         f'this drive and {gigabytes(free)} is free. Nothing was changed.')
+                         f'this drive and {free_space.said(found)}. Nothing was changed.')
     # Tell the person a slow full copy is starting.
     if say:
         # Progress message.
@@ -906,12 +908,12 @@ def stage_sound(source, folder, document, kind, tools, say=None, free_bytes=None
     # Room for the rewrite.
     needed = needed_space(size)
     # Free bytes on the staging volume.
-    free = free_bytes if free_bytes is not None else shutil.disk_usage(folder).free
+    fits, found = free_space.check(folder, needed, free_bytes)
     # Not enough room.
-    if free < needed:
+    if not fits:
         # Refuse.
         raise ValueError(f'There is not enough room to rewrite this file safely: it needs {gigabytes(needed)} free on '
-                         f'this drive and {gigabytes(free)} is free. Nothing was changed.')
+                         f'this drive and {free_space.said(found)}. Nothing was changed.')
     # The chapters to write.
     rows = sound_rows(document, kind)
     # Tell the person about details the format drops.

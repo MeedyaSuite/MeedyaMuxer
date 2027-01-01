@@ -54,6 +54,8 @@ enum LayoutFix {
         let needed: Int64
         let largest: Int64
         let free: Int64
+        /// Free space plus what macOS can clear (D-633); absent when the drive gives no figure.
+        var usable: Int64? = nil
     }
 
     /// What the worker said about the files, from `MEEDYA_LAYOUT_SCAN`.
@@ -143,7 +145,7 @@ enum LayoutFix {
                 if let at = all.free.firstIndex(where: { $0.path == space.path }) {
                     let old = all.free[at]
                     // The newest free figure is the truest.
-                    all.free[at] = Space(path: old.path, needed: old.needed + space.needed, largest: max(old.largest, space.largest), free: space.free)
+                    all.free[at] = Space(path: old.path, needed: old.needed + space.needed, largest: max(old.largest, space.largest), free: space.free, usable: space.usable)
                 } else {
                     all.free.append(space)
                 }
@@ -239,7 +241,7 @@ enum LayoutFix {
         var space = "Space needed: \(needed) for the largest file."
         if let disk { space += " Free: \(sizeWords(disk.free))." }
         // Too little room on any disk for its own largest file.
-        let short = scan.free.first { $0.free < room(for: $0.largest) }
+        let short = scan.free.first { ($0.usable ?? $0.free) < room(for: $0.largest) }
         let warning = short.map { "There may not be enough free space on the disk holding \(URL(fileURLWithPath: $0.path).lastPathComponent): the largest file there needs \(sizeWords(room(for: $0.largest))) and \(sizeWords($0.free)) is free. Files that do not fit will be left unchanged." }
         let spoken = "\(head) Space needed: \(needed) for the largest file." + (disk.map { " Free: \(sizeWords($0.free))." } ?? "")
         return Sheet(headline: head, promise: promise, safety: safety, space: space, spaceWarning: warning, skips: skips, canFix: true, spoken: spoken)

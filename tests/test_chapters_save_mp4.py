@@ -10,6 +10,9 @@
 """Generated clips only; real FFmpeg and MKVToolNix; Apple's reader (read only) where swiftc exists. The Trash is a folder.
 Nothing is played and no app is launched."""
 # hashlib fingerprints byte ranges to prove media bytes did not move.
+# Stand-in free space figures are used here, so this Mac's own forecast of clearable space is left out (D-633).
+import os
+os.environ["MEEDYA_CLEARABLE_SPACE"] = "0"
 import hashlib
 # json reads FFprobe's JSON output.
 import json

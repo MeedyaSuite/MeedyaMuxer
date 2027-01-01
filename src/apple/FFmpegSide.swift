@@ -163,6 +163,39 @@ enum FFmpegChoiceSetting {
     /// workerBase() returns the environment every worker launch starts from, with the setting included.
     static func workerBase(_ base: [String: String] = ProcessInfo.processInfo.environment) -> [String: String] {
         // Copy, then add the one key; a dictionary merge keeps the new value.
-        base.merging(environment) { _, new in new }
+        base.merging(environment) { _, new in new }.merging(ClearableSpace.environment()) { _, new in new }
+    }
+}
+
+/// "When the drive is short of free space" (D-633). Finder counts space macOS can clear (old local backup snapshots,
+/// caches, local copies of iCloud files); by default the app counts on it too. It is about this Mac, not one file, so it
+/// is read when a job runs and has no per-file choice.
+enum ClearableSpace {
+    static let key = "useClearableSpace"
+    /// The worker counts only free space when this is "0".
+    static let environmentKey = "MEEDYA_CLEARABLE_SPACE"
+    static let title = "When the drive is short of free space"
+
+    /// On unless switched off.
+    static func isOn(_ defaults: UserDefaults = .standard) -> Bool { defaults.object(forKey: key) as? Bool ?? true }
+
+    /// Nothing to pass when on: that is the worker's own default.
+    static func environment(_ defaults: UserDefaults = .standard) -> [String: String] {
+        isOn(defaults) ? [:] : [environmentKey: "0"]
+    }
+
+    /// The label beside a folder: both figures when macOS expects to clear more than 1 GB.
+    static func words(free: Int64, important: Int64, use: Bool) -> String {
+        func size(_ bytes: Int64) -> String { ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file) }
+        guard use, important - free > 1_000_000_000 else { return size(free) + " free" }
+        return "\(size(important)) available (\(size(free)) free now)"
+    }
+
+    /// Reads the drive holding `path`; nil on any failure. Call it away from the main thread.
+    static func label(forPath path: String) -> String? {
+        guard let bytes = (try? FileManager.default.attributesOfFileSystem(forPath: path))?[.systemFreeSize] as? NSNumber
+        else { return nil }
+        let values = try? URL(fileURLWithPath: path).resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey])
+        return words(free: bytes.int64Value, important: values?.volumeAvailableCapacityForImportantUsage ?? 0, use: isOn())
     }
 }

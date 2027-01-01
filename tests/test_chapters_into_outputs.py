@@ -2,6 +2,9 @@
 # Copyright © 2026 MWBM Partners. All rights reserved.
 """Generated clips only; real FFmpeg and MKVToolNix; the Trash is a folder. Nothing is played."""
 # json decodes FFprobe output; subprocess runs FFprobe; patch replaces functions during a test (failures, no disk room, cancel).
+# Stand-in free space figures are used here, so this Mac's own forecast of clearable space is left out (D-633).
+import os
+os.environ["MEEDYA_CLEARABLE_SPACE"] = "0"
 import json  # decodes FFprobe output
 # Path: file paths for the scratch folder and the src/ lookup.
 from pathlib import Path

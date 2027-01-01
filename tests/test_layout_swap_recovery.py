@@ -4,6 +4,9 @@
 
 """A connection that drops after the server did a rename must never leave a film hidden and unnamed or called "not changed"."""
 # errno: the error number of a lost connection.
+# Stand-in free space figures are used here, so this Mac's own forecast of clearable space is left out (D-633).
+import os
+os.environ["MEEDYA_CLEARABLE_SPACE"] = "0"
 import errno
 # os: file operations that the tests wrap.
 import os

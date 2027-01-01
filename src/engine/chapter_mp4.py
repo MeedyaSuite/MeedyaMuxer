@@ -17,6 +17,8 @@ picture or sound byte moves. Then:
 
 The old chapter samples are overwritten with zeros, so the old names do not linger in the file.
 """
+# Free space, including what macOS can clear (D-633).
+import free_space
 # How it fits: chapter_save.py calls write_chapters() for an MP4, M4A, M4V or MOV file after the chapter editor saves.
 # Everything here works on bytes of the movie index ('moov' box): see the QuickTime chapter list description at
 # https://developer.apple.com/documentation/quicktime-file-format/chapter_lists and the movie atoms at
@@ -977,13 +979,13 @@ def write_chapters(staged, rows, languages, say=None, free_bytes=None, report=No
     # Space the rewrite needs: the file size plus 2 percent plus 256 MiB for the reserve.
     needed = int(size * 1.02) + 256 * 1024 * 1024
     # Free disk space on the staged file's volume (or the value a test passed).
-    free = free_bytes if free_bytes is not None else shutil.disk_usage(staged.parent).free
+    enough, found = free_space.check(staged.parent, needed, free_bytes)
     # Not enough room.
-    if free < needed:
+    if not enough:
         # Refuse with the numbers in gigabytes. The staged copy already holds the appended data and the new index (only the staged copy, never
         # the original); NOTE: the message still says nothing was changed.
         raise ValueError(f'The new chapters do not fit in the space reserved in this file, so it would have to be '
-                         f'rewritten, which needs {needed / 1e9:.1f} GB free; {free / 1e9:.1f} GB is free. Nothing '
+                         f'rewritten, which needs {needed / 1e9:.1f} GB free; {found.free / 1e9:.1f} GB is free. Nothing '
                          'was changed.')
     # Tell the user what is about to happen.
     say('The new chapters did not fit in the reserved space, so the file is being rewritten once, with its index in '

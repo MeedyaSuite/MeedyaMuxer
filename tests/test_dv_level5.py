@@ -3,6 +3,9 @@
 """`dv_level5` on made-up numbers (always run), and the whole edit on clips made at test time (a profile 8.1 clip made with x265, dovi_tool and
 mkvmerge as in `make_display_fixtures`, and the profile 7 clips of `test_dv81_worker`). Skipped when FFmpeg with x265, mkvmerge or dovi_tool is
 missing. Generated files only: no real film, no television and no player was used."""
+# Stand-in free space figures are used here, so this Mac's own forecast of clearable space is left out (D-633).
+import os
+os.environ["MEEDYA_CLEARABLE_SPACE"] = "0"
 import json
 import os
 import shutil

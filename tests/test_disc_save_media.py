@@ -6,6 +6,9 @@
 The discs are made at test time by tests/disc_fixtures (needs FFmpeg, ffprobe and mkvmerge; skipped without them). No real disc,
 no decryption. The output folder is always a different folder from the disc."""
 # hashlib proves nothing in the source changed; io captures what the worker prints; json reads ffprobe and the worker's lines.
+# Stand-in free space figures are used here, so this Mac's own forecast of clearable space is left out (D-633).
+import os
+os.environ["MEEDYA_CLEARABLE_SPACE"] = "0"
 import hashlib
 import io
 import json

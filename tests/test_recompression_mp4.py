@@ -13,6 +13,9 @@ its pictures of the sources' own files. Nothing is played. The media tests need 
 swiftc and are skipped without them.
 """
 # Fraction gives exact rational numbers so picture times are compared without floating-point rounding error.
+# Stand-in free space figures are used here, so this Mac's own forecast of clearable space is left out (D-633).
+import os
+os.environ["MEEDYA_CLEARABLE_SPACE"] = "0"
 from fractions import Fraction
 # json.dumps turns the job dictionary into the text the worker takes on its command line.
 import json

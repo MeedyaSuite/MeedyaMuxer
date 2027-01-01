@@ -22,6 +22,8 @@ from pathlib import Path
 
 # The app-wide logger; the name is shared with the other modules so the Run Log gets the line.
 LOG = logging.getLogger('MacRemuxHelper')
+# Bytes left for the Mac itself when counting space macOS can clear (D-633).
+KEEP_BACK = 15 * 1000 * 1000 * 1000
 
 
 # Deletes one intermediate file of a join, but only when it is safe. Inputs: path the file, root the staging folder it must
@@ -271,15 +273,29 @@ def gigabytes(size, up=True):
 
 # Builds the message shown before a join starts. Inputs: needed, finished, free in bytes, stage the stage name, folder the destination folder,
 # keyframes the need if every section started on a keyframe (None if not known). Output: the text. If space is enough it is a note, otherwise a refusal with what could help.
-def report(needed, stage, finished, free, folder, keyframes=None):
+def report(needed, stage, finished, free, folder, keyframes=None, expected=0):
     """The words shown before a join starts. keyframes is the need with every section started on a keyframe."""
     # Name of the drive in words.
     drive = volume_name(folder)
+    # What may be counted on: free now, or free plus what macOS can clear less what is kept back (D-633).
+    usable = max(free, free + expected - KEEP_BACK) if expected else free
+    # The free space in words; what macOS can clear is said only when it matters.
+    free_words = f'{gigabytes(free, up=False)} is free.'
+    if free < needed and expected:
+        free_words = (f'{gigabytes(free, up=False)} is free now, and macOS expects to clear about '
+                      f'{gigabytes(expected, up=False)} more when it is needed')
+        free_words += (' (old local backup snapshots, caches, and local copies of files that are also in iCloud, which '
+                       'download again when opened).' if usable >= needed
+                       else f', but {gigabytes(KEEP_BACK)} is kept free for the Mac itself.')
     # Shared sentence (needed, busiest stage, free space, finished size); adjacent f-strings join into one.
     text = (f'About {gigabytes(needed)} of free space is needed on {drive} at the busiest point, while {stage}. '
-            f'{gigabytes(free, up=False)} is free. The finished file will be about {gigabytes(finished)}.')
+            f'{free_words} The finished file will be about {gigabytes(finished)}.')
+    # Enough only with clearing: say what happens if it does not come in time.
+    if free < needed <= usable:
+        text += (' If it does not clear enough in time, the join stops, removes its unfinished files and leaves your '
+                 'files unchanged.')
     # Enough space: just a note.
-    if free >= needed:
+    if usable >= needed:
         # Lower-case the first letter so the sentence continues after the label.
         return 'Space for this join: ' + text[0].lower() + text[1:]
     # Suggestions for the user, built up below.

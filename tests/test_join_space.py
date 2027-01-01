@@ -7,6 +7,9 @@ HOME and TMPDIR must be scratch folders when this runs."""
 # Standard library imports: hashlib makes file checksums, io.StringIO captures printed text, json parses the check result, os for links and folder walks,
 # Path for file paths, shutil for disk usage and clean-up, subprocess (unused here), sys for stderr and the import path, tempfile for scratch folders,
 # threading and time to sample folder size in the background, unittest as the framework and patch to replace functions during a join.
+# Stand-in free space figures are used here, so this Mac's own forecast of clearable space is left out (D-633).
+import os
+os.environ["MEEDYA_CLEARABLE_SPACE"] = "0"
 import hashlib
 # io.StringIO captures what the worker prints.
 import io
@@ -422,6 +425,14 @@ class Estimator(unittest.TestCase):
                       'keyframe', 'about 80 GB'):
             # Each must be present.
             self.assertIn(words, short)
+        # D-633: short of room now, but macOS expects to clear enough: it goes ahead and says so.
+        relies = join_space.report(115 * GB, 'x', GB, 92 * GB, '/', expected=81 * GB)
+        for words in ('Space for this join', '92 GB is free now', 'about 81 GB more', 'iCloud', 'stops'):
+            self.assertIn(words, relies)
+        # Still not enough with it: both figures and what is kept back are named.
+        refused = join_space.report(200 * GB, 'x', GB, 92 * GB, '/', expected=81 * GB)
+        for words in ('Not enough free space', '92 GB is free now', 'about 81 GB more', '15 GB is kept free'):
+            self.assertIn(words, refused)
         # The keyframe suggestion is not offered when it would not save space.
         self.assertNotIn('keyframe', join_space.report(100 * GB, 'x', GB, GB, '/', 100 * GB))
 
@@ -849,8 +860,22 @@ class LowSpace(unittest.TestCase):
         text = self.stopped(lambda args: False, [{}, {'start': '26', 'unit': 'frames'}], patches=[
             patch.object(worker, 'append_join_clips', append),
             patch.object(worker.shutil, 'disk_usage', lambda folder: usage._replace(free=1000 if full else 10 ** 12))])
-        # The message names the stage that lacked room.
-        self.assertIn('appending the sections with FFmpeg', text)
+        # The drive is full, so the job stops there and says so (D-633).
+        self.assertIn('The drive filled up', text)
+
+    # Scenario (D-633): a tool that runs out of room stops the join at once; FFmpeg is not tried on a full drive.
+    def test_a_tool_that_runs_out_of_room_is_not_tried_another_way(self):
+        # The append fails the way a full drive makes it fail.
+        def append(sources, output, mkvmerge, *args, **kwargs):
+            if not mkvmerge:
+                self.fail('FFmpeg was tried on a full drive')
+            raise RuntimeError('Error writing: No space left on device')
+
+        text = self.stopped(lambda args: False, [{}, {'start': '26', 'unit': 'frames'}],
+                            patches=[patch.object(worker, 'append_join_clips', append)])
+        self.assertIn('The drive filled up', text)
+        self.assertNotIn('Trying FFmpeg', text)
+        self.assertNotIn('Joining again', text)
 
 
 # A test of the join check, which the app runs before a join. Skipped without FFmpeg with x265 and MKVToolNix.

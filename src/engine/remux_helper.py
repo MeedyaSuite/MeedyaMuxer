@@ -212,6 +212,8 @@ import hdr_metadata
 import hdr_measure
 # shipped_helpers: finds the helper programs built into the app before any is compiled (#712).
 import shipped_helpers
+# Free space, including what macOS can clear (D-633).
+import free_space
 # job_control: stops a running job on request without leaving part-written or half-published files.
 import job_control
 # library_metadata, imported under the short name `library`: reads and writes native library tags and publishes verified
@@ -6352,7 +6354,7 @@ def stage_television_clips(sources, stack, folder, report, extension=None):
     # Total size of the recordings to copy.
     needed = sum(sources[number].stat().st_size for number in chosen)
     # Require 10 percent more free space than the files take (shutil.disk_usage gives the free bytes).
-    if shutil.disk_usage(folder).free < needed * 1.1:
+    if not free_space.check(folder, needed * 1.1)[0]:
         # Tell the user how much space is needed.
         raise RuntimeError('Not enough free space beside the destination to copy the television recordings and DVD '
                            f'or camcorder files into temporary MKV files first. About {needed // 1_000_000_000 + 1} '
@@ -6522,7 +6524,7 @@ def copy_spliced(source, destination, report, found, picture_shape=None, data_si
     # The work needs about four times the source size (parts, copies, join).
     needed = 4 * source.stat().st_size
     # Check the free space beside the destination.
-    if shutil.disk_usage(destination.parent).free < needed:
+    if not free_space.check(destination.parent, needed)[0]:
         # Tell the user how much is needed.
         raise RuntimeError(f'Not enough free space beside the destination. About {needed // 1_000_000_000 + 1} GB is '
                            'needed to cut this file into its recordings, copy and join them.')
@@ -7837,7 +7839,7 @@ def drop_level5_that_cannot_run(source, destination, before, planned, hdr_conver
     # Not enough room for the staging copies a rewrite makes ((requests + 2) times the source).
     try:
         # The free space beside the destination.
-        short = shutil.disk_usage(destination.parent).free < (len(hdr_conversions) + 2) * source.stat().st_size
+        short = not free_space.check(destination.parent, (len(hdr_conversions) + 2) * source.stat().st_size)[0]
     # Cannot be measured: leave the later check to decide.
     except OSError:
         # Not short as far as known.
@@ -8590,7 +8592,7 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
         # Staging needs about (conversions + 2) times the source size.
         needed_space = (len(hdr_conversions) + 2) * source.stat().st_size
         # Check free space beside the destination.
-        if shutil.disk_usage(destination.parent).free < needed_space:
+        if not free_space.check(destination.parent, needed_space)[0]:
             # Refuse and say how much.
             raise RuntimeError('Not enough free space for HDR staging. '
                                f'About {needed_space // 1_000_000} MB is needed beside the destination.')
@@ -15689,12 +15691,12 @@ def refuse_without_space_for_companions(source, destination, movie, planned, tar
     # Required space = source size plus extras, with 5 percent headroom; int() drops the fraction.
     needed = int((Path(source).stat().st_size + extra) * 1.05)
     # Free bytes on the volume that holds the destination's folder.
-    free = shutil.disk_usage(Path(destination).parent).free
+    fits, found = free_space.check(Path(destination).parent, needed)
     # Not enough room.
-    if free < needed:
+    if not fits:
         # Raise an error whose text states needed and free space in plain words.
         raise RuntimeError(f'Not enough free space beside the destination: about {size_words(needed)} is needed '
-                           f'(the copy plus up to {size_words(extra)} of lossless sound); {size_words(free)} is free.')
+                           f'(the copy plus up to {size_words(extra)} of lossless sound); {free_space.said(found)}.')
 
 
 # How a downmix is made for the job being run: 'surround' (hidden surround, D-630) or 'plain'. None: the app's setting, which it
@@ -22449,7 +22451,7 @@ def stage_afd_for_job(source, destination, movie, record, hdr_staged, root, repo
     # The runs.
     runs, _ = afd.confirmed_runs(record, (stream.get('width'), stream.get('height')))
     # Room for the copy and the rewrite.
-    if shutil.disk_usage(Path(root).parent).free < 2 * Path(source).stat().st_size:
+    if not free_space.check(Path(root).parent, 2 * Path(source).stat().st_size)[0]:
         # Say so and carry on without. The copies are made in the staging folder, so that is the disk measured (#620).
         report(lead + 'there is not enough free space for the staging copy.')
         # Done.
@@ -23495,7 +23497,7 @@ def run_iamf_job(job, source, destination, movie, statistics):
         raise RuntimeError(f"This IAMF copy is {plan['kind']} and was not agreed to, so it was not made. Nothing was saved.")
     seconds = float(movie.get('format', {}).get('duration') or 0)
     needed = int(iamf_create.estimated_bytes(plan, seconds) * 1.2) + 50_000_000
-    if shutil.disk_usage(destination.parent).free < needed:
+    if not free_space.check(destination.parent, needed)[0]:
         raise RuntimeError(f'Not enough free space beside the destination: about {needed // 1_000_000 + 1} MB is needed. '
                            'Nothing was saved.')
     with job_control.staging('.meedya-audio-', destination.parent) as folder:
@@ -38230,18 +38232,26 @@ class NoRoom(CannotJoin):
     """The free space a join needs next is not there. Making the join again would not help."""
 
 
+# A tool that ran out of room stops the join here, with plain words, instead of being tried another way (D-633).
+def stop_if_drive_full(error, folder):
+    if free_space.ran_out(error, folder):
+        raise NoRoom(f'The drive filled up while joining, on {join_space.volume_name(folder)}. The join stopped, and its '
+                     'unfinished files were removed. Your files are unchanged. Free some space, or choose another drive '
+                     'under Save to, then try again.') from error
+
+
 # Checked again before each heavy stage, since other work can fill a drive while a long join runs. more is what the
 # stage is about to write.
 def require_room(folder, more, doing):
     # Add a 1 percent margin and a fixed 16 MB cushion to the amount needed.
     more = int(more * 1.01) + 16 * 1000 * 1000
     # Bytes free on the drive that holds this folder.
-    free = shutil.disk_usage(folder).free
+    fits, found = free_space.check(folder, more)
     # The drive has less free space than the stage needs.
-    if free < more:
+    if not fits:
         # Stop with a plain message that says what is needed and what is free, and that nothing was changed.
         raise NoRoom(f'Not enough free space left on {join_space.volume_name(folder)} for {doing}: about '
-                     f'{join_space.gigabytes(more)} more is needed and {join_space.gigabytes(free, up=False)} is free. '
+                     f'{join_space.gigabytes(more)} more is needed and {free_space.said(found)}. '
                      'The join stopped, and its unfinished files were removed. Your files are unchanged. Free some '
                      'space, or choose another drive under Save to, then join again.')
 
@@ -39080,8 +39090,9 @@ def join_check_space(job, sources, movies, trims, choices):
         needed, stage, finished, keyframes = join_space_estimate(
             sources, movies, trims, methods, choices, destination.suffix.lower(), job.get('layout'),
             join_audio_sizing(*join_audio_request(job)), forecast_reordered(movies, sources, job.get('layout')))
-        # Bytes free on the destination's drive.
-        free = shutil.disk_usage(destination.parent).free
+        # Room on the destination's drive: free now, and what macOS can clear (D-633).
+        found = free_space.room(destination.parent)
+        free = found.free
     # Any failure reading the clips or the drive.
     except (OSError, ValueError, RuntimeError, KeyError, StopIteration, subprocess.SubprocessError):
         # Log with the traceback.
@@ -39089,9 +39100,9 @@ def join_check_space(job, sources, movies, trims, choices):
         # The join checks space for itself later.
         return None
     # Return the figures, whether there is enough room, and the text for the dialog.
-    return {'needed': needed, 'free': free, 'finished': finished, 'stage': stage, 'enough': free >= needed,
-            'keyframes': keyframes, 'message': join_space.report(needed, stage, finished, free, destination.parent,
-                                                               keyframes)}
+    return {'needed': needed, 'free': free, 'clearable': found.expected, 'finished': finished, 'stage': stage,
+            'enough': found.usable >= needed, 'keyframes': keyframes,
+            'message': join_space.report(needed, stage, finished, free, destination.parent, keyframes, found.expected)}
 
 
 # join_refusal_kind: which sort of refusal a join-check failure is, for the app. Inputs: the error and the message text. Output:
@@ -40226,6 +40237,8 @@ def build_join(sources, movies, trims, methods, attempt_folder, plan, early):
                     raise ValueError(f'{error} Nothing was written.') from error
                 # Any other failure of the MKVToolNix route falls through to FFmpeg's append.
                 except (OSError, RuntimeError, ValueError, subprocess.CalledProcessError) as error:
+                    # A full drive is not a reason to try another way (D-633).
+                    stop_if_drive_full(error, attempt_folder)
                     # Keep the error for the later messages.
                     failure = error
                     chapters_written = False
@@ -40875,11 +40888,12 @@ def run_join_job(job, nested=False, staged=False, batch=False):
                 sources, original_movies, trims, methods, choices, extension, layout, reference,
                 forecast_reordered(original_movies, sources, layout))
             # Free bytes on the volume holding the scratch folder.
-            free = shutil.disk_usage(scratch).free
+            fits, found = free_space.check(scratch, needed)
             # Text that reports the estimate against the free space.
-            said = join_space.report(needed, busiest, finished_size, free, destination.parent, keyframes)
+            said = join_space.report(needed, busiest, finished_size, found.free, destination.parent, keyframes,
+                                     found.expected)
             # Not enough room for the whole job.
-            if free < needed:
+            if not fits:
                 # Stop before building anything, with the report as the message.
                 raise RuntimeError(said)
             # Otherwise show the report.
@@ -41121,6 +41135,9 @@ def run_join_job(job, nested=False, staged=False, batch=False):
                     break
                 # Only these errors are retried; anything else (and a stop request, which is not an Exception) goes straight out.
                 except (ValueError, RuntimeError, OSError, subprocess.CalledProcessError) as error:
+                    # A full drive is not a reason to try another way (D-633).
+                    if not isinstance(error, CannotJoin):
+                        stop_if_drive_full(error, scratch)
                     # A re-compressed start is given up when the joined file cannot be made or checked; a hidden
                     # lead-in when anything about the join with it cannot (4.4). The whole join is made again with
                     # each such section one step down the chain: a re-compressed start to a hidden lead-in where
@@ -44091,6 +44108,8 @@ def run_layout_scan(files):
         try:
             usage = shutil.disk_usage(disk['path'])
             disk['free'] = usage.free
+            # What may be counted on, including space macOS can clear (D-633).
+            disk['usable'] = free_space.room(disk['path']).usable
             # A drive that reports a total of 0 (some WebDAV drives) does not know its room: no figure is given (D-609).
             if usage.total == 0:
                 continue
