@@ -136,7 +136,7 @@ class LayoutLinesFormat(unittest.TestCase):
                                      'inCloudFolder', 'largestNeeded', 'free'})
         self.assertEqual(set(scan['files'][0]), {'path', 'state', 'words', 'bytes'})
         self.assertEqual(set(scan['cloudOnly']), {'count', 'bytes'})
-        self.assertEqual(set(scan['free'][0]), {'path', 'needed', 'largest', 'free'})
+        self.assertEqual(set(scan['free'][0]), {'path', 'needed', 'largest', 'free', 'usable'})
         result = json.loads(line_with(job_text, f'MEEDYA_LAYOUT_RESULT={TOKEN}:')[len(f'MEEDYA_LAYOUT_RESULT={TOKEN}:'):])
         self.assertEqual(set(result), {'fixed', 'fine', 'skipped', 'failed', 'notReached', 'stopped', 'reasons'})
         self.assertEqual((result['fixed'], result['fine']), (1, 1))

@@ -100,6 +100,8 @@ class JoinSoundTests(unittest.TestCase):
         target = target or self.sound(other)
         # One conversion: the PCM track to the target.
         conversions = [(self.sound(movie), target)]
+        # As a real join does first: note whether the converted track may carry a surround mark (D-631).
+        worker.join_mark_whole_tracks([pcm], [movie], [conversions], 'keep')
         # Silence the progress lines.
         # (A Dolby clip always loses its night-mode values, which the person agrees to; this test is about the settings, so the
         # agreement is taken as given.)

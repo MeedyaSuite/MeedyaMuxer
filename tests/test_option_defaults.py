@@ -86,7 +86,7 @@ class SettingsAreFrozenWithTheJob(unittest.TestCase):
     # change cannot alter a waiting job (D-518). A failure means a waiting job could change under the person.
     def test_a_job_freezes_and_replays_the_settings(self):
         self.assertIn('var frozenSettings: [String: String]? = Workflow.settingsEnvironment()', APP)
-        self.assertIn('audio: job.frozenAudio, frozen: job.frozenSettings)', APP)
+        self.assertIn('audio: job.frozenAudio, frozen: OlderQueue.settings(job.frozenSettings, live: Self.settingsEnvironment()))', APP)
         self.assertIn('environment.merge(frozen ?? Self.settingsEnvironment())', APP)
         self.assertIn('frozenEnvironment: frozenSettings)', APP)
         self.assertIn('frozenSettings: record.frozenEnvironment', APP)
