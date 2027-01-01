@@ -109,6 +109,9 @@ def make_room(folder, needed, forecast, read_free, say, reserve=None, clock=time
     pieces, cleared = [], 0
     try:
         start_free = read_free()
+        # Already at or under the level the drive would be held at: there is nothing to reserve, so no wait either.
+        if start_free - HOLD_AT < PIECE // 10:
+            return 0
         say(f'This job needs about {gigabytes(needed)} and {gigabytes(start_free, up=False)} is free. Asking macOS to '
             'clear space first; this can take some minutes…')
         held = 0

@@ -147,7 +147,8 @@ class Guard(unittest.TestCase):
         guard.step()
         self.now = job_control.CLEAR_WAIT + 5
         guard.step()
-        self.assertEqual(self.sent, [signal.SIGSTOP])
+        # Only ever the pause, sent again each look so that a tool started since is paused too.
+        self.assertEqual(set(self.sent), {signal.SIGSTOP})
 
     def test_nothing_to_clear_means_no_pause(self):
         guard = self.guard()

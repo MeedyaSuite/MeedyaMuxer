@@ -96,6 +96,29 @@ def check(folder, needed, given=None, clear=True):
     return fits, found
 
 
+# The start of a large copy that makes no space check of its own: ask for room (when switched on) and watch the drive.
+# needed is only an estimate (about the source's size), so this never refuses the job and never raises.
+def prepare(folder, needed):
+    try:
+        found = room(folder)
+        if found.free >= needed or not found.expected:
+            return
+        if make_room.wanted():
+            make_room.once(folder, needed, found.free + found.expected, lambda: shutil.disk_usage(folder).free,
+                           job_control._say)
+        if shutil.disk_usage(folder).free < needed:
+            job_control.arm_space_guard(folder, lambda: shutil.disk_usage(folder).free,
+                                        lambda: room(folder).expected)
+    # A drive that cannot be measured: the copy runs as it did.
+    except OSError:
+        pass
+
+
+# A tool's failure sentence with the last error lines it printed, so that a full drive can be recognised in them.
+def with_errors(message, lines):
+    return ' '.join([message, *(line.replace('#GUI#error', '').strip() for line in lines[-3:])])
+
+
 # The figures in words for a refusal.
 def said(found):
     text = f'{gigabytes(found.free, up=False)} is free'

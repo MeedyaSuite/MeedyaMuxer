@@ -83,6 +83,10 @@ CLEAR_WAIT = 180
 POLL = 0.5
 
 
+# Shared by every guard, so that one cannot act while another is part way through.
+_guard_lock = threading.RLock()
+
+
 # The pause rule, kept apart from the thread so it can be tested with stand-in figures. read_free gives the bytes free
 # now, read_expected what macOS still expects to clear, send a signal to the tools.
 class SpaceGuard:
@@ -95,7 +99,7 @@ class SpaceGuard:
         self.gave_up = False
         self.released = False
         # step and release may run on different threads; a signal handler may call release, so the lock is re-entrant.
-        self.lock = threading.RLock()
+        self.lock = _guard_lock
 
     def step(self):
         with self.lock:
@@ -108,9 +112,13 @@ class SpaceGuard:
                         self._carry_on('Space was cleared. Carrying on.')
                     elif free > self.seen:
                         self.since, self.seen = self.clock(), free
+                        self.send(signal.SIGSTOP)
                     elif self.clock() - self.since >= CLEAR_WAIT:
                         self.gave_up = True
                         self._carry_on('macOS has not cleared more space. Carrying on; the job stops cleanly if the drive fills.')
+                    else:
+                        # Again, for a tool started since the pause began.
+                        self.send(signal.SIGSTOP)
                 elif free >= RESUME_AT:
                     self.gave_up = False
                 elif free < PAUSE_BELOW and not self.gave_up and self.read_expected() >= WORTH_WAITING:
@@ -136,13 +144,16 @@ class SpaceGuard:
                 self._carry_on(None)
 
 
-# The guards now watching, by folder.
+# The guards now watching, one for each drive.
 _guards = {}
 
 
-# Watch the drive holding folder for the rest of this job. Asking again for the same folder changes nothing.
+# Watch the drive holding folder for the rest of this job. Asking again for the same drive changes nothing.
 def arm_space_guard(folder, read_free, read_expected):
-    key = str(folder)
+    try:
+        key = os.stat(folder).st_dev
+    except OSError:
+        key = str(folder)
     if key in _guards and not _guards[key].released:
         return
     guard = _guards[key] = SpaceGuard(read_free, read_expected, _signal_tools, _say)
@@ -918,7 +929,9 @@ def _requested(*_):
 def _tools():
     """Process IDs of everything this worker started that is still running."""
     # pgrep -g lists the processes in a process group.
-    result = subprocess.run(('/usr/bin/pgrep', '-g', str(os.getpgrp())), capture_output=True, text=True)
+    # In its own session, so that pausing the tools never pauses the helper that lists them.
+    result = subprocess.run(('/usr/bin/pgrep', '-g', str(os.getpgrp())), capture_output=True, text=True,
+                            start_new_session=True)
     # Turn each output line into an integer, leaving out this process itself.
     return [int(line) for line in result.stdout.split() if int(line) != os.getpid()]
 

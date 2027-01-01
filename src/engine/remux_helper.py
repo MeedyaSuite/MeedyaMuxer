@@ -4650,6 +4650,7 @@ def copy_spatial_movie(source, destination, report, update_progress=None):
         raise RuntimeError('That output already exists. Choose a new name.')
     # Probe (ffprobe) the source once; its result is the reference the copy is compared against.
     before = probe(source)
+    free_space.prepare(destination.parent, source.stat().st_size)
     # Remember which pictures (cover art style video tracks) are hidden or shown, so the copy can be checked for the
     # same.
     pictures = picture_edits(source)
@@ -5653,6 +5654,7 @@ def copy_programmes(source, destination, report, listing, chosen, **options):
     if any(len(target.name.encode()) > 255 for target in targets):
         # Refuse with an actionable message.
         raise RuntimeError('A channel name makes a file name that is too long. Choose a shorter name for the file.')
+    free_space.prepare(destination.parent, Path(source).stat().st_size)
     # Tell the user that several files will be written, with each programme's name and target.
     report(f'This file holds {len(listing)} programmes. Each chosen programme is saved as its own file, with only '
            'its own tracks and its own channel name: ' + ', '.join(f'{item["name"]} to {target.name}'
@@ -7097,6 +7099,7 @@ def copy_plain(source, destination, report, update_progress=None, splice=True, p
     tag_source = Path(tags_from).resolve() if tags_from else source
     # Probe the source once.
     before = probe(source)
+    free_space.prepare(destination.parent, source.stat().st_size)
     # Refuse Apple APAC audio, which this copy cannot read (see library.refuse_apac).
     library.refuse_apac(before)
     # DTS:X Profile 2 (DTS-UHD) cannot be copied safely either (D-310).
@@ -8014,6 +8017,8 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
     if replace_revision is None and (destination.exists() or destination.is_symlink()):
         # Ask for a new name.
         raise RuntimeError('That output already exists. Choose a new name.')
+    # About the source's size will be written; ask for that room now and watch the drive (D-633). Never a refusal.
+    free_space.prepare(destination.parent, source.stat().st_size)
     # The IAMF sound inside the movie (D-309, #345) is for a new MP4 only: MKV, MOV and WebM lose the IAMF structure without
     # saying so (#336), and the original is never replaced.
     if iamf_in_movie is not None:
@@ -35180,7 +35185,7 @@ def append_join_clips(sources, output, mkvmerge, movies, recorded=None, video_sy
                        *(('--engage', 'force_passthrough_packetizer') if passthrough else ()), '-o', str(output), *dating,
                        *inputs)
             # Collect the warning lines to judge them after the run.
-            warnings = []
+            warnings, errors = [], []
             # Run it with output merged into one stream, read as text; the with-statement waits for the process.
             with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True) as process:
                 # Read output line by line as it arrives.
@@ -35198,6 +35203,9 @@ def append_join_clips(sources, output, mkvmerge, movies, recorded=None, video_sy
                     elif line:
                         # Pass it on to the log.
                         progress(line)
+                        # Kept for the failure sentence: a full drive is named here and nowhere else.
+                        if line.startswith('#GUI#error') or 'No space left' in line:
+                            errors.append(line)
                         # Remember lines that are warnings.
                         if line.startswith('#GUI#warning'):
                             # Store the warning to judge it later.
@@ -35224,7 +35232,7 @@ def append_join_clips(sources, output, mkvmerge, movies, recorded=None, video_sy
             # Any non-zero status that was not excused above is a failure.
             if status and not warnings_excused:
                 # Refuse with the exit status.
-                raise RuntimeError(f'MKVToolNix reported warnings or errors (exit {status}).')
+                raise RuntimeError(free_space.with_errors(f'MKVToolNix reported warnings or errors (exit {status}).', errors))
 
         append(inputs)
         # Clips of different frame rates with no stated timing: append once more with every picture's time (#791). Skipped
@@ -40340,6 +40348,8 @@ def build_join(sources, movies, trims, methods, attempt_folder, plan, early):
                                 facts.clear()
                             chapters_written, direct = False, False
                 except (OSError, RuntimeError, ValueError, subprocess.CalledProcessError) as error:
+                    # A full drive is not a reason to try another way (D-633).
+                    stop_if_drive_full(error, attempt_folder)
                     if not trial:
                         raise
                     progress(f'FFmpeg stream copy could not be verified either ({error}). MKVToolNix is now tried on the '
@@ -40892,7 +40902,7 @@ def run_join_job(job, nested=False, staged=False, batch=False):
             fits, found = free_space.check(scratch, needed)
             # Text that reports the estimate against the free space.
             said = join_space.report(needed, busiest, finished_size, found.free, destination.parent, keyframes,
-                                     found.expected)
+                                     found.expected, allowed=fits)
             # Not enough room for the whole job.
             if not fits:
                 # Stop before building anything, with the report as the message.

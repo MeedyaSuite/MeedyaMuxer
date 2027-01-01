@@ -276,7 +276,7 @@ def optimise(path, say=None, update_progress=None, free_bytes=None, setting=None
     # Bytes the rewrite needs.
     needed = needed_space(path)
     # Free bytes on the volume holding the file (or the test override).
-    fits, found = free_space.check(path.parent, needed, free_bytes)
+    fits, found = free_space.check(path.parent, needed, free_bytes, clear=False)
     # Not enough room for a second copy.
     if not fits:
         # Say how much is needed and available. The next line of text is the continuation of the same message.
