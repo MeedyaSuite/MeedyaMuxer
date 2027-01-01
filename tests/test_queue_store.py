@@ -94,6 +94,26 @@ class FailedRowAndPutBack(unittest.TestCase):
         self.assertIn('canChangeWaitingJobs', function('func putBackInQueue('))
 
 
+class FailedJobsStayInSight(unittest.TestCase):
+    # Scenario (D-632): putting one failed job back pushed the other failed row out of sight, and a refusal went to a status
+    # line the Queue tab does not show.
+    def test_a_put_back_row_leaves_and_a_refusal_is_said(self):
+        put = function('func putBackInQueue(')
+        self.assertIn('FinishedRows.without(row, in: finishedJobs)', put)
+        self.assertLess(put.index('pendingJobs.append(job)'), put.index('FinishedRows.without('))
+        self.assertEqual(put.count('tellAboutQueueAdd('), 3)
+        self.assertEqual(put.count('beside: true'), 3)
+        self.assertIn('FinishedRows.without(row, in: finishedJobs)', function('func putBackAsMKV('))
+
+    def test_clear_finished_keeps_the_failed_jobs(self):
+        self.assertIn('func clearFinished() { finishedJobs = FinishedRows.failed(finishedJobs) }\n', APP)
+        self.assertIn('failedJobShelf.releaseAll()', function('func clearFailed('))
+
+    def test_the_failed_jobs_are_listed_above_the_waiting_jobs(self):
+        pane = APP[APP.index('private var queuePane'):]
+        self.assertLess(pane.index('failedJobsList }'), pane.index('pendingQueue(expanded: true, inList: true)'))
+
+
 class TimeMachineOffTheMainThread(unittest.TestCase):
     # Scenario: #542 item 1. The tmutil and diskutil calls are made in a detached task, never in the window's own thread.
     def test_the_lookup_is_detached_and_callers_do_not_wait(self):

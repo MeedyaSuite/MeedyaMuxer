@@ -3315,11 +3315,12 @@ final class Workflow: ObservableObject, ListUndoSource {
         return QueueProgressMath.position(finished: progress.completed, waiting: pendingJobs.count) + " · " + job.name
     }
 
-    /// Forget the finished jobs listed in the Queue tab.
-    /// Empties the finished list; running and waiting jobs are untouched.
-    func clearFinished() {
-        finishedJobs = []
-        // The failed jobs kept for Put Back in Queue go with their rows.
+    /// Clear the done and stopped rows. The failed jobs are kept, with their Put Back buttons (D-632).
+    func clearFinished() { finishedJobs = FinishedRows.failed(finishedJobs) }
+
+    /// Forget the failed jobs; they can no longer be put back. No file is changed.
+    func clearFailed() {
+        finishedJobs = FinishedRows.others(finishedJobs)
         failedJobShelf.releaseAll()
     }
 
@@ -3520,17 +3521,17 @@ final class Workflow: ObservableObject, ListUndoSource {
                               existing: others.map(\.files), reservedKeys: reservedDestinations) {
         case .clash(let file):
             // The same words a refused new job gets.
-            tellAboutQueueAdd(QueueJobRules.clashMessage(file))
+            tellAboutQueueAdd(QueueJobRules.clashMessage(file), beside: true)
             return
         case .nameTaken:
-            tellAboutQueueAdd("Another waiting job already saves under the name \(job.outputName). Remove that job first, then put this one back.")
+            tellAboutQueueAdd("Another waiting job already saves under the name \(job.outputName). Remove that job first, then put this one back.", beside: true)
             return
         case .allowed:
             break
         }
         // The file may now be in use by another copy of the app or by an editor open on it, as for a new job.
         if let words = claimRefusal(claimWants(job)) {
-            tellAboutQueueAdd(words)
+            tellAboutQueueAdd(words, beside: true)
             return
         }
         // Back at the end of the waiting list, its name kept again; the row no longer offers the button.
@@ -3540,6 +3541,11 @@ final class Workflow: ObservableObject, ListUndoSource {
         if let record = job.savedRecord { job.savedRecord?.inputs = record.inputs.map { FileFacts.live.saved($0.path) } }
         pendingJobs.append(job)
         failedJobShelf.release(row: row)
+        // The old Failed row goes too: the job now shows as waiting, and a new failure gets one new row (D-632).
+        finishedJobs = FinishedRows.without(row, in: finishedJobs)
+        NSAccessibility.post(element: NSApp as Any, notification: .announcementRequested, userInfo: [
+            .announcement: FinishedRows.putBackWords(name: job.name, failedLeft: FinishedRows.failed(finishedJobs).count),
+            .priority: NSAccessibilityPriorityLevel.high.rawValue])
         // A queue is running: the bar and the "n of m" line count the longer queue.
         if queueRunning { updateQueueProgress() }
     }
@@ -3598,6 +3604,7 @@ final class Workflow: ObservableObject, ListUndoSource {
         // The job itself is not altered; the Joining tab is set up afresh. If the person keeps the clips already there, nothing changes.
         guard editJoinJob(job, format: "mkv") else { return }
         failedJobShelf.release(row: row)
+        finishedJobs = FinishedRows.without(row, in: finishedJobs)
     }
 
     /// Parse the worker's MEEDYA_LEFTOVERS=<json> line and queue the folders it names for the person to decide on; folders already known (same path) are not added twice.
@@ -13344,6 +13351,8 @@ struct MacRemuxHelperApp: App {
                 // under its own header (D-527).
                 ScrollView {
                     VStack(alignment: .leading, spacing: 4) {
+                        // Failed jobs first, so a job added to the waiting list below can never push them out of sight (D-632).
+                        if !FinishedRows.failed(workflow.finishedJobs).isEmpty { failedJobsList }
                         // Waiting jobs list (and the job being processed), full height.
                         if !workflow.pendingJobs.isEmpty || workflow.activeJob != nil {
                             // Expanded list that leaves the scrolling to the whole list.
@@ -13353,7 +13362,7 @@ struct MacRemuxHelperApp: App {
                             Text("No jobs waiting.").foregroundStyle(.secondary).padding(.horizontal, 16)
                         }
                         // Finished jobs when there are any.
-                        if !workflow.finishedJobs.isEmpty { finishedJobsList }
+                        if !FinishedRows.others(workflow.finishedJobs).isEmpty { finishedJobsList }
                         // Stopped jobs.
                         if !workflow.stoppedReviews.isEmpty { stoppedJobs }
                         // Held lookups.

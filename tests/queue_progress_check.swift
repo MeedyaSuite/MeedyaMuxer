@@ -98,6 +98,26 @@ struct QueueProgressCheck {
         shelf.keep(job, forRow: row)
         shelf.releaseAll()
         expect(!shelf.canPutBack(row: row), "Clear Finished lets every job go")
+
+        // D-632: two of four jobs failed; putting one back leaves the other listed and able to go back.
+        let doneRow = FinishedJob(name: "1.mkv", state: .done, note: "Saved.")
+        let firstFailed = FinishedJob(name: "2.mkv", state: .failed, note: "Failed.")
+        let stoppedRow = FinishedJob(name: "3.mkv", state: .stopped, note: "Stopped.")
+        let secondFailed = FinishedJob(name: "4.mkv", state: .failed, note: "Failed.")
+        var rows = [doneRow, firstFailed, stoppedRow, secondFailed]
+        var two = FailedJobShelf<String>()
+        two.keep("job 2", forRow: firstFailed.id)
+        two.keep("job 4", forRow: secondFailed.id)
+        expect(FinishedRows.failed(rows) == [firstFailed, secondFailed], "failed jobs are listed together, in order")
+        expect(FinishedRows.others(rows) == [doneRow, stoppedRow], "the rest keep their order")
+        two.release(row: firstFailed.id)
+        rows = FinishedRows.without(firstFailed.id, in: rows)
+        expect(FinishedRows.failed(rows) == [secondFailed] && two.canPutBack(row: secondFailed.id), "the other failed job stays and can go back")
+        expect(FinishedRows.others(rows) == [doneRow, stoppedRow], "no other row changes")
+        expect(FinishedRows.without(UUID(), in: rows) == rows, "an unknown row changes nothing")
+        expect(FinishedRows.putBackWords(name: "2.mkv", failedLeft: 0) == "2.mkv is back in the queue.", "none left")
+        expect(FinishedRows.putBackWords(name: "2.mkv", failedLeft: 1).hasSuffix("1 failed job is still listed."), "one left")
+        expect(FinishedRows.putBackWords(name: "2.mkv", failedLeft: 2).hasSuffix("2 failed jobs are still listed."), "two left")
         // D-527: a finished row offers Show in Finder, a failed row Show Log; an older row with neither offers nothing.
         let saved = FinishedJob(name: "a.mkv", state: .done, note: "Saved as a.mkv", savedPath: "/Out/a.mkv", logPath: "/Logs/a.log")
         expect(saved.canShowInFinder && !saved.canShowLog, "a finished job shows in Finder, not its log")

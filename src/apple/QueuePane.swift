@@ -14,7 +14,7 @@ extension MacRemuxHelperApp {
             // Heading row.
             HStack {
                 // Heading with count.
-                Text("Finished Jobs · \(workflow.finishedJobs.count)").font(.headline)
+                Text("Finished Jobs · \(FinishedRows.others(workflow.finishedJobs).count)").font(.headline)
                 // Gap.
                 Spacer()
                 // Empties the finished list (does not delete any files).
@@ -23,58 +23,81 @@ extension MacRemuxHelperApp {
                     .accessibilityLabel("Clear the finished jobs list")
             }
             // One entry per finished job; entries are Identifiable.
-            ForEach(workflow.finishedJobs) { finished in
-                // Top aligned row.
-                HStack(alignment: .top) {
-                    // Coloured badge for the job's result (done, failed, ...), fixed width so names line up.
-                    JobStateBadge(state: finished.state).frame(width: 90, alignment: .leading)
-                    // Name and note column.
-                    VStack(alignment: .leading, spacing: 1) {
-                        // Job name on one line, middle cut so the extension shows.
-                        Text(finished.name).lineLimit(1).truncationMode(.middle)
-                        // The result note (for example output size or reason), small and grey.
-                        Text(finished.note).font(.caption).foregroundStyle(.secondary)
-                        // "12 details were not kept" with Show (b110 A6).
-                        AgreedDetailsLine(items: finished.agreedItems, name: finished.name)
-                    }
-                    // Gap.
-                    Spacer()
-                    // A finished job shows its saved file in Finder (D-527).
-                    if finished.canShowInFinder {
-                        Button("Show in Finder") { workflow.showInFinder(finished) }
-                            .help("Show the saved file in Finder.")
-                            .accessibilityLabel("Show \(finished.name) in Finder")
-                    }
-                    // A failed job opens its run log (D-527).
-                    if finished.canShowLog {
-                        Button("Show Log") { workflow.showLog(finished) }
-                            .help("Open the run log of this job.")
-                            .accessibilityLabel("Show the run log of \(finished.name)")
-                    }
-                    // A failed MP4 or MOV join that MKV would fix goes back to the Joining tab as MKV (b110; D-523).
-                    if workflow.canPutBackAsMKV(row: finished.id) {
-                        Button("Put Back as MKV") { workflow.putBackAsMKV(row: finished.id) }
-                            .disabled(workflow.running)
-                            .help("Put this join back in the Joining tab as MKV, which keeps the sound exact, and check it again. Your clips, trims and name are kept.")
-                            .accessibilityLabel("Put \(finished.name) back as MKV")
-                    }
-                    // A failed job can go back in the waiting list; nothing runs until Run Queue is pressed (D-378).
-                    if workflow.failedJobShelf.canPutBack(row: finished.id) {
-                        Button("Put Back in Queue") { workflow.putBackInQueue(row: finished.id) }
-                            // Greyed out only when waiting jobs cannot be changed (a single job is running alone).
-                            .disabled(!workflow.canChangeWaitingJobs)
-                            .help("Add this job to the waiting list again, with the answers it was added with. Nothing runs until you press Run Queue.")
-                            .accessibilityLabel("Put \(finished.name) back in the queue")
-                    }
-                }
-                // VoiceOver reads each entry as one item instead of three pieces.
-                .accessibilityElement(children: .combine)
+            ForEach(FinishedRows.others(workflow.finishedJobs)) { finished in
+                finishedRow(finished)
             }
         }
         // Side margins.
         .padding(.horizontal, 16)
         // Vertical margin.
         .padding(.vertical, 7)
+    }
+
+    /// The failed jobs, in their own section above the waiting jobs (D-632).
+    var failedJobsList: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                Text("Failed Jobs · \(FinishedRows.failed(workflow.finishedJobs).count)").font(.headline)
+                Spacer()
+                Button("Clear Failed", action: workflow.clearFailed)
+                    .help("Forget the failed jobs. They can no longer be put back in the queue. Your files are not changed.")
+                    .accessibilityLabel("Clear the failed jobs list")
+            }
+            ForEach(FinishedRows.failed(workflow.finishedJobs)) { finished in
+                finishedRow(finished)
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 7)
+    }
+
+    /// One ended job: its badge, name, reason and buttons.
+    func finishedRow(_ finished: FinishedJob) -> some View {
+        // Top aligned row.
+        HStack(alignment: .top) {
+            // Coloured badge for the job's result (done, failed, ...), fixed width so names line up.
+            JobStateBadge(state: finished.state).frame(width: 90, alignment: .leading)
+            // Name and note column.
+            VStack(alignment: .leading, spacing: 1) {
+                // Job name on one line, middle cut so the extension shows.
+                Text(finished.name).lineLimit(1).truncationMode(.middle)
+                // The result note (for example output size or reason), small and grey.
+                Text(finished.note).font(.caption).foregroundStyle(.secondary)
+                // "12 details were not kept" with Show (b110 A6).
+                AgreedDetailsLine(items: finished.agreedItems, name: finished.name)
+            }
+            // Gap.
+            Spacer()
+            // A finished job shows its saved file in Finder (D-527).
+            if finished.canShowInFinder {
+                Button("Show in Finder") { workflow.showInFinder(finished) }
+                    .help("Show the saved file in Finder.")
+                    .accessibilityLabel("Show \(finished.name) in Finder")
+            }
+            // A failed job opens its run log (D-527).
+            if finished.canShowLog {
+                Button("Show Log") { workflow.showLog(finished) }
+                    .help("Open the run log of this job.")
+                    .accessibilityLabel("Show the run log of \(finished.name)")
+            }
+            // A failed MP4 or MOV join that MKV would fix goes back to the Joining tab as MKV (b110; D-523).
+            if workflow.canPutBackAsMKV(row: finished.id) {
+                Button("Put Back as MKV") { workflow.putBackAsMKV(row: finished.id) }
+                    .disabled(workflow.running)
+                    .help("Put this join back in the Joining tab as MKV, which keeps the sound exact, and check it again. Your clips, trims and name are kept.")
+                    .accessibilityLabel("Put \(finished.name) back as MKV")
+            }
+            // A failed job can go back in the waiting list; nothing runs until Run Queue is pressed (D-378).
+            if workflow.failedJobShelf.canPutBack(row: finished.id) {
+                Button("Put Back in Queue") { workflow.putBackInQueue(row: finished.id) }
+                    // Greyed out only when waiting jobs cannot be changed (a single job is running alone).
+                    .disabled(!workflow.canChangeWaitingJobs)
+                    .help("Add this job to the waiting list again, with the answers it was added with. Nothing runs until you press Run Queue.")
+                    .accessibilityLabel("Put \(finished.name) back in the queue")
+            }
+        }
+        // VoiceOver reads each entry as one item instead of three pieces.
+        .accessibilityElement(children: .combine)
     }
 
     /// Jobs that stopped after their copy for a detail that was not on the agreed list. The row offers Review….

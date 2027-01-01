@@ -60,6 +60,25 @@ struct FinishedJob: Identifiable, Equatable {
     }
 }
 
+/// How the jobs that have left the queue are listed: the failed ones first, in their own section, then the rest (D-632).
+enum FinishedRows {
+    /// The failed jobs, oldest first.
+    static func failed(_ rows: [FinishedJob]) -> [FinishedJob] { rows.filter { $0.state == .failed } }
+
+    /// Every other job that ended (done or stopped), oldest first.
+    static func others(_ rows: [FinishedJob]) -> [FinishedJob] { rows.filter { $0.state != .failed } }
+
+    /// The rows left once a failed job has gone back; every other row stays as it was.
+    static func without(_ row: UUID, in rows: [FinishedJob]) -> [FinishedJob] { rows.filter { $0.id != row } }
+
+    /// What VoiceOver says when a job is back in the queue.
+    static func putBackWords(name: String, failedLeft: Int) -> String {
+        let lead = "\(name) is back in the queue."
+        guard failedLeft > 0 else { return lead }
+        return lead + " \(failedLeft) failed \(failedLeft == 1 ? "job is" : "jobs are") still listed."
+    }
+}
+
 /// The arithmetic behind the overall bar and the "N of M" line.
 enum QueueProgressMath {
     /// The share of the whole run that is finished, 0 to 1.

@@ -4,6 +4,10 @@ What changed for people who use MeedyaMuxer. The format follows [Keep a Changelo
 
 ## [Unreleased]
 
+### Fixed
+
+- Queue: putting one failed job back no longer pushes the other failed jobs out of sight. Failed jobs have their own section at the top with a Clear Failed button, a job that goes back leaves that section, and a refused Put Back now says why.
+
 Version 0.38.0, internal test builds 89 to 115. Not published.
 
 ### Added
