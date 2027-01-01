@@ -267,6 +267,6 @@ struct FailedJobShelf<Job> {
     /// Every kept job, for the check that a picture folder is still needed.
     var jobs: [Job] { Array(kept.values) }
 
-    /// Let every job go (Clear Finished).
+    /// Let every job go (Clear Failed).
     mutating func releaseAll() { kept = [:] }
 }

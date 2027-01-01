@@ -4,10 +4,6 @@ What changed for people who use MeedyaMuxer. The format follows [Keep a Changelo
 
 ## [Unreleased]
 
-### Fixed
-
-- Queue: putting one failed job back no longer pushes the other failed jobs out of sight. Failed jobs have their own section at the top with a Clear Failed button, a job that goes back leaves that section, and a refused Put Back now says why.
-
 Version 0.38.0, internal test builds 89 to 115. Not published.
 
 ### Added
@@ -36,6 +32,7 @@ Version 0.38.0, internal test builds 89 to 115. Not published.
 
 ### Fixed
 
+- Queue: putting one failed job back no longer pushes the other failed jobs out of sight. Failed jobs have their own section at the top with a Clear Failed button, a job that goes back leaves that section, and a refused Put Back now says why.
 - Joining clips of different frame rates keeps every picture's length in MKV without a second attempt, and says that the rates differ.
 - ProRes clips from MOV files of the same ProRes type can be joined.
 - A file that holds more than one picture description is no longer joined or trimmed into a file that cannot play; it is refused with the reason.

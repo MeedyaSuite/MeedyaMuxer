@@ -3463,7 +3463,7 @@ final class Workflow: ObservableObject, ListUndoSource {
             }
             if !settled.waiting.isEmpty || !settled.failed.isEmpty || cameBack > 0 {
                 status = (settled.waiting.isEmpty ? "" : "\(settled.waiting.count) \(settled.waiting.count == 1 ? "job" : "jobs") from last time \(settled.waiting.count == 1 ? "is" : "are") waiting in the queue. Nothing starts until you press Run Queue. ")
-                    + (settled.failed.isEmpty ? "" : "\(settled.failed.count) \(settled.failed.count == 1 ? "job" : "jobs") from last time could not be brought back: see Finished Jobs. ")
+                    + (settled.failed.isEmpty ? "" : "\(settled.failed.count) \(settled.failed.count == 1 ? "job" : "jobs") from last time could not be brought back: see Failed Jobs. ")
                     + (cameBack == 0 ? "" : "\(cameBack) \(cameBack == 1 ? "job that stopped or failed last time is" : "jobs that stopped or failed last time are") listed again; nothing runs until you choose.")
             }
         }
@@ -3543,8 +3543,11 @@ final class Workflow: ObservableObject, ListUndoSource {
         failedJobShelf.release(row: row)
         // The old Failed row goes too: the job now shows as waiting, and a new failure gets one new row (D-632).
         finishedJobs = FinishedRows.without(row, in: finishedJobs)
+        // Said on screen too: the job goes to the end of the waiting list, which may be out of view.
+        let words = FinishedRows.putBackWords(name: job.name, failedLeft: FinishedRows.failed(finishedJobs).count)
+        showDroppedNote(words)
         NSAccessibility.post(element: NSApp as Any, notification: .announcementRequested, userInfo: [
-            .announcement: FinishedRows.putBackWords(name: job.name, failedLeft: FinishedRows.failed(finishedJobs).count),
+            .announcement: words,
             .priority: NSAccessibilityPriorityLevel.high.rawValue])
         // A queue is running: the bar and the "n of m" line count the longer queue.
         if queueRunning { updateQueueProgress() }
@@ -3598,7 +3601,7 @@ final class Workflow: ObservableObject, ListUndoSource {
     func putBackAsMKV(row: UUID) {
         guard canPutBackAsMKV(row: row), let job = failedJobShelf.job(forRow: row) else { return }
         guard !running, !joinTabLocked else {
-            status = "Wait for the running jobs to finish, then put this join back as MKV."
+            tellAboutQueueAdd("Wait for the running jobs to finish, then put this join back as MKV.", beside: true)
             return
         }
         // The job itself is not altered; the Joining tab is set up afresh. If the person keeps the clips already there, nothing changes.
@@ -5440,7 +5443,9 @@ final class Workflow: ObservableObject, ListUndoSource {
         let cut = setup.ranges.values.contains { !($0.start + $0.end).trimmingCharacters(in: .whitespaces).isEmpty }
         let unit = TrimUnitSwitch.restore(jobUnit: setup.unit, currentUnit: joinUnit, hasSection: cut, typedSections: typed)
         if unit == .leaveOut {
-            status = "The sections of this join were typed in the other unit (Time/Frame). Change the unit back, then press Edit."
+            // From "Put Back as MKV" on the Queue tab the status line is not shown, so the refusal is a window (D-632).
+            tellAboutQueueAdd("The sections of this join were typed in the other unit (Time/Frame). Change the unit back, then "
+                              + (format == nil ? "press Edit." : "press Put Back as MKV again."), beside: format != nil)
             return false
         }
         // Clips already there are never thrown away without asking.

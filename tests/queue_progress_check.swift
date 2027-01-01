@@ -97,7 +97,7 @@ struct QueueProgressCheck {
         expect(!shelf.canPutBack(row: row), "released after put back")
         shelf.keep(job, forRow: row)
         shelf.releaseAll()
-        expect(!shelf.canPutBack(row: row), "Clear Finished lets every job go")
+        expect(!shelf.canPutBack(row: row), "Clear Failed lets every job go")
 
         // D-632: two of four jobs failed; putting one back leaves the other listed and able to go back.
         let doneRow = FinishedJob(name: "1.mkv", state: .done, note: "Saved.")
