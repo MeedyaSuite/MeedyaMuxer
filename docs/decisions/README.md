@@ -632,3 +632,4 @@ machine-detectable:
 | [D-631](631-a-surround-mark-is-written-only-when-the-whole-output-track-qualifies.md) | 2026-12-31 | A surround mark is written only when the whole output track qualifies | in force |
 | [D-632](632-failed-jobs-have-their-own-section-and-leave-it-when-put-back.md) | 2027-01-01 | Failed jobs have their own section, and leave it when put back | in force |
 | [D-633](633-space-macos-can-clear-is-counted-keeping-15-gb-back.md) | 2027-01-01 | Space macOS can clear is counted, keeping 15 GB back | in force |
+| [D-634](634-a-setting-makes-macos-clear-space-before-a-job-starts.md) | 2027-01-01 | A setting makes macOS clear space before a job starts | in force |

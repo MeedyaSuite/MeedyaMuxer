@@ -179,9 +179,15 @@ enum ClearableSpace {
     /// On unless switched off.
     static func isOn(_ defaults: UserDefaults = .standard) -> Bool { defaults.object(forKey: key) as? Bool ?? true }
 
-    /// Nothing to pass when on: that is the worker's own default.
+    /// "Make macOS clear space before a job starts" (D-634): off unless switched on.
+    static let clearFirstKey = "clearSpaceFirst"
+    static let clearFirstEnvironmentKey = "MEEDYA_CLEAR_FIRST"
+    static let clearFirstTitle = "Make macOS clear space before a job starts"
+
+    /// Nothing to pass for the defaults. Clearing first means nothing when only free space is used.
     static func environment(_ defaults: UserDefaults = .standard) -> [String: String] {
-        isOn(defaults) ? [:] : [environmentKey: "0"]
+        guard isOn(defaults) else { return [environmentKey: "0"] }
+        return defaults.bool(forKey: clearFirstKey) ? [clearFirstEnvironmentKey: "1"] : [:]
     }
 
     /// The label beside a folder: both figures when macOS expects to clear more than 1 GB.

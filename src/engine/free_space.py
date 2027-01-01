@@ -20,6 +20,8 @@ import shutil
 
 # The pause guard lives with the code that signals the tools.
 import job_control
+# The opt-in step that makes macOS clear first (D-634).
+import make_room
 # gigabytes writes a size in the words used everywhere else.
 from join_space import gigabytes, KEEP_BACK
 
@@ -79,9 +81,15 @@ def room(folder):
 
 # Whether a step needing this many bytes may start, with the figures. One that relies on clearing is watched while
 # it runs. given is a free figure handed in by a test, used as it is.
-def check(folder, needed, given=None):
+def check(folder, needed, given=None, clear=True):
     found = Room(given, 0, given, given) if given is not None else room(folder)
     fits = found.usable >= needed
+    # Switched on by the person (D-634): ask for the space before the job starts. Not for optional extras.
+    if clear and fits and given is None and found.free < needed and found.expected and make_room.wanted():
+        make_room.once(folder, needed, found.free + found.expected, lambda: shutil.disk_usage(folder).free,
+                       job_control._say)
+        # Read again. The forecast can drop while the freed space is still arriving, so a job that fitted still does.
+        found = room(folder)
     if fits and found.free < needed:
         job_control.arm_space_guard(folder, lambda: shutil.disk_usage(folder).free,
                                     lambda: room(folder).expected)

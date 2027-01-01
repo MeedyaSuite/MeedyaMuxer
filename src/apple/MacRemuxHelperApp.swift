@@ -118,6 +118,7 @@ private struct AudioSettings: View {
     @AppStorage(DownmixStyle.key) private var downmixStyle = DownmixStyle.standard
     // Whether jobs count on space macOS can clear (D-633); see ClearableSpace.
     @AppStorage(ClearableSpace.key) private var usesClearableSpace = true
+    @AppStorage(ClearableSpace.clearFirstKey) private var clearsSpaceFirst = false
     // Stereo Dolby Digital replacement: off until switched on (#434, D-276).
     @AppStorage(Self.replaceStereoDolbyKey) private var replaceStereoDolby = false
     // The hint about sound tracks that may be larger than needed: on until switched off (#512).
@@ -222,6 +223,13 @@ private struct AudioSettings: View {
                         + "(they download again when opened). It does so only when the drive is nearly full, and not at once, so 15 GB "
                         + "is kept back and a job may pause while space is cleared. If not enough is cleared in time, the job stops "
                         + "and your files are unchanged.")
+            Toggle(ClearableSpace.clearFirstTitle, isOn: $clearsSpaceFirst)
+                .disabled(!usesClearableSpace)
+            SettingNote(summary: "For a job that needs more than is free now, ask macOS for the space before starting.",
+                        detail: "The app briefly reserves space so the drive looks nearly full, and macOS then clears old local backup "
+                        + "snapshots, caches and this Mac's copies of iCloud files, possibly far more than the job needs. Cleared iCloud "
+                        + "files download again when opened. It can take some minutes, and other apps may see a nearly full drive while "
+                        + "it runs. macOS decides what it clears, so it may not be enough.")
             // How surround sound is folded into fewer speakers (#793, D-630).
             Picker("When surround sound is folded into fewer speakers", selection: Binding(
                 get: { DownmixStyle.all.contains(downmixStyle) ? downmixStyle : DownmixStyle.standard },

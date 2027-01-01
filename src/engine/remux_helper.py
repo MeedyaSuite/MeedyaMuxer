@@ -7839,7 +7839,8 @@ def drop_level5_that_cannot_run(source, destination, before, planned, hdr_conver
     # Not enough room for the staging copies a rewrite makes ((requests + 2) times the source).
     try:
         # The free space beside the destination.
-        short = not free_space.check(destination.parent, (len(hdr_conversions) + 2) * source.stat().st_size)[0]
+        short = not free_space.check(destination.parent, (len(hdr_conversions) + 2) * source.stat().st_size,
+                                     clear=False)[0]
     # Cannot be measured: leave the later check to decide.
     except OSError:
         # Not short as far as known.
@@ -22451,7 +22452,7 @@ def stage_afd_for_job(source, destination, movie, record, hdr_staged, root, repo
     # The runs.
     runs, _ = afd.confirmed_runs(record, (stream.get('width'), stream.get('height')))
     # Room for the copy and the rewrite.
-    if not free_space.check(Path(root).parent, 2 * Path(source).stat().st_size)[0]:
+    if not free_space.check(Path(root).parent, 2 * Path(source).stat().st_size, clear=False)[0]:
         # Say so and carry on without. The copies are made in the staging folder, so that is the disk measured (#620).
         report(lead + 'there is not enough free space for the staging copy.')
         # Done.

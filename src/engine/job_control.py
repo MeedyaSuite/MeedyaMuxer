@@ -942,6 +942,11 @@ def _signal_tools(number):
             pass
 
 
+# Whether a stop arrived while a step was holding it back, so that a long wait inside such a step can end.
+def stop_waiting():
+    return _state['waiting']
+
+
 # Carry out a stop: raises Cancelled (not returned) so the job unwinds and its cleanup runs. If the output is already
 # published it does nothing but say so. Side effects: asks the tools to end, and starts a timer that kills them after
 # PATIENCE seconds if they have not.
