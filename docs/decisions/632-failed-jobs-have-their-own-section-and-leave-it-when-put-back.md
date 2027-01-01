@@ -7,5 +7,6 @@
 **Answer:** Failed jobs are in their own Failed Jobs section at the top of the Queue list. A job that is put back loses its failed row. Clear Finished leaves failed jobs; Clear Failed forgets them. A refused Put Back says why in a window. Applied from the owner's report and principles; the owner may change it.
 **Rules out:** failed rows below the waiting list, a stale failed row for a job that is waiting again, and one button clearing both kinds. No "Put All Back" button for now.
 **Implemented in:** `src/apple/QueueProgress.swift` (`FinishedRows`), `src/apple/QueuePane.swift`, `src/apple/MacRemuxHelperApp.swift`.
-**Supersedes:** none. It refines D-247, D-378 (Clear Finished no longer forgets failed jobs) and D-527.
+**Supersedes:** nothing.
+**Related:** D-247, D-378 (here, Clear Finished no longer forgets failed jobs), D-527.
 **Issue:** #802
