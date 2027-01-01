@@ -7982,7 +7982,7 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
           audio_reencode=None, iamf_in_movie=None, make_chapter_pictures=True, picture_source=None,
           hide_bars_record=None, afd_record=None, afd_wanted=False, hide_bars_skipped=False, held_pictures=None, held_pictures_sidecar=False,
           subtitles_stay_in_folder=False, subtitle_destination=None, package_publishes=False, approved_layouts=None,
-          deep_pcm='compress', original_leaves=False, decode_delay=None):
+          deep_pcm='compress', original_leaves=False, decode_delay=None, layout_later=False):
     # Replacing the source in place: check it is still the same file.
     if replace_revision is not None:
         # Make the source a Path so the checks below can use its methods.
@@ -10986,12 +10986,13 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
         # sample (D-116), so the file is written once and not twice. This holds for every such job (#718): the chapter and
         # picture step below also leaves the index at the end for the package, because a file whose index is at the end
         # takes new chapters and pictures by adding them behind the data, which costs no rewrite.
-        defer_layout = bool(package_follows and extension in QUICKTIME_EXTENSIONS and web_optimised.enabled())
-        if defer_layout:
+        defer_layout = bool((package_follows or layout_later) and extension in QUICKTIME_EXTENSIONS
+                            and web_optimised.enabled())
+        if defer_layout and package_follows:
             # Say why the index stays where it is for now.
             report('The index is not moved to the front here: the library package that follows moves it once, '
                    'last, and checks every sample, so the whole file is written once and not twice.')
-        else:
+        elif not defer_layout:
             # Optimise the layout with progress from 95 to 99 percent.
             optimise_layout(partial, report, (lambda value: update_progress(0.95 + 0.04 * value)) if update_progress else None)
         # Bitmap and text subtitle sidecars are written to a folder beside the output.
@@ -30279,6 +30280,25 @@ CARRIED_CLIP_FACTS = ('kept_chapter_ids', 'trim_window', 'source_length', 'lead_
                       'cut_until', 'opus_delay_raised')
 
 
+# Whether the paired plan for a clip is what the clip already holds: every track, in its own place, with the same roles,
+# language and title, and nothing made up. Such a clip is used as it is and not written again (#806).
+def pairing_keeps(movie, planned):
+    old, new = movie['streams'], planned['streams']
+    if len(old) != len(new):
+        return False
+    for position, (had, wanted) in enumerate(zip(old, new)):
+        # The plan numbers its tracks by their new places and says in source_index which track of the clip each is.
+        if wanted.get('generated') or had['index'] != position or wanted.get('source_index', position) != position:
+            return False
+        if had.get('disposition', {}) != wanted.get('disposition', {}):
+            return False
+        # Picture tracks keep their own tags when a clip is arranged.
+        if had['codec_type'] != 'video' and any(user_tags(had).get(key, '') != user_tags(wanted).get(key, '')
+                                                for key in ('language', 'title')):
+            return False
+    return True
+
+
 # Write one clip with its tracks in the output order, adding silence and empty subtitle tracks.
 # arrange_join_clip: writes clip N with its tracks in the output order, adding silence for missing audio and empty
 # subtitle tracks. Inputs: clip number, source paths, staged files, probe dicts, rows, work folder. Output:
@@ -30289,6 +30309,9 @@ def arrange_join_clip(number, sources, staged, movies, rows, folder, container='
     movie, source = movies[number], staged[number]
     # The plan for its tracks.
     planned = planned_clip(movies, rows, number)
+    # Nothing to change in an MKV: the staged file itself goes on, and no copy is written (#806).
+    if source.suffix.lower() == '.mkv' and pairing_keeps(movie, planned):
+        return source, mark_slots(deepcopy(movie))
     # Create the folder for the output.
     folder.mkdir()
     # Output MKV named after the source.
@@ -34678,7 +34701,7 @@ def add_inband_setup(before, folder, video_index):
 # sources are never altered. A clip that needs nothing is passed through unchanged.
 # Three reasons for a copy: setup data missing from HEVC/H.264 keyframes, audio that declares start-up samples (kept
 # only by FFmpeg), and MP4 text subtitles that MKV cannot hold as they are.
-def stage_for_append(sources, staged, movies, scratch, release_cuts=False, quiet=False):
+def stage_for_append(sources, staged, movies, scratch, release_cuts=False, quiet=False, plain=False):
     # Copies of the two lists that are changed in place as clips are replaced; the inputs stay untouched.
     parts, described = list(staged), list(movies)
     # Walk the clips together with their number (0-based).
@@ -34693,7 +34716,7 @@ def stage_for_append(sources, staged, movies, scratch, release_cuts=False, quiet
         # HEVC always does, or MKVToolNix would write one clip's setup data over another's (D-101).
         # H.264 shape-join mode is on only for clips of different picture shapes (D-101); otherwise H.264 is left alone.
         # Looking for the setup data reads the whole part, so its step begins now and the time is counted to this section.
-        if not quiet and (codec == 'hevc' or codec == 'h264' and SHAPE_JOIN):
+        if not quiet and not plain and (codec == 'hevc' or codec == 'h264' and SHAPE_JOIN):
             job_progress.step(('look', number), f'Reading section {number + 1} of {len(sources)} to see what it needs',
                               'read', file_bytes(part))
         if codec == 'h264' and SHAPE_JOIN:
@@ -34705,7 +34728,8 @@ def stage_for_append(sources, staged, movies, scratch, release_cuts=False, quiet
             added_setup = needs_setup and not (coverage['sps'] or coverage['pps'])
         else:
             # HEVC clips are measured the same way; any other codec gets None (no setup handling).
-            coverage, sei_count = (setup_coverage_and_sei(part, video['index']) if codec == 'hevc'
+            # plain: MKVToolNix keeps the setup data as stated, so none is put into any keyframe (see plain_setup_join).
+            coverage, sei_count = (setup_coverage_and_sei(part, video['index']) if codec == 'hevc' and not plain
                                    else (None, 0))
             # Setup is needed only for a measured clip with at least one incomplete keyframe; bool(None) is False.
             needs_setup = bool(coverage) and not setup_is_complete(coverage)
@@ -34731,7 +34755,7 @@ def stage_for_append(sources, staged, movies, scratch, release_cuts=False, quiet
             # Leave this clip unchanged.
             continue
         # Check there is room in scratch for the copy before writing it.
-        require_room(scratch, file_bytes(part), f'preparing section {number + 1} for MKVToolNix', rounded=True)
+        require_room(scratch, file_bytes(part), f'preparing section {number + 1} for MKVToolNix')
         # Report progress for this copy; the size given is twice the part's size (one read plus one write).
         if not quiet:
             job_progress.step(('copy', number), f'Preparing section {number + 1} of {len(sources)} for MKVToolNix',
@@ -34910,7 +34934,7 @@ def report_played_priming(primed, movies, ended=()):
 # Inputs: the parts, the output path, mkvmerge path, the clips' probe results, the recorded date. Output: None.
 # Side effects: may delete the output file and write it again with append_join_clips, shifting each clip's pictures
 # earlier by the measured amount; shows progress. Errors: whatever the measuring or appending raises.
-def correct_join_timing(parts, output, mkvmerge, movies, recorded, timed=False, passthrough=False):
+def correct_join_timing(parts, output, mkvmerge, movies, recorded, timed=False, passthrough=False, keep_setup=False):
     # Measure the offset (in milliseconds) of each clip's pictures against its sound in the joined file; the module itself
     # is passed in so the helper can call back into this file.
     offsets = exact_sections.measure_join_offsets(sys.modules[__name__], parts, output, movies)
@@ -34930,6 +34954,8 @@ def correct_join_timing(parts, output, mkvmerge, movies, recorded, timed=False, 
     # Where MKVToolNix was told the frame length (#520) it ignores a shift of the video, so every other track of the
     # clip is moved by the offset instead. Otherwise the video is moved by the negative of it.
     how = {'passthrough': True} if passthrough else {}
+    if keep_setup:
+        how['keep_setup'] = True
     if timed:
         append_join_clips(parts, output, mkvmerge, movies, recorded, sound_sync=offsets, **how)
     else:
@@ -34983,15 +35009,24 @@ def copy_run_cannot_pass(mkvmerge, parts, part_movies, movies):
 # Errors: RuntimeError when MKVToolNix reports an error (exit status other than a tolerated warning), or whatever run()
 # raises for FFmpeg. Side effects: writes the output file and, on the FFmpeg path, temporary clip copies that are
 # released after the append. No re-encoding happens: all packets are copied.
-# Whether FFmpeg's append can read a staged part as it is, without first copying it (#519): an MKV this join itself
-# made with FFmpeg, in the attempt's folder, with every track on the 1 ms clock, nothing before time zero, no attached
-# file, and the tracks in their own order. The finished file is checked in full either way.
+# The codecs of a part this join did not make itself for which reading it as it is was measured to give the same packets
+# as reading a prepared copy (#808). Anything else is copied first, as before.
+DIRECT_READ_CODECS = frozenset({'h264', 'hevc', 'aac', 'ac3', 'eac3', 'truehd', 'dts', 'subrip', 'hdmv_pgs_subtitle',
+                                'dvd_subtitle'})
+
+
+# Whether FFmpeg's append can read a staged part as it is, without first copying it (#519, #808): an MKV with every track
+# on the 1 ms clock, nothing before time zero, no attached file, and the tracks in their own order, that this join made
+# with FFmpeg in the attempt's folder (folder, or None before there is one) or whose codecs are all measured ones. The
+# finished file is checked in full either way, and a refused one is made again from prepared copies.
 def concat_can_read(part, movie, folder):
     part = Path(part)
     tags = movie.get('format', {}).get('tags') or {}
     tracks = movie['streams']
-    return (part.suffix.lower() == '.mkv' and not part.is_symlink() and part.resolve().is_relative_to(folder.resolve())
-            and str(tags.get('encoder') or tags.get('ENCODER') or '').startswith('Lavf')
+    made = (folder is not None and part.resolve().is_relative_to(folder.resolve())
+            and str(tags.get('encoder') or tags.get('ENCODER') or '').startswith('Lavf'))
+    return (part.suffix.lower() == '.mkv' and not part.is_symlink()
+            and (made or all(track.get('codec_name') in DIRECT_READ_CODECS for track in tracks))
             and Fraction(movie['format'].get('start_time') or 0) >= 0
             and [track['index'] for track in tracks] == list(range(len(tracks)))
             and all(track.get('time_base') == '1/1000' and track.get('codec_type') != 'attachment'
@@ -35126,7 +35161,7 @@ def frame_length_options(mkvmerge, sources, movies):
 
 
 def append_join_clips(sources, output, mkvmerge, movies, recorded=None, video_sync=None, passthrough=False,
-                      direct=False, sound_sync=None):
+                      direct=False, sound_sync=None, keep_setup=False):
     """Write the clips one after another. `recorded` is the date the joined file should carry, if any.
     video_sync lists, for MKVToolNix, how many milliseconds later each clip's pictures are to be placed.
     sound_sync does the same for every track of a clip but its video. Gives True when MKVToolNix was told the frame
@@ -35217,7 +35252,8 @@ def append_join_clips(sources, output, mkvmerge, movies, recorded=None, video_sy
             # The mkvmerge command: progress lines in a machine format (--gui-mode), append the files as whole files, optionally
             # copy every packet unchanged (force_passthrough_packetizer), then output file, date option and inputs.
             command = (mkvmerge, '--gui-mode', '--append-mode', 'file',
-                       *(('--engage', 'force_passthrough_packetizer') if passthrough else ()), '-o', str(output), *dating,
+                       *(('--engage', 'force_passthrough_packetizer') if passthrough else ()),
+                       *(('--engage', 'dont_normalize_parameter_sets') if keep_setup else ()), '-o', str(output), *dating,
                        *inputs)
             # Collect the warning lines to judge them after the run.
             warnings, errors = [], []
@@ -35346,7 +35382,9 @@ def append_join_clips(sources, output, mkvmerge, movies, recorded=None, video_sy
     # Concatenate: -f concat reads the list, -safe 1 accepts only plain relative names, -auto_convert 0 stops FFmpeg
     # inserting conversions, and -c copy keeps the packets unchanged.
     run(ffmpeg, '-v', 'error', '-nostdin', '-n', '-f', 'concat', '-safe', '1',
-        '-auto_convert', '0', '-i', str(concat_list), '-map', '0', '-c', 'copy',
+        '-auto_convert', '0', '-i', str(concat_list),
+        # The list carries no file tags: the first clip is opened too, for its title and other tags only.
+        '-i', str(sources[0]), '-map', '0', '-map_chapters', '0', '-map_metadata:g', '1:g', '-c', 'copy',
         *dispositions, *stale_tags, *dating, *own_shape, str(output))
     # FFmpeg's own clip copies only feed the append. The joined file is checked against the parts they came from.
     # Remove each temporary clip copy now that the append is done.
@@ -38067,6 +38105,62 @@ def keyframes_lack_setup(source, video):
         return True
 
 
+# Whether some keyframe in a clip's first ten seconds carries any setup data of its own (VPS, SPS or PPS). Where it
+# cannot be told, yes is assumed.
+def keyframes_carry_setup(source, video):
+    try:
+        units = ','.join(map(str, HEVC_SETUP_UNITS))
+        text = run(tool('ffmpeg'), '-v', 'error', '-nostdin', '-t', '10', '-i', str(source), '-map',
+                   f'0:{video["index"]}', '-c', 'copy', '-bsf:v', f'noise=drop=not(key),filter_units=pass_types={units}',
+                   '-f', 'framehash', '-hash', 'md5', '-')
+        return any(line and not line.startswith('#') for line in text.splitlines())
+    except (OSError, RuntimeError, ValueError, subprocess.SubprocessError):
+        LOG.warning('Where the setup data of a clip is could not be read.', exc_info=True)
+        return True
+
+
+# Whether this MKVToolNix can be told to leave HEVC setup data where each clip states it. Asked once for each program.
+KEEPS_SETUP = {}
+
+
+def keeps_setup_as_is(mkvmerge):
+    if mkvmerge not in KEEPS_SETUP:
+        try:
+            KEEPS_SETUP[mkvmerge] = 'dont_normalize_parameter_sets' in run(mkvmerge, '--engage', 'list')
+        except (OSError, RuntimeError, ValueError, subprocess.SubprocessError):
+            KEEPS_SETUP[mkvmerge] = False
+    return KEEPS_SETUP[mkvmerge]
+
+
+# The one video description every part states, or None where they differ, one is not HEVC, or one states none.
+# Appending clips whose setup data differs, with none in the pictures, gives broken pictures that the packet check
+# (which decodes nothing) would not see.
+def one_setup(movies):
+    videos = [next((track for track in movie['streams'] if is_motion_video(track)), None) for movie in movies]
+    if any(video is None or video.get('codec_name') != 'hevc' for video in videos):
+        return None
+    stated = {video.get('extradata_hash') for video in videos}
+    return stated.pop() if len(stated) == 1 else None
+
+
+# Whether MKVToolNix can append these parts as they are, with no copy that puts setup data into their keyframes (#808):
+# it can be told to keep the setup data as stated, every part states the same one, and no keyframe carries any.
+def plain_setup_join(parts, movies, mkvmerge, methods):
+    if SHAPE_JOIN or any(method in EXACT_METHODS for method in methods) or not keeps_setup_as_is(mkvmerge) \
+            or one_setup(movies) is None:
+        return False
+    try:
+        for part, movie in zip(parts, movies):
+            video = next(track for track in movie['streams'] if is_motion_video(track))
+            coverage = setup_coverage_and_sei(part, video['index'])[0]
+            if not coverage or not coverage.get('keyframes') or coverage['vps'] or coverage['sps'] or coverage['pps']:
+                return False
+    except (OSError, RuntimeError, ValueError, subprocess.SubprocessError):
+        LOG.warning('Where the setup data of a clip is could not be read.', exc_info=True)
+        return False
+    return True
+
+
 # Whether a whole MP4 or MOV clip is first copied to MKV for its sound's start-up setting or its text subtitles
 # (stage_for_append).
 def clip_needs_staging_copy(source, movie):
@@ -38123,6 +38217,8 @@ def join_space_estimate(sources, movies, trims, methods, choices, extension, lay
     mkvtoolnix = bool(mkv_tool_path('mkvmerge')) and not reordered
     # Cache of per-clip facts so each clip is probed only once.
     facts = {} if facts is None else facts
+    # The chosen pairing, decoded, or None.
+    rows = None if layout is None else read_layout(layout, movies)
 
     # Inner function: facts for one clip.
     def clip_facts(source, movie):
@@ -38139,11 +38235,26 @@ def join_space_estimate(sources, movies, trims, methods, choices, extension, lay
         # Return the remembered facts.
         return facts[source]
 
+    # Whether MKVToolNix will take the clips as they are (plain_setup_join), judged from each clip's first ten seconds;
+    # where the whole read later disagrees, the copy is made and its room asked for then.
+    def plain():
+        if not (mkvtoolnix and not SHAPE_JOIN and not any(method in EXACT_METHODS for method in methods)
+                and one_setup(movies) is not None and keeps_setup_as_is(mkv_tool_path('mkvmerge'))):
+            return False
+        for source, movie in zip(sources, movies):
+            if source not in carried:
+                carried[source] = keyframes_carry_setup(source, clip_facts(source, movie)[0])
+        return not any(carried[source] for source in sources)
+
+    carried = {}
+
     # Inner function: whether an Opus sound track is cut here, which needs extra writing.
     def opus_cut(movie, trim):
         # True only for MKV output, a clip with a real start and an Opus sound track.
         return (extension == '.mkv' and trim[0] is not None
                 and any(track.get('codec_name') == 'opus' for track in movie['streams']))
+
+    as_they_are = plain()
 
     # Inner function: build the Section records for one attempt.
     def sections(methods, choices):
@@ -38175,27 +38286,57 @@ def join_space_estimate(sources, movies, trims, methods, choices, extension, lay
                 # Bytes of uncompressed 24-bit sound for every audio track.
                 sound = sum(pcm_bytes(dict(track, codec_name='pcm_s24le'), length)
                             for track in movie['streams'] if track['codec_type'] == 'audio')
-            # Extra staged picture copies after pairing, if there is a layout.
-            layers = (size,) if layout is not None else ()
+            # A copy after pairing, unless pairing leaves this whole MKV clip as it is.
+            kept = rows is not None and not cut and source.suffix.lower() == '.mkv' \
+                and pairing_keeps(movie, planned_clip(movies, rows, number))
+            layers = (size,) if rows is not None and not kept else ()
             # A clip whose sound is converted gets one more copy.
             if reference is not None and (converting is None or number in converting):
                 # Add the section plus its converted sound.
                 layers += (size + sound,)
+            # Whether FFmpeg's append would read the section's final form as it is. One this join writes with FFmpeg
+            # is read unless it carries an attached file; with an exact start nothing is.
+            if any(chosen in EXACT_METHODS for chosen in methods):
+                direct = False
+            elif cut or layers:
+                direct = not any(track.get('codec_type') == 'attachment' or track.get('disposition', {}).get('attached_pic')
+                                 for track in movie['streams'])
+            else:
+                direct = concat_can_read(source, movie, None)
             # Describe the section to the estimate.
             found.append(join_space.Section(
-                size=size, cut=cut, method=method, extra=extra, layers=layers,
-                needs_copy=lacks or restaged and not cut and not layers,
+                size=size, cut=cut, method=method, extra=extra, layers=layers, direct=direct,
+                needs_copy=lacks and not as_they_are or restaged and not cut and not layers,
                 rewrite=opus_cut(movie, trim) and bool(movie.get('chapters'))))
         # Return the sections.
         return found
+
+    # The stages after the append that write the joined file a second time.
+    extras = []
+    # Chapters are put back by copying the file only where MKVToolNix cannot write them into it.
+    if any(movie.get('chapters') for movie in movies) and not (extension == '.mkv' and matroska_chapter_tools()):
+        extras.append('chapters')
+    if SHAPE_JOIN:
+        extras.append('shapes')
+    if reference in LOSSLESS_CHOICES or any(
+            str(track.get('codec_name', '')).startswith('pcm_') and not str(track['codec_name']).startswith('pcm_s16')
+            for movie in movies for track in movie['streams']):
+        extras.append('deep')
+
+    # MKVToolNix's packet check refuses PCM as FFmpeg packs it, in a chosen file or in a copy this join makes, so for
+    # an MKV join holding PCM FFmpeg's room is part of the need (#803).
+    def written_pcm():
+        return extension == '.mkv' and (reference == LOSSLESS_AUDIO or any(
+            str(track.get('codec_name', '')).startswith('pcm_') for movie in movies for track in movie['streams']))
 
     # True when any clip needs the Opus rewrite.
     opus = any(opus_cut(movie, trim) for movie, trim in zip(movies, trims))
     # One list of sections for each attempt, strongest first.
     attempts = [sections(*attempt) for attempt in join_attempts(methods, choices)]
     # The estimate returns the biggest need, the stage it occurs in and the finished size.
+    usual_only = usual and not written_pcm()
     needed, stage, finished = join_space.estimate(attempts[:1] if usual else attempts, quicktime, mkvtoolnix, opus,
-                                                  fallback=not usual)
+                                                  fallback=not usual_only, extras=extras)
     # The need with every section on a keyframe; stays None when no exact start is asked for.
     keyframes = None
     # Only worked out when an exact start was asked for.
@@ -38203,7 +38344,8 @@ def join_space_estimate(sources, movies, trims, methods, choices, extension, lay
         # The weakest attempt, which uses keyframes only.
         plain = join_attempts(methods, choices)[-1]
         # Estimate that attempt alone and keep its needed bytes.
-        keyframes = join_space.estimate([sections(*plain)], quicktime, mkvtoolnix, opus, fallback=not usual)[0]
+        keyframes = join_space.estimate([sections(*plain)], quicktime, mkvtoolnix, opus, fallback=not usual_only,
+                                        extras=extras)[0]
     # Return the four values.
     return needed, stage, finished, keyframes
 
@@ -38289,12 +38431,10 @@ def stop_if_drive_full(error, folder):
 
 # Checked again before each heavy stage, since other work can fill a drive while a long join runs. more is what the
 # stage is about to write.
-def require_room(folder, more, doing, rounded=False):
+def require_room(folder, more, doing):
     # Add a 1 percent margin and a fixed 16 MB cushion to the amount needed.
     more = int(more * 1.01) + 16 * 1000 * 1000
-    # A join's own steps ask for the rounded figure, as its check does (D-636).
-    if rounded:
-        more = join_space.rounded_need(more)
+    # Never rounded up here: only the figures shown and asked before the start are (D-637).
     # Bytes free on the drive that holds this folder.
     fits, found = free_space.check(folder, more)
     # The drive has less free space than the stage needs.
@@ -39202,8 +39342,9 @@ def join_check_space(job, sources, movies, trims, choices, result=None):
     else:
         needed, stage, finished, keyframes = usual
         message = join_space.report(needed, stage, finished, free, destination.parent, keyframes, found.expected)
-    if join_space.gigabytes(most) != join_space.gigabytes(needed) and found.usable >= most:
-        message += f' With another sound choice it can need up to about {join_space.gigabytes(most)}.'
+    if most > needed and join_space.gigabytes(most) != join_space.gigabytes(needed):
+        message += f' With another sound choice it can need up to about {join_space.gigabytes(most)}'
+        message += '.' if found.usable >= most else ', which is more than is free now.'
     # Return the figures, whether there is enough room, and the text for the dialog.
     return {'needed': needed, 'free': free, 'clearable': found.expected, 'finished': finished, 'stage': stage,
             'enough': found.usable >= needed, 'keyframes': keyframes, 'message': message}
@@ -39870,7 +40011,7 @@ TRIAL_SECONDS = 5
 # would be. Returns the check's reason when it refused a join point, else None. It decides only which tool is tried
 # first: the finished file is checked in full whichever makes it, and MKVToolNix is still tried in full if FFmpeg's join
 # then fails. A tool that cannot run says nothing, so the join goes on as it would without the trial.
-def trial_append_failure(sources, parts, movies, mkvmerge, place, recorded):
+def trial_append_failure(sources, parts, movies, mkvmerge, place, recorded, plain=False):
     try:
         for number in range(len(parts) - 1):
             folder = place / f'join-{number}'
@@ -39887,17 +40028,19 @@ def trial_append_failure(sources, parts, movies, mkvmerge, place, recorded):
                     new.update({key: old[key] for key in ('slot', 'generated', *AURO_FACTS) if key in old})
                 cuts.append(cut)
                 held.append(movie)
-            staged, described = stage_for_append(sources[number:number + 2], cuts, held, folder, quiet=True)
+            staged, described = stage_for_append(sources[number:number + 2], cuts, held, folder, quiet=True, plain=plain)
             baseline = [join_track_signature(track) for track in described[0]['streams']]
             output = folder / 'joined.mkv'
             passthrough = False
             while True:
                 timed = append_join_clips(staged, output, mkvmerge, described, recorded,
-                                          **({'passthrough': True} if passthrough else {}))
+                                          **({'passthrough': True} if passthrough else {}),
+                                          **({'keep_setup': True} if plain else {}))
                 if passthrough:
                     restore_codec_delays(staged[0], output, mkvmerge)
                 if timed:
-                    correct_join_timing(staged, output, mkvmerge, described, recorded, True, passthrough)
+                    correct_join_timing(staged, output, mkvmerge, described, recorded, True, passthrough,
+                                        **({'keep_setup': True} if plain else {}))
                 try:
                     verify_join_output(staged, output, described, baseline, folder, check_chapters=False)
                     break
@@ -39992,7 +40135,7 @@ def build_join(sources, movies, trims, methods, attempt_folder, plan, early):
                 # Double it and add the re-compression bytes.
                 working = 2 * working + recompression_bytes(movies[i], plan['choices'][i]['frames'])
             # Stop with a clear message if the drive cannot hold it.
-            require_room(attempt_folder, working, f'cutting section {i + 1}', rounded=True)
+            require_room(attempt_folder, working, f'cutting section {i + 1}')
             # Tell the progress system this cut has begun, weighted by bytes, and watch the folder's growth.
             job_progress.step(('cut', i), f'Cutting section {i + 1} of {len(sources)}' + (
                 ', re-compressing its start' if methods[i] == exact_starts.RECOMPRESS else ''), 'write',
@@ -40070,7 +40213,8 @@ def build_join(sources, movies, trims, methods, attempt_folder, plan, early):
             arranged = []
             for i in range(len(sources)):
                 # Each is a further copy of the clip: stop with plain words if the room for it has gone.
-                require_room(attempt_folder, file_bytes(staged[i]), 'arranging the paired tracks', rounded=True)
+                if not (staged[i].suffix.lower() == '.mkv' and pairing_keeps(movies[i], planned_clip(movies, rows, i))):
+                    require_room(attempt_folder, file_bytes(staged[i]), 'arranging the paired tracks')
                 arranged.append(arrange_join_clip(i, sources, staged, movies, rows, attempt_folder / f'tracks-{i}',
                                                   extension))
             # Split the (staged, movie) pairs into two lists.
@@ -40130,7 +40274,7 @@ def build_join(sources, movies, trims, methods, attempt_folder, plan, early):
                 # Only convert clips that need it.
                 if conversions:
                     # The converted copy is about the size of the clip.
-                    require_room(attempt_folder, file_bytes(staged[i]), 'converting the sound', rounded=True)
+                    require_room(attempt_folder, file_bytes(staged[i]), 'converting the sound')
                     # Re-encode only the approved tracks and keep the rest copied.
                     staged[i], movies[i] = convert_join_audio(
                         staged[i], movies[i], conversions, reference_path, attempt_folder / f'audio-{i}', speakers, i + 1, extension,
@@ -40181,6 +40325,7 @@ def build_join(sources, movies, trims, methods, attempt_folder, plan, early):
     failure = None
     # True once MKVToolNix was told to copy packets unchanged; the Opus refusal below reads it, so it is set here and
     # always exists even when a refusal comes before the append loop.
+    passed_by = None
     passthrough = False
     # True when the copy-unchanged run was left out because it could not pass (#468); the Opus refusal below reads it.
     copy_run_skipped = False
@@ -40191,11 +40336,26 @@ def build_join(sources, movies, trims, methods, attempt_folder, plan, early):
     tools = matroska_chapter_tools() if extension == '.mkv' and not layered \
         and any(movie.get('chapters') for movie in movies) else None
     trial = None
+    # Decided once: whether MKVToolNix takes the parts as they are, with no copies made for their setup data (#808).
+    plain = (bool(mkvmerge) and not reordered and not plan.get('no_plain')
+             and plain_setup_join(staged, movies, mkvmerge, methods))
+    # plain_tried: the way without prepared copies was chosen, so the log says which way made the file in the end.
+    # made_plain: that way made it, so a later check that fails still has the earlier way to go back to (run_join_job).
+    plain_tried, made_plain = plain, False
     if (mkvmerge and not reordered and len(staged) > 1 and not SHAPE_JOIN and ffmpeg_join_reachable(methods, movies)
             and all(part.suffix.lower() == '.mkv' for part in staged) and file_bytes(*staged) >= TRIAL_APPEND_FROM):
         job_progress.step('trial', 'Trying the join points with MKVToolNix', 'write', TRIAL_APPEND_FROM // 20)
         progress('Trying MKVToolNix on a few seconds either side of each join point first…')
-        if trial := trial_append_failure(sources, staged, movies, mkvmerge, attempt_folder / 'trial', recorded):
+        if trial := trial_append_failure(sources, staged, movies, mkvmerge, attempt_folder / 'trial', recorded,
+                                          **({'plain': True} if plain else {})):
+            if plain:
+                # The earlier way, with prepared copies, gets its own trial, so that it decides exactly as it always did.
+                progress(f'MKVToolNix did not pass at a join point without prepared copies ({trial}). It is tried again '
+                         'the earlier way, with prepared copies.')
+                plain = False
+                shutil.rmtree(attempt_folder / 'trial', ignore_errors=True)
+                trial = trial_append_failure(sources, staged, movies, mkvmerge, attempt_folder / 'trial', recorded)
+        if trial:
             progress(f'MKVToolNix did not pass at a join point ({trial}), so FFmpeg stream copy is tried first. The '
                      'finished file is checked in full whichever makes it.')
     while True:
@@ -40203,12 +40363,15 @@ def build_join(sources, movies, trims, methods, attempt_folder, plan, early):
             # MKVToolNix is tried first, but only when it is installed and no clip needs its tracks reordered (only
             # FFmpeg's append handles that).
             if mkvmerge and not reordered and not trial:
+                # What the attempt folder held before this try, so that a failed try's files go before the next one.
+                kept = set(attempt_folder.iterdir())
                 try:
                     # Prepare the parts MKVToolNix would not append faithfully (copy sound with start-up samples to MKV,
                     # give HEVC keyframes their own setup data). release_cuts lets it delete the cut files when FFmpeg's
                     # append cannot be needed afterwards.
                     parts, part_movies = stage_for_append(sources, staged, movies, attempt_folder,
-                                                          release_cuts=not ffmpeg_join_reachable(methods, movies))
+                                                          release_cuts=not plain and not ffmpeg_join_reachable(methods, movies),
+                                                          **({'plain': True} if plain else {}))
                     # Check each prepared part, numbering them from 0.
                     for i, part in enumerate(parts):
                         # The part's first moving-picture track.
@@ -40217,7 +40380,7 @@ def build_join(sources, movies, trims, methods, attempt_folder, plan, early):
                         # undecodable ones).
                         check_leading_pictures(i + 1, sources[i], part, video['index'], i == 0)
                     # Stop with a clear message if the drive cannot hold the output, which is about as large as the parts.
-                    require_room(attempt_folder, file_bytes(*parts), 'appending the sections', rounded=True)
+                    require_room(attempt_folder, file_bytes(*parts), 'appending the sections')
                     # Tell the progress display the append step has begun, weighted by the bytes it writes.
                     job_progress.step('append', size=file_bytes(*parts))
                     # Tell the user which tool is appending.
@@ -40227,7 +40390,8 @@ def build_join(sources, movies, trims, methods, attempt_folder, plan, early):
                         # Append the parts into the output with mkvmerge; in passthrough mode the extra option tells it
                         # not to touch the packets.
                         timed = append_join_clips(parts, output, mkvmerge, part_movies, recorded,
-                                                  **({'passthrough': True} if passthrough else {}))
+                                                  **({'passthrough': True} if passthrough else {}),
+                                                  **({'keep_setup': True} if plain else {}))
                         # Passthrough does not carry sound codec delay.
                         if passthrough:
                             # Write the first clip's codec delay (the start-up samples an AAC or Opus track declares) back
@@ -40239,7 +40403,8 @@ def build_join(sources, movies, trims, methods, attempt_folder, plan, early):
                             # Measure that in the uncorrected file and append once more with the correction.
                             correct_join_timing(parts, output, mkvmerge, part_movies, recorded,
                                                 **({'timed': True} if timed else {}),
-                                                **({'passthrough': True} if passthrough else {}))
+                                                **({'passthrough': True} if passthrough else {}),
+                                                **({'keep_setup': True} if plain else {}))
                         # Two dicts that verify_join_output fills in: sound start skips and ends at the join points, used
                         # for the later report.
                         # The chapters go in before the check, which then covers them too.
@@ -40326,7 +40491,33 @@ def build_join(sources, movies, trims, methods, attempt_folder, plan, early):
                     if extension == '.mkv':
                         # Say what that skip and the full last frames mean at the join points.
                         report_played_priming(primed, movies, ended)
+                    made_plain = plain
+                    if plain_tried:
+                        progress('Joined by MKVToolNix straight from the clips.' if plain
+                                 else 'Joined by MKVToolNix from prepared copies.')
                 # A clip that cannot be joined stops the whole attempt without trying FFmpeg.
+                # The way without prepared copies failed, in whatever way: the earlier way is next, so nothing that joined
+                # before stops joining. An empty tuple catches nothing, so the other ways keep their own handling below.
+                except ((OSError, RuntimeError, ValueError, subprocess.CalledProcessError) if plain else ()) as error:
+                    stop_if_drive_full(error, attempt_folder)
+                    progress(f'MKVToolNix could not make the join straight from the clips: {error}')
+                    output.unlink(missing_ok=True)
+                    for left in set(attempt_folder.iterdir()) - kept:
+                        if left.is_dir() and not left.is_symlink():
+                            shutil.rmtree(left, ignore_errors=True)
+                        else:
+                            left.unlink(missing_ok=True)
+                    facts.clear()
+                    plain, passthrough, copy_run_skipped, chapters_written, failure = False, False, False, False, error
+                    try:
+                        # Prepared copies and the joined file can both be there at once. Exact, never rounded (D-637).
+                        require_room(attempt_folder, 2 * file_bytes(*staged), 'joining from prepared copies')
+                    except NoRoom as short:
+                        progress(f'{short} So the earlier way with MKVToolNix is left out, and FFmpeg stream copy is '
+                                 'tried.')
+                    else:
+                        progress('It is tried again the earlier way, with prepared copies.')
+                        continue
                 except CannotJoin:
                     # Re-raise it unchanged.
                     raise
@@ -40408,8 +40599,6 @@ def build_join(sources, movies, trims, methods, attempt_folder, plan, early):
                         raise refused from failure
                     # FFmpeg appends the sections as they were before MKVToolNix's copies, which can now go.
                     release_append_copies(attempt_folder, [*sources, *staged])
-                    # Stop with a clear message if the drive cannot hold twice the staged files.
-                    require_room(attempt_folder, 2 * file_bytes(*staged), 'appending the sections with FFmpeg', rounded=True)
                     # Tell the progress display that FFmpeg's append has begun.
                     job_progress.step(('ffmpeg', 0), 'Appending the sections with FFmpeg', 'write', file_bytes(*staged),
                                       watch=attempt_folder)
@@ -40422,6 +40611,11 @@ def build_join(sources, movies, trims, methods, attempt_folder, plan, early):
                     # it, as before.
                     direct = not any(method in EXACT_METHODS for method in methods) and any(
                         concat_can_read(part, movie, output.parent) for part, movie in zip(staged, movies))
+                    # Room for what is about to be written: the joined file, and a copy of each part not read as it is.
+                    copied = [part for part, movie in zip(staged, movies)
+                              if len(staged) > 1 and not (direct and concat_can_read(part, movie, output.parent))]
+                    require_room(attempt_folder, file_bytes(*staged) + file_bytes(*copied),
+                                 'appending the sections with FFmpeg')
                     while True:
                         try:
                             append_join_clips(staged, output, None, movies, recorded,
@@ -40440,19 +40634,38 @@ def build_join(sources, movies, trims, methods, attempt_folder, plan, early):
                                 verified = verify_join_output(staged, output, movies, baseline, attempt_folder,
                                                               restore_chapters=0 if layered else 2, check_chapters=not layered,
                                                               facts=facts, lined_up=lined_up)
+                            passed_by = 'ffmpeg'
                             break
-                        except ValueError as error:
-                            if not direct:
+                        except (OSError, RuntimeError, ValueError, subprocess.CalledProcessError) as error:
+                            if not direct or isinstance(error, NoRoom):
                                 raise
+                            stop_if_drive_full(error, attempt_folder)
                             progress(f'The join read straight from the cut sections did not pass its check ({error}). It is '
                                      'made again from prepared copies.')
                             output.unlink(missing_ok=True)
+                            # What the failed try left: its links and copies, which the next one writes afresh.
+                            for number in range(len(staged)):
+                                left = output.parent / f'clip-{number}.mkv'
+                                if left.is_symlink():
+                                    left.unlink()
+                                else:
+                                    join_space.release_staged(left, attempt_folder, sources)
                             if facts is not None:
                                 facts.clear()
                             chapters_written, direct = False, False
-                # No room is not a failed check of FFmpeg's result: it stops the join as it is (#803).
-                except NoRoom:
-                    raise
+                            # Now every part is copied, beside the joined file.
+                            require_room(attempt_folder, 2 * file_bytes(*staged), 'appending the sections with FFmpeg')
+                # No room is not a failed check of FFmpeg's result (#803). After a trial that failed at a join point,
+                # MKVToolNix has not yet been tried on the whole sections and needs less room: it is tried, and lack of
+                # room is reported only if that cannot make the join either.
+                except NoRoom as short:
+                    if not trial:
+                        raise
+                    progress(f'{short} MKVToolNix, which needs less room, is tried on the whole sections first.')
+                    output.unlink(missing_ok=True)
+                    facts.clear()
+                    chapters_written, trial = False, None
+                    continue
                 except (OSError, RuntimeError, ValueError, subprocess.CalledProcessError) as error:
                     # A full drive is not a reason to try another way (D-633).
                     stop_if_drive_full(error, attempt_folder)
@@ -40464,9 +40677,11 @@ def build_join(sources, movies, trims, methods, attempt_folder, plan, early):
                     facts.clear()
                     chapters_written, trial = False, None
                     continue
+        if plain_tried and not made_plain and passed_by == 'ffmpeg':
+            progress('Joined by FFmpeg stream copy.')
         break
     # Return everything the later stages need, in one dict.
-    return {'output': output, 'verified': verified, 'staged': staged, 'movies': movies, 'templates': templates,
+    return {'plain': made_plain, 'output': output, 'verified': verified, 'staged': staged, 'movies': movies, 'templates': templates,
             'baseline': baseline, 'source_ids': source_ids, 'facts': facts, 'lined_up': lined_up,
             'sound_led': sound_led, 'chapters_written': chapters_written}
 
@@ -40699,8 +40914,13 @@ def tag_joined_file(output, first_clip, destination, scratch, extension, batch=F
             progress('Catalog lookup for the joined file: no tags were added.')
             # Publish the untagged file as it is.
             return output
-        # Stop with a clear message if the drive cannot hold a tagged copy.
-        require_room(scratch, file_bytes(output), 'writing the catalog tags')
+        # A tagged copy needs room of its own. The join does not stop for it: it is published without the tags.
+        try:
+            require_room(scratch, file_bytes(output), 'writing the catalog tags')
+        except NoRoom:
+            progress('There is not enough free space for a tagged copy of the joined file, so no catalog tags were '
+                     'written. The join is published without them.')
+            return output
         # The tagged copy goes in a folder of its own under the scratch folder.
         tagged = scratch / 'tagged'
         # MKV needs no fast-start setting; MP4 and MOV keep whatever layout the joined file already had (fast start
@@ -41083,9 +41303,22 @@ def run_join_job(job, nested=False, staged=False, batch=False):
                 # Keep the first staged part and its description; slice assignment changes the existing list in place, which the enclosing function sees.
                 joined_parts[:] = [made['staged'][0], made['movies'][0]]
                 # Convert certain failures into a retry signal if a re-compressed start was used (see falling_back).
-                with falling_back(methods):
-                    # Check, tag and export the built file; its result is the attempt's result.
-                    return finish(made, folder)
+                try:
+                    with falling_back(methods):
+                        # Check, tag and export the built file; its result is the attempt's result.
+                        return finish(made, folder)
+                # A file made without prepared copies that fails a later check is made once more the earlier way, so
+                # nothing that joined before stops joining. Not for lack of room: the earlier way needs more.
+                except (ValueError, RuntimeError, OSError, subprocess.CalledProcessError) as error:
+                    if not made['plain'] or isinstance(error, NoRoom):
+                        raise
+                    stop_if_drive_full(error, scratch)
+                    LOG.warning('The join made straight from the clips failed a later check.', exc_info=True)
+                    progress(f'The join made straight from the clips did not pass: {error} It is made again the earlier way, '
+                             'with prepared copies.')
+                    shutil.rmtree(folder)
+                    plan['no_plain'] = True
+                    return attempt(number)
 
             # Everything after the build: chapters, languages, sound check, HDR, export to MP4 or MOV, tidy up.
             def finish(made, folder):
@@ -41163,9 +41396,9 @@ def run_join_job(job, nested=False, staged=False, batch=False):
                     # Where the exported file goes inside the attempt folder.
                     exported = folder / destination.name
                     # Stop with a clear message if the drive cannot hold the export; twice the MKV size is the allowance.
-                    require_room(folder, 2 * file_bytes(output), f'writing the {extension[1:].upper()} file', rounded=True)
+                    require_room(folder, file_bytes(output), f'writing the {extension[1:].upper()} file')
                     # Tell the progress meter a step of three times the MKV size is starting and which folder to watch.
-                    job_progress.step('export', size=3 * file_bytes(output), watch=folder)
+                    job_progress.step('export', size=2 * file_bytes(output), watch=folder)
                     # Send a progress line (shown in the app and written to the run log).
                     progress(f'Writing and verifying {extension[1:].upper()}…')
                     try:
@@ -41201,7 +41434,7 @@ def run_join_job(job, nested=False, staged=False, batch=False):
                         # The sound stays PCM here: the join lines it up to the exact sample, which ALAC and FLAC cannot do in MP4 and
                         # MOV. The finished sound is stored as ALAC or FLAC in the last step below (D-603).
                         remux(output, exported, progress, apple_hevc=True, make_chapter_pictures=False, remove_added_setup=remove_setup,
-                              deep_pcm='keep', decode_delay=join_decode_delay(staged),
+                              deep_pcm='keep', decode_delay=join_decode_delay(staged), layout_later=True,
                               remove_added_sei=remove_setup and not own_sei, sound_placed_later=sound_led,
                               stream_hdr=False if hdr_skip else None, approved_layouts=join_stated_layouts(movies[0], extension),
                               update_progress=lambda fraction: job_progress.inner(fraction) or print(
@@ -41234,7 +41467,7 @@ def run_join_job(job, nested=False, staged=False, batch=False):
                     # Remember the file before arranging, to tell later if a new file was made.
                     unlaid = output
                     # Stop if there is no room for a second copy.
-                    require_room(folder, file_bytes(output), 'lining up the sound', rounded=True)
+                    require_room(folder, file_bytes(output), 'lining up the sound')
                     # Tell the progress meter a layout step is starting.
                     job_progress.step('layout', size=file_bytes(output), watch=folder)
                     # Several sections or hidden lead-ins: place pictures where their sound plays. A single section uses the simpler lining up.
@@ -41316,7 +41549,7 @@ def run_join_job(job, nested=False, staged=False, batch=False):
                         converting=join_converting_clips(original_movies, layout, whole_answer, track_answers),
                         usual=True)[0]
                     # Stop if the drive cannot hold another attempt (the padding is added back by the estimate).
-                    require_room(scratch, again - join_space.PAD, 'making the join again', rounded=True)
+                    require_room(scratch, again - join_space.PAD, 'making the join again')
                     # Tell the user what comes next.
                     progress('Joining again with ' + (
                         'those sections starting with a hidden lead-in or at their keyframes…'
@@ -41351,7 +41584,7 @@ def run_join_job(job, nested=False, staged=False, batch=False):
             # Only MP4 and MOV need the room and web layout.
             if extension in QUICKTIME_EXTENSIONS:
                 # Stop if there is no room.
-                require_room(scratch, file_bytes(output), 'arranging the file for web use', rounded=True)
+                require_room(scratch, file_bytes(output), 'arranging the file for web use')
                 # Tell the progress meter.
                 job_progress.step('web', size=file_bytes(output), watch=scratch)
             # A sound tag is kept only when every clip has it, and headphone-processed clips are marked (D-316, D-318).
@@ -41511,7 +41744,7 @@ def store_joined_deep_pcm(output, folder, destination, extension, choice, leaves
     stored = folder / f'stored-{destination.name}'
     try:
         # Stop with a clear message if the drive cannot hold a second copy (inside the try: the finished join is then kept, D-611).
-        require_room(folder, file_bytes(output), 'storing the sound as ALAC or FLAC', rounded=True)
+        require_room(folder, file_bytes(output), 'storing the sound as ALAC or FLAC')
         progress('Storing the joined 24-bit sound as ALAC or FLAC and checking it…')
         # The same remux every file gets, on the finished join.
         remux(output, stored, progress, make_chapter_pictures=False, deep_pcm='compress', original_leaves=leaves)

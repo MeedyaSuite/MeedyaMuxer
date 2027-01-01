@@ -18,6 +18,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src' / 'engine'))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import matroska_fixtures as matroska
 import media_fixtures as media
 import remux_helper as worker
 
@@ -256,6 +257,292 @@ class RouteChapterTests(JoinCase):
             self.assertAlmostEqual(start, wanted, delta=0.1)
 
 
+def mkvmerge_clip(folder, number, video, sound, subtitles=(), chapters=False, open_gop=False):
+    """A clip as MKVToolNix writes it, not FFmpeg, so the join did not make it itself."""
+    made = folder / f'made{number}.mkv'
+    if video == 'libx264':
+        coding = ['-c:v', 'libx264', '-preset', 'veryfast', '-pix_fmt', 'yuv420p', '-g', '25', '-keyint_min', '25',
+                  '-sc_threshold', '0', '-bf', '3', '-x264-params', f'open-gop={int(open_gop)}']
+    else:
+        coding = ['-c:v', 'libx265', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p', '-x265-params',
+                  f'keyint=25:min-keyint=25:scenecut=0:bframes=3:open-gop={int(open_gop)}:log-level=error']
+    command = [FFMPEG, '-v', 'error', '-nostdin', '-y', '-f', 'lavfi', '-i',
+               f'testsrc2=s=320x180:r=25:d=4,hue=h={number * 67 % 360}', '-f', 'lavfi', '-i',
+               f'anoisesrc=r=48000:a=0.3:seed={number + 3}:d=4', '-map', '0:v', '-map', '1:a', *coding, '-c:a', sound,
+               '-ac', '2', '-strict', '-2', made]
+    media.run(*command)
+    merge = ['mkvmerge', '-q', '-o', folder / f'clip{number}.mkv', made]
+    for order, subtitle in enumerate(subtitles):
+        if subtitle == 'vobsub':
+            # Disc picture subtitles, made from the same small picture stream.
+            disc = folder / f'{number}-{order}-disc.mkv'
+            # -fix_sub_duration gives each subtitle its length, as a disc's have.
+            media.run(FFMPEG, '-v', 'error', '-nostdin', '-y', '-fix_sub_duration', '-i',
+                      matroska.pgs_stream(folder / f'{number}-{order}-disc.sup'),
+                      '-c:s', 'dvdsub', disc)
+            merge.append(disc)
+        elif subtitle == 'pgs':
+            merge.append(matroska.pgs_stream(folder / f'{number}.sup'))
+        else:
+            text = folder / f'{number}.srt'
+            text.write_text('1\n00:00:00,500 --> 00:00:01,500\nOne\n\n2\n00:00:02,500 --> 00:00:03,500\nTwo\n')
+            merge.append(text)
+    if chapters:
+        listing = folder / f'{number}.txt'
+        listing.write_text(f'CHAPTER01=00:00:00.000\nCHAPTER01NAME=a{number}\nCHAPTER02=00:00:02.000\n'
+                           f'CHAPTER02NAME=b{number}\n')
+        merge[4:4] = ['--chapters', listing]
+    media.run(*merge)
+    return folder / f'clip{number}.mkv'
+
+
+def joined_packets(path):
+    """Every packet of a file as FFmpeg reads it (track, times, length, size, flags and a checksum), and its tracks."""
+    ffprobe = worker.tool('ffprobe')
+    packets = media.run(ffprobe, '-v', 'error', '-show_packets', '-show_data_hash', 'CRC32', '-show_entries',
+                        'packet=stream_index,pts,dts,duration,size,flags,data_hash', '-of', 'csv', path)
+    tracks = media.run(ffprobe, '-v', 'error', '-show_entries',
+                       'stream=index,codec_name,start_time,extradata_size:stream_disposition:stream_tags=language,title',
+                       '-of', 'compact', path)
+    return packets, tracks
+
+
+def decoded(path):
+    """A checksum of every decoded picture, in order."""
+    text = worker.run(FFMPEG, '-v', 'error', '-nostdin', '-i', str(path), '-map', '0:v:0', '-f', 'framemd5', '-')
+    return [line.rsplit(',', 1)[1].strip() for line in text.splitlines() if line and not line.startswith('#')]
+
+
+def video_bytes(path):
+    """A checksum of every video packet, in the order stored."""
+    text = worker.run(worker.tool('ffprobe'), '-v', 'error', '-select_streams', 'v:0', '-show_data_hash', 'CRC32',
+                      '-show_entries', 'packet=size,data_hash', '-of', 'csv=p=0', str(path))
+    return text.split()
+
+
+@unittest.skipUnless(READY, 'needs FFmpeg with x265 and MKVToolNix')
+class PlainSetupTests(unittest.TestCase):
+    """HEVC clips stating one setup are appended by MKVToolNix as they are, with no prepared copies (#808)."""
+
+    def join(self, inside=None, patches=()):
+        held = tempfile.TemporaryDirectory()
+        self.addCleanup(held.cleanup)
+        folder = Path(held.name).resolve()
+        clips = [make_hevc(folder / f'{n}.mkv', n, sound=False) for n in range(2)]
+        if inside is not None:
+            # That clip carries its setup data in its keyframes too.
+            clips[inside] = worker.add_inband_setup(clips[inside], folder / 'inside', 0)
+        titled = folder / 'titled.mkv'
+        media.run(FFMPEG, '-v', 'error', '-nostdin', '-i', clips[0], '-map', '0', '-c', 'copy', '-metadata',
+                  'title=The first clip', titled)
+        clips[0] = titled
+        out, printed = folder / 'out.mkv', io.StringIO()
+        with contextlib.ExitStack() as stack:
+            for item in patches:
+                stack.enter_context(item)
+            with contextlib.redirect_stdout(printed), contextlib.redirect_stderr(printed):
+                worker.run_join_job({'sources': [str(path) for path in clips], 'destination': str(out)})
+        self.assertTrue(out.exists(), printed.getvalue())
+        self.assertEqual(decoded(out), [picture for clip in clips for picture in decoded(clip)])
+        return clips, out, printed.getvalue()
+
+    def title(self, path):
+        return worker.join_probe(path)['format'].get('tags', {})
+
+    def test_one_setup_needs_no_prepared_copy(self):
+        clips, out, printed = self.join()
+        self.assertNotIn('now carry their setup data', printed)
+        self.assertNotIn('Appending with FFmpeg', printed)
+        self.assertEqual(video_bytes(out), [packet for clip in clips for packet in video_bytes(clip)])
+        self.assertEqual(self.title(out).get('title'), 'The first clip')
+
+    def test_ffmpegs_append_keeps_the_title(self):
+        clips, out, printed = self.join(patches=[ffmpeg_route()])
+        tags = self.title(out)
+        self.assertEqual(tags.get('title'), 'The first clip')
+        self.assertEqual([key for key in tags if key.upper().startswith(('_STATISTICS', 'NUMBER_OF', 'BPS'))], [])
+
+    def test_clips_stating_different_setups_never_count_as_one(self):
+        movies = [{'streams': [{'codec_type': 'video', 'codec_name': 'hevc', 'extradata_hash': value}]}
+                  for value in ('CRC32:1', 'CRC32:1', 'CRC32:2')]
+        self.assertEqual(worker.one_setup(movies[:2]), 'CRC32:1')
+        self.assertIsNone(worker.one_setup(movies))
+
+    def test_setup_inside_one_clip_still_gets_copies(self):
+        _, _, printed = self.join(inside=1)
+        self.assertIn('now carry their setup data', printed)
+
+    def test_an_mkvtoolnix_without_the_switch_still_gets_copies(self):
+        _, _, printed = self.join(patches=[patch.object(worker, 'keeps_setup_as_is', lambda *a: False)])
+        self.assertIn('now carry their setup data', printed)
+
+    # The case-by-case way back: whatever fails without prepared copies is next made the earlier way.
+    def failing_append(self, both=False, seen=None):
+        real = worker.append_join_clips
+
+        def append(parts, output, mkvmerge, *arguments, **named):
+            if mkvmerge and (both or named.get('keep_setup')):
+                # Unfinished files, as a try that stops halfway leaves them.
+                Path(output).write_bytes(b'half')
+                (Path(output).parent / 'half-made').mkdir(exist_ok=True)
+                (Path(output).parent / 'half-made' / 'piece').write_bytes(b'half')
+                raise RuntimeError('made to fail')
+            if seen is not None:
+                seen.append(sorted(path.name for path in Path(output).parent.iterdir()))
+            return real(parts, output, mkvmerge, *arguments, **named)
+
+        return patch.object(worker, 'append_join_clips', append)
+
+    def test_a_failure_without_copies_is_made_again_with_them(self):
+        seen = []
+        _, _, printed = self.join(patches=[self.failing_append(seen=seen)])
+        self.assertIn('could not make the join straight from the clips: made to fail', printed)
+        self.assertIn('now carry their setup data', printed)
+        self.assertIn('Joined by MKVToolNix from prepared copies.', printed)
+        self.assertNotIn('Appending with FFmpeg', printed)
+        self.assertNotIn('half-made', seen[0])
+        self.assertNotIn('joined.mkv', seen[0])
+
+    def test_with_no_room_for_copies_ffmpeg_joins(self):
+        real = worker.require_room
+
+        def room(folder, more, doing):
+            if doing == 'joining from prepared copies':
+                raise worker.NoRoom('Not enough room.')
+            return real(folder, more, doing)
+
+        _, _, printed = self.join(patches=[self.failing_append(), patch.object(worker, 'require_room', room)])
+        self.assertIn('the earlier way with MKVToolNix is left out', printed)
+        self.assertNotIn('now carry their setup data', printed)
+        self.assertIn('Joined by FFmpeg stream copy.', printed)
+
+    def test_when_both_mkvtoolnix_ways_fail_ffmpeg_joins(self):
+        _, _, printed = self.join(patches=[self.failing_append(both=True)])
+        self.assertIn('It is tried again the earlier way, with prepared copies.', printed)
+        self.assertIn('MKVToolNix join could not be verified: made to fail', printed)
+        self.assertIn('Joined by FFmpeg stream copy.', printed)
+
+    def test_a_later_check_failing_makes_the_join_again_with_copies(self):
+        real, calls = worker.restore_regional_languages, []
+
+        def restore(*arguments):
+            calls.append(1)
+            if len(calls) == 1:
+                raise ValueError('made to fail later')
+            return real(*arguments)
+
+        _, _, printed = self.join(patches=[patch.object(worker, 'restore_regional_languages', restore)])
+        self.assertIn('did not pass: made to fail later', printed)
+        self.assertIn('now carry their setup data', printed)
+
+    def test_a_trial_failing_without_copies_is_run_again_with_them(self):
+        real = worker.trial_append_failure
+
+        def trial(*arguments, **named):
+            return 'made to fail' if named.get('plain') else real(*arguments, **named)
+
+        _, _, printed = self.join(patches=[patch.object(worker, 'TRIAL_APPEND_FROM', 0),
+                                           patch.object(worker, 'trial_append_failure', trial)])
+        self.assertIn('did not pass at a join point without prepared copies (made to fail)', printed)
+        self.assertIn('now carry their setup data', printed)
+        self.assertNotIn('Appending with FFmpeg', printed)
+
+
+@unittest.skipUnless(READY, 'needs FFmpeg with x265 and MKVToolNix')
+class PlainSetupShapesTests(unittest.TestCase):
+    """Clips appended as they are show the same pictures as clips appended from prepared copies (#808)."""
+
+    def test_the_same_pictures_either_way(self):
+        shapes = {'open groups and B-frames': (':bframes=3:open-gop=1', '.mkv', '.mkv', {}),
+                  'sections cut at keyframes': ('', '.mkv', '.mkv', {'trims': DirectConcatTests.TRIMS}),
+                  'MP4 clips in': ('', '.mp4', '.mkv', {}),
+                  'MP4 out': ('', '.mkv', '.mp4', {})}
+        for name, (extra, kind, output, more) in shapes.items():
+            with self.subTest(name), tempfile.TemporaryDirectory() as held:
+                folder = Path(held).resolve()
+                clips = [make_hevc(folder / f'{n}.mkv', n, sound=False, extra=extra) for n in range(2)]
+                if kind == '.mp4':
+                    for number, clip in enumerate(clips):
+                        clips[number] = clip.with_suffix('.mp4')
+                        media.run(FFMPEG, '-v', 'error', '-nostdin', '-i', clip, '-c', 'copy', '-tag:v', 'hvc1',
+                                  clips[number])
+                found, used = [], []
+                for label, patches in (('plain', []),
+                                       ('copied', [patch.object(worker, 'keeps_setup_as_is', lambda *a: False)])):
+                    out, printed = folder / f'{label}{output}', io.StringIO()
+                    with contextlib.ExitStack() as stack:
+                        for item in patches:
+                            stack.enter_context(item)
+                        with contextlib.redirect_stdout(printed), contextlib.redirect_stderr(printed):
+                            worker.run_join_job({'sources': [str(path) for path in clips], 'destination': str(out),
+                                                 **more})
+                    self.assertTrue(out.exists(), printed.getvalue())
+                    used.append('now carry their setup data' in printed.getvalue())
+                    found.append(decoded(out))
+                self.assertEqual(used, [False, True])
+                self.assertEqual(found[0], found[1])
+
+    def test_a_long_film_is_not_copied_when_only_the_short_clips_change(self):
+        with tempfile.TemporaryDirectory() as held:
+            folder = Path(held).resolve()
+            film = mkvmerge_clip(folder, 2, video='libx265', sound='dca', subtitles=('vobsub', 'vobsub'))
+            clips = [mkvmerge_clip(folder, n, video='libx265', sound='dca') for n in (0, 1)] + [film]
+            layout = [{'type': 'audio', 'template': [2, 1], 'cells': [1, 1, 1]},
+                      {'type': 'subtitle', 'template': [2, 2], 'cells': [None, None, 2]},
+                      {'type': 'subtitle', 'template': [2, 3], 'cells': [None, None, 3]}]
+            found = []
+            for label, patches in (('direct', []),
+                                   ('copied', [patch.object(worker, 'DIRECT_READ_CODECS', frozenset())])):
+                out, printed = folder / f'{label}.mkv', io.StringIO()
+                with contextlib.ExitStack() as stack:
+                    for item in [ffmpeg_route(), *patches]:
+                        stack.enter_context(item)
+                    with contextlib.redirect_stdout(printed), contextlib.redirect_stderr(printed):
+                        worker.run_join_job({'sources': [str(path) for path in clips], 'destination': str(out),
+                                             'layout': layout})
+                self.assertTrue(out.exists(), printed.getvalue())
+                self.assertEqual('Preparing clip 3' in printed.getvalue(), label == 'copied', printed.getvalue())
+                found.append(joined_packets(out))
+            self.assertEqual(found[0], found[1])
+
+
+@unittest.skipUnless(READY, 'needs FFmpeg with x265 and MKVToolNix')
+class DirectReadSourcesTests(unittest.TestCase):
+    """A chosen MKV read as it is gives the same packets as one read from a prepared copy (#808)."""
+
+    CASES = {'h264 aac': dict(video='libx264', sound='aac'),
+             'h264 open groups, ac3, text subtitles': dict(video='libx264', sound='ac3', open_gop=True,
+                                                           subtitles=('srt',)),
+             'hevc open groups, truehd': dict(video='libx265', sound='truehd', open_gop=True),
+             'h264 dts': dict(video='libx264', sound='dca'),
+             'h264 ac3, disc picture subtitles': dict(video='libx264', sound='ac3', subtitles=('vobsub',)),
+             'hevc eac3, picture subtitles': dict(video='libx265', sound='eac3', subtitles=('pgs',)),
+             'h264 ac3 with chapters': dict(video='libx264', sound='ac3', chapters=True)}
+
+    def test_the_same_packets_either_way(self):
+        for name, case in self.CASES.items():
+            with self.subTest(name), tempfile.TemporaryDirectory() as held:
+                folder = Path(held).resolve()
+                clips = [mkvmerge_clip(folder, number, **case) for number in range(2)]
+                found = []
+                for label, patches in (('direct', []),
+                                       ('copied', [patch.object(worker, 'DIRECT_READ_CODECS', frozenset())])):
+                    out = folder / f'{label}.mkv'
+                    printed = io.StringIO()
+                    with contextlib.ExitStack() as stack:
+                        for item in [ffmpeg_route(), *patches]:
+                            stack.enter_context(item)
+                        with contextlib.redirect_stdout(printed), contextlib.redirect_stderr(printed):
+                            worker.run_join_job({'sources': [str(path) for path in clips], 'destination': str(out),
+                                                 'allowPlainChapters': True})
+                    text = printed.getvalue()
+                    self.assertTrue(out.exists(), text)
+                    self.assertEqual('Preparing clip' in text, label == 'copied', text)
+                    self.assertNotIn('made again from prepared copies', text)
+                    found.append(joined_packets(out))
+                self.assertEqual(found[0], found[1])
+
+
 @unittest.skipUnless(READY, 'needs FFmpeg with x265 and MKVToolNix')
 class DirectConcatTests(JoinCase):
     """Item 6: parts FFmpeg wrote are appended as they are, and the result is checked as always."""
@@ -268,8 +555,14 @@ class DirectConcatTests(JoinCase):
         self.assertNotIn('Preparing clip', printed)
         self.assertNotIn('made again from prepared copies', printed)
 
-    def test_uncut_sources_are_copied_as_before(self):
+    def test_uncut_sources_are_read_as_they_are(self):
         out, printed, worked = self.join('uncut.mkv', [ffmpeg_route()])
+        self.assertTrue(worked, printed)
+        self.assertNotIn('Preparing clip', printed)
+
+    def test_uncut_sources_of_an_unmeasured_codec_are_copied_first(self):
+        out, printed, worked = self.join('copied.mkv', [ffmpeg_route(),
+                                                        patch.object(worker, 'DIRECT_READ_CODECS', frozenset())])
         self.assertTrue(worked, printed)
         self.assertIn('Preparing clip 2', printed)
 
@@ -366,15 +659,38 @@ class TrialAppendTests(JoinCase):
         out, printed, worked = self.join('full.mkv', [
             patch.object(worker, 'TRIAL_APPEND_FROM', 0), patch.object(worker, 'require_room', require),
             patch.object(worker, 'trial_append_failure', lambda *a: 'a false alarm')])
+        # MKVToolNix needs less than FFmpeg would have: it is tried on the whole sections. It cannot make these clips,
+        # so the lack of room is what is reported.
         self.assertFalse(worked)
-        self.assertIn('No room, made so by this test.', printed)
+        self.assertIn('Appending with MKVToolNix', printed)
+        self.assertIn('NoRoom: No room, made so by this test.', printed)
         self.assertNotIn('could not be verified either', printed)
-        self.assertNotIn('Appending with MKVToolNix', printed)
 
     def test_small_joins_are_not_tried(self):
         out, printed, worked = self.join('small.mkv')
         self.assertTrue(worked, printed)
         self.assertNotIn('Trying MKVToolNix on a few seconds', printed)
+
+
+@unittest.skipUnless(READY, 'needs FFmpeg with x265 and MKVToolNix')
+class NoRoomAfterTrialTests(JoinCase):
+    """A join MKVToolNix can make is made, although a failed trial sent it to FFmpeg first and FFmpeg has no room."""
+
+    SOUND = False
+
+    def test_mkvtoolnix_makes_the_join(self):
+        real = worker.require_room
+
+        def require(folder, more, doing, **named):
+            if doing == 'appending the sections with FFmpeg':
+                raise worker.NoRoom('No room, made so by this test.')
+            return real(folder, more, doing, **named)
+
+        out, printed, worked = self.join('room.mkv', [
+            patch.object(worker, 'TRIAL_APPEND_FROM', 0), patch.object(worker, 'require_room', require),
+            patch.object(worker, 'trial_append_failure', lambda *a: 'a false alarm')])
+        self.assertTrue(worked, printed)
+        self.assertTrue(out.exists(), printed)
 
 
 @unittest.skipUnless(READY, 'needs FFmpeg with x265 and MKVToolNix')

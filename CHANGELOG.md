@@ -32,6 +32,7 @@ Version 0.38.0, internal test builds 89 to 115. Not published.
 
 ### Fixed
 
+- A join of HEVC clips that share one setup no longer makes prepared copies of them for MKVToolNix, so it needs far less free space and time; if that way does not pass its checks, the earlier way is used. FFmpeg's join route keeps the first clip's title. Room checks made while a join runs are no longer rounded up, so a join is not refused half way through.
 - A join now starts when there is room for the usual way of joining, even if a fallback would need more; the fallback asks for its own room first. Figures for joins are rounded up to the next 5 GB.
 - A join no longer asks for room for a second copy of every clip when only some clips have their sound converted, so a join that fits is no longer refused. The figure shown before Join now takes the sound choices into account.
 - Space checks now count the space macOS can clear, as Finder does (keeping 15 GB back), so jobs are no longer refused while Finder shows enough room. A job relying on it pauses while the drive is nearly full, and stops cleanly if the drive fills. A setting turns this off. A second setting, off unless you turn it on, makes macOS clear the space before a job starts; it can remove far more than the job needs, including this Mac's copies of iCloud files.

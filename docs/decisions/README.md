@@ -635,3 +635,5 @@ machine-detectable:
 | [D-634](634-a-setting-makes-macos-clear-space-before-a-job-starts.md) | 2027-01-01 | A setting makes macOS clear space before a job starts | in force |
 | [D-635](635-a-join-starts-when-the-usual-way-of-joining-fits.md) | 2027-01-01 | A join starts when the usual way of joining fits; each fallback asks for its own room first | in force |
 | [D-636](636-a-joins-space-figure-is-rounded-up-to-the-next-5-gb.md) | 2027-01-01 | A join's space figure is rounded up to the next 5 GB (under 5 GB left exact) | in force |
+| [D-637](637-only-figures-shown-before-a-job-starts-are-rounded.md) | 2027-01-01 | Only figures shown before a job starts are rounded up; rechecks during a job are exact (supersedes D-636 in part) | in force |
+| [D-638](638-mkvtoolnix-joins-without-prepared-copies-with-the-earlier-way-behind-it.md) | 2027-01-01 | MKVToolNix joins HEVC clips with one setup without prepared copies, and the earlier way stays behind it | in force |

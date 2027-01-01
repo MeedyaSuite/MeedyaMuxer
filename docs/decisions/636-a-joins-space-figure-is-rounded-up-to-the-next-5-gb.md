@@ -1,7 +1,8 @@
 # D-636 · A join's space figure is rounded up to the next 5 GB
 
 **Date:** 2027-01-01
-**Status:** in force
+**Status:** superseded in part by D-637 (the rechecks before large steps)
+**Superseded in part by:** D-637
 
 **Question:** Should a join's space estimate carry an extra buffer?
 **Answer:** The owner suggested rounding the estimate up to the nearest 5 GB for extra buffer ("56GB, but we can guesstimate around 60GB is needed"). Applied to every figure a join shows and asks for: before it starts, in Join Check, the usual-way figure and the rechecks before large steps. Reading applied, not asked: a need under 5 GB is left exact, so a tiny join is not refused on a small drive.

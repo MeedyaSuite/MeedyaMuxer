@@ -107,6 +107,7 @@ class Section:
     extra: int = 0             # the re-compressed pictures
     rewrite: bool = False      # the cut section is written a second time (Opus pre-roll with chapters)
     layers: tuple = ()         # further staged copies, in order: paired tracks, converted sound
+    direct: bool = False       # FFmpeg's append reads the section's final form as it is, with no copy of its own
 
 
 # Size of a section's final staged form, or of the section itself when nothing more was staged. Input: a Section. Output: bytes.
@@ -126,7 +127,7 @@ def _newest_staged(section):
 # Lists, for ONE attempt at the join, each stage and the most bytes the staging folder holds during it. Inputs: sections is
 # a list of Section; quicktime is True when an MP4 or MOV is also written; mkvtoolnix and opus are as in the docstring.
 # Output: list of (words for the stage, bytes). The caller takes the largest. Pure arithmetic: nothing is read from disk.
-def attempt_stages(sections, quicktime, mkvtoolnix, opus, fallback=True):
+def attempt_stages(sections, quicktime, mkvtoolnix, opus, fallback=True, extras=()):
     """[(what is being done, bytes in the staging folder at its busiest)] for one attempt at the join.
 
     mkvtoolnix says MKVToolNix is tried first; opus that a section cuts Opus sound, which FFmpeg's append is not
@@ -166,6 +167,10 @@ def attempt_stages(sections, quicktime, mkvtoolnix, opus, fallback=True):
     joined = int(sum(map(_newest, sections)) * COPY_MARGIN)
     # Bytes of section files that will stand in staging when the sections are appended.
     standing = sum(map(_newest_staged, sections))
+    # FFmpeg's append copies each section it cannot read as it is, beside the joined file.
+    unreadable = int(sum(_newest(section) for section in sections if not section.direct) * COPY_MARGIN)
+    # Putting the clips' chapters back by copying ('chapters') writes the joined file once more, on FFmpeg's route only.
+    again = joined if 'chapters' in extras else 0
     # Only when MKVToolNix is the joiner.
     if mkvtoolnix:
         # FFmpeg's append, which cannot take a re-compressed start or Opus pre-roll, appends the sections as they
@@ -194,19 +199,26 @@ def attempt_stages(sections, quicktime, mkvtoolnix, opus, fallback=True):
         stages.append(('appending the sections', retained + joined))
         # FFmpeg's append can be used as a fallback only in this case.
         if reachable and fallback:
-            # Fallback: FFmpeg's append would need every section plus the joined file twice over.
-            stages.append(('appending with FFmpeg, if MKVToolNix\'s result does not pass the checks', held + 2 * joined))
+            # Fallback: the sections, FFmpeg's copies of those it cannot read as they are, and the joined file.
+            stages.append(('appending with FFmpeg, if MKVToolNix\'s result does not pass the checks',
+                           held + unreadable + joined + again))
             # The larger of the two figures is what remains.
             after = max(after, held)
     else:
-        # FFmpeg's copy of every section and the joined file; then the joined file and its chapter rewrite.
-        stages.append(('appending the sections', held + 2 * joined))
+        # FFmpeg's copies, where it needs any, and the joined file; then the joined file's chapter rewrite.
+        stages.append(('appending the sections', held + unreadable + joined + again))
         # Only the sections remain.
         after = held
+    # Each section's own picture shape is written into a second copy of the joined file.
+    if 'shapes' in extras:
+        stages.append(('keeping each clip\'s picture shape', after + 2 * joined))
+    # 24-bit, 32-bit and float sound is stored as ALAC or FLAC in a second copy of the finished file (D-603).
+    if 'deep' in extras:
+        stages.append(('storing the sound as ALAC or FLAC', after + 2 * joined))
     # Only when the output is an MP4 or MOV file.
     if quicktime:
-        # The joined MKV, the export, and the export's rewrite into a web-optimised layout.
-        stages.append(('writing the MP4 or MOV file', after + 3 * joined))
+        # The joined MKV and the export. The export is not rewritten for web use here: the join's last step does that.
+        stages.append(('writing the MP4 or MOV file', after + 2 * joined))
         # Peak while the sound of that file is lined up.
         stages.append(('lining up the sound of the MP4 or MOV file', after + 2 * joined))
     # Hand the stages back.
@@ -215,7 +227,7 @@ def attempt_stages(sections, quicktime, mkvtoolnix, opus, fallback=True):
 
 # The need for a whole join. Inputs: attempts is a list of section lists (first the join as chosen, then fall-backs); other
 # arguments as in `attempt_stages`. Output: (bytes needed including PAD, name of the stage that needs them, size of the finished file).
-def estimate(attempts, quicktime, mkvtoolnix, opus, fallback=True):
+def estimate(attempts, quicktime, mkvtoolnix, opus, fallback=True, extras=()):
     """(bytes needed, the stage that needs them, the size of the finished file).
 
     attempts lists the sections of each attempt the join can make: as chosen, then with exact starts given up one
@@ -227,7 +239,7 @@ def estimate(attempts, quicktime, mkvtoolnix, opus, fallback=True):
     # Attempt 0 is the join as chosen; later ones are fall-backs.
     for number, sections in enumerate(attempts):
         # Each stage of this attempt.
-        for name, size in attempt_stages(sections, quicktime, mkvtoolnix, opus, fallback):
+        for name, size in attempt_stages(sections, quicktime, mkvtoolnix, opus, fallback, extras):
             # Fall-back attempts get a suffix so the message says the need arises only if the join is made again.
             found.append((size, name if not number else f'{name} (if the join has to be made again)'))
     # The largest peak wins: max with a key function compares only the byte figure.
