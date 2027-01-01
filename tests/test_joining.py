@@ -2562,6 +2562,24 @@ class GeneratedJoinTests(unittest.TestCase):
         # At most one source packet for each key picture was changed.
         self.assertLessEqual(sum(digest not in stored for digest in had), keyframes)
 
+    # The same through the way without prepared copies (D-638): every packet, messages included, is the source's own.
+    def test_messages_are_kept_with_no_prepared_copies(self):
+        clips = []
+        for number in range(2):
+            path = self.folder / f'plain-messages-{number}.mp4'
+            media.run(media.FFMPEG, '-v', 'error', '-y', '-f', 'lavfi', '-i',
+                      f'testsrc2=s=320x180:r=30:d=2,hue=h={number * 67}', '-vf',
+                      'setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709,format=yuv420p',
+                      '-c:v', 'libx265', '-tag:v', 'hvc1', '-x265-params',
+                      'log-level=none:keyint=30:min-keyint=30:scenecut=0:hrd=1:vbv-maxrate=2000:vbv-bufsize=2000',
+                      path)
+            clips.append(path)
+        output, text = self.join(clips, 'plain-messages.mp4')
+        self.assertNotIn('setup data inside the video', text)
+        coverage = worker.setup_coverage(output, 0)
+        self.assertEqual((coverage['vps'], coverage['sps'], coverage['pps']), (0, 0, 0))
+        self.assertEqual(self.stored_video(output), [digest for clip in clips for digest in self.stored_video(clip)])
+
     # Scenario: the filter that removes SEI is switched to one that keeps it. The join must be refused. A failure means copied messages could end up in the output.
     # Through the earlier way, with prepared copies, which the join still falls back to (D-638).
     @patch.object(worker, 'keeps_setup_as_is', lambda *arguments: False)
@@ -2617,6 +2635,27 @@ class GeneratedJoinTests(unittest.TestCase):
                 # None were added.
                 self.assertEqual((coverage['vps'], coverage['sps'], coverage['pps']), (0, 0, 0))
                 # The output's packets are exactly the sources', in order.
+                self.assertEqual(packets(output), [digest for clip in clips for digest in packets(clip)])
+
+    # The same through the way without prepared copies (D-638), in MP4 and MOV.
+    def test_hevc_without_sound_and_without_copies_keeps_the_sources_packets(self):
+        clips = []
+        for number in range(3):
+            path = self.folder / f'asis-{number}.mov'
+            media.run(media.FFMPEG, '-v', 'error', '-y', '-f', 'lavfi', '-i',
+                      f'testsrc2=s=320x180:r=30:d=2,hue=h={number * 67}', '-vf',
+                      'setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709,format=yuv420p',
+                      '-c:v', 'libx265', '-tag:v', 'hvc1', '-x265-params',
+                      'log-level=none:keyint=30:min-keyint=30:scenecut=0:info=0', path)
+            clips.append(path)
+
+        def packets(path):
+            return [p['data_hash'] for p in worker.mp4_edits._packets(worker.tool('ffprobe'), path, True)]
+
+        for extension in ('.mp4', '.mov'):
+            with self.subTest(extension=extension):
+                output, text = self.join(clips, f'asis{extension}')
+                self.assertNotIn('setup data inside the video', text)
                 self.assertEqual(packets(output), [digest for clip in clips for digest in packets(clip)])
 
     # Scenario: after a good Matroska join, the last end-padding value is halved in the file. The verifier must refuse it. A failure means a changed padding is not noticed.

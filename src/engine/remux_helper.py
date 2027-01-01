@@ -7839,7 +7839,8 @@ def reencode_report(source, original, target, size, report):
 # check what the Dolby Vision rewrite would check (the track is in the output, the change is allowed, the free space for staging) and,
 # when one would stop the job, remove the request and say so in the Run Log. Input: the source, destination and probe, the planned
 # streams, the requests (changed in place), the analysis dict (filled in here when it was needed) and `report`. Output: none.
-def drop_level5_that_cannot_run(source, destination, before, planned, hdr_conversions, hdr_analysis, report):
+def drop_level5_that_cannot_run(source, destination, before, planned, hdr_conversions, hdr_analysis, report,
+                                staged_source=False):
     # Requests that are only Level 5.
     only = [i for i, ops in hdr_conversions.items() if ops.get('level5') and not (
         ops['generate'] or ops['strip_dolby_vision'] or ops['strip_hdr10plus'] or ops.get('to81') or ops.get('add_plus'))]
@@ -7850,7 +7851,7 @@ def drop_level5_that_cannot_run(source, destination, before, planned, hdr_conver
     # Not enough room for the staging copies a rewrite makes ((requests + 2) times the source).
     try:
         # The free space beside the destination.
-        short = not free_space.check(destination.parent, join_space.rounded_need((len(hdr_conversions) + 2) * source.stat().st_size),
+        short = not free_space.check(destination.parent, hdr_room_need(source, len(hdr_conversions), staged_source),
                                      clear=False)[0]
     # Cannot be measured: leave the later check to decide.
     except OSError:
@@ -7906,6 +7907,12 @@ def drop_level5_that_cannot_run(source, destination, before, planned, hdr_conver
             report(f'Dolby Vision Level 5 was not added: {why}')
             # Gone.
             del hdr_conversions[index]
+
+
+def hdr_room_need(source, conversions, staged_source=False):
+    needed = (conversions + 2) * source.stat().st_size
+    # A file already cut by this job is part-way through it, where figures are never rounded up (D-637).
+    return needed if staged_source else join_space.rounded_need(needed)
 
 
 def remux(*arguments, **named):
@@ -7984,7 +7991,7 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
           cea_companions=False, mkv_subtitle_codec=None, flac_tracks=None, track_order=None,
           alac_replacements=None, matrix_tracks=None, bitmap_crop=None, positioned_ass=None, lyrics=None, exclude_subtitles=False, update_progress=None, bitmap_ocr_results=None, sort_tracks=False, singalong_text=None,
           confirm_text_sidecars=None, confirm_standard_placement=None,
-          hdr_conversions=None, report_statistics=None, apple_hevc=False, remove_added_setup=False,
+          hdr_conversions=None, report_statistics=None, apple_hevc=False, remove_added_setup=False, staged_source=False,
           remove_added_sei=False, sound_placed_later=False, stream_hdr=None, speaker_fallback=None,
           edited_chapters=None, replace_stereo_hints=False, stereoscopic=None, package_follows=False,
           audio_reencode=None, iamf_in_movie=None, make_chapter_pictures=True, picture_source=None,
@@ -8584,7 +8591,8 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
             del hdr_conversions[index]
     # Level 5 was added by a Setting, not asked for by itself (D-466): when its own checks or the room for staging would stop the job,
     # leave it out and carry on with the plain remux.
-    drop_level5_that_cannot_run(source, destination, before, planned, hdr_conversions, hdr_analysis, report)
+    drop_level5_that_cannot_run(source, destination, before, planned, hdr_conversions, hdr_analysis, report,
+                                staged_source)
     # If any HDR conversion is wanted.
     if hdr_conversions:
         # Analyse the source's HDR video (kept when the check above already did it).
@@ -8604,7 +8612,7 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
             # Refuse: captions embedded in MKV cannot be combined with HDR conversion yet.
             raise ValueError('Embedded MKV CEA cannot be combined with HDR conversion yet.')
         # Staging needs about (conversions + 2) times the source size.
-        needed_space = join_space.rounded_need((len(hdr_conversions) + 2) * source.stat().st_size)
+        needed_space = hdr_room_need(source, len(hdr_conversions), staged_source)
         # Check free space beside the destination.
         if not free_space.check(destination.parent, needed_space)[0]:
             # Refuse and say how much.
@@ -25959,6 +25967,7 @@ def run_native_job(job, batch=False, nested=False):
             statistics(stage_name)
             # The main remux: audio actions, approved changes, lossless and subtitle options, HDR conversions and progress callbacks. Returns a message.
             message = remux(source, target, progress, aac_actions=audio, approved_audio_changes=approved,
+                            staged_source=bool(cut),
                             alac_tracks=lossless.get('alac'), flac_tracks=lossless.get('flac'),
                             auto_titles=job['titles'], pgs_sidecars=bool(quicktime and include and bitmap),
                             reviewed_subtitles=drafts, subtitle_positions=positions, cea_companions=cea,
@@ -36545,6 +36554,7 @@ def verify_join_output(sources, output, movies, baseline, scratch, restore_chapt
     # Rewrite when allowed and the chapters are missing or wrong (or always, with 2).
     if restore_chapters and expected and (restore_chapters == 2 or not matches):
         # Rewriting is a second FFmpeg pass over the whole file, so say why a wait follows.
+        require_room(Path(output).parent, file_bytes(output), 'writing the chapters')
         progress('Copying chapter names and shifting chapter times to the joined timeline…')
         # Write the planned chapters over the joined file's own, with names and times moved to the joined timeline.
         restore_join_chapters(output, expected)
@@ -38114,18 +38124,46 @@ def keyframes_lack_setup(source, video):
         return True
 
 
-# Whether some keyframe in a clip's first ten seconds carries any setup data of its own (VPS, SPS or PPS). Where it
+# Whether some picture in a clip's first ten seconds carries any setup data of its own (VPS, SPS or PPS). Where it
 # cannot be told, yes is assumed.
 def keyframes_carry_setup(source, video):
     try:
         units = '|'.join(map(str, HEVC_SETUP_UNITS))
         text = run(tool('ffmpeg'), '-v', 'error', '-nostdin', '-t', '10', '-i', str(source), '-map',
-                   f'0:{video["index"]}', '-c', 'copy', '-bsf:v', f'noise=drop=not(key),filter_units=pass_types={units}',
+                   f'0:{video["index"]}', '-c', 'copy', '-bsf:v', f'filter_units=pass_types={units}',
                    '-f', 'framehash', '-hash', 'md5', '-')
         return any(line and not line.startswith('#') for line in text.splitlines())
     except (OSError, RuntimeError, ValueError, subprocess.SubprocessError):
         LOG.warning('Where the setup data of a clip is could not be read.', exc_info=True)
         return True
+
+
+# How many of a HEVC part's pictures carry setup data (VPS, SPS or PPS): the keyframe count, the keyframes that carry any,
+# and all the pictures that carry any. One read of the whole file.
+def setup_places(path, video_index):
+    units = '|'.join(map(str, HEVC_SETUP_UNITS))
+    found = filtered_views(path, video_index, [(True, '', FRAMEHASH), (True, f'filter_units=pass_types={units}', FRAMEHASH),
+                                              (False, f'filter_units=pass_types={units}', FRAMEHASH)])
+    return tuple(len(framehash_column(output.decode())) for output in found)
+
+
+# Whether FFmpeg's append could show broken pictures here: a part carries setup data before a picture that is not a
+# keyframe, which stays in force into a later part that does not state its own in every keyframe. The packet check decodes
+# nothing, so it would pass. Only the way with prepared copies resets it. Where it cannot be told, yes.
+def ffmpeg_would_mix_setup(parts, movies):
+    videos = [next((track for track in movie['streams'] if is_motion_video(track)), None) for movie in movies]
+    if len(parts) < 2 or any(video is None or video.get('codec_name') != 'hevc' for video in videos):
+        return False
+    try:
+        for number, (part, video) in enumerate(zip(parts[:-1], videos)):
+            _, keyframes_with, all_with = setup_places(part, video['index'])
+            if all_with > keyframes_with:
+                return not all(setup_is_complete(setup_coverage(later, other['index']))
+                               for later, other in zip(parts[number + 1:], videos[number + 1:]))
+    except (OSError, RuntimeError, ValueError, subprocess.SubprocessError):
+        LOG.warning('Where the setup data of a clip is could not be read.', exc_info=True)
+        return True
+    return False
 
 
 # Whether this MKVToolNix can be told to leave HEVC setup data where each clip states it. Asked once for each program.
@@ -38153,7 +38191,7 @@ def one_setup(movies):
 
 
 # Whether MKVToolNix can append these parts as they are, with no copy that puts setup data into their keyframes (#808):
-# it can be told to keep the setup data as stated, every part states the same one, and no keyframe carries any.
+# it can be told to keep the setup data as stated, every part states the same one, and no picture carries any.
 def plain_setup_join(parts, movies, mkvmerge, methods):
     if SHAPE_JOIN or any(method in EXACT_METHODS for method in methods) or not keeps_setup_as_is(mkvmerge) \
             or one_setup(movies) is None:
@@ -38163,8 +38201,9 @@ def plain_setup_join(parts, movies, mkvmerge, methods):
             video = next(track for track in movie['streams'] if is_motion_video(track))
             job_progress.step(('look', number), f'Reading section {number + 1} of {len(parts)} to see what it needs',
                               'read', file_bytes(part))
-            coverage = setup_coverage_and_sei(part, video['index'])[0]
-            if not coverage or not coverage.get('keyframes') or coverage['vps'] or coverage['sps'] or coverage['pps']:
+            # Any picture, not only keyframes: setup data before another picture stays in force into the next clip.
+            keyframes, _, carrying = setup_places(part, video['index'])
+            if not keyframes or carrying:
                 return False
     except (OSError, RuntimeError, ValueError, subprocess.SubprocessError):
         LOG.warning('Where the setup data of a clip is could not be read.', exc_info=True)
@@ -38453,11 +38492,17 @@ def require_room(folder, more, doing, before_start=False):
     fits, found = free_space.check(folder, more)
     # The drive has less free space than the stage needs.
     if not fits:
+        short = (f'Not enough free space left on {join_space.volume_name(folder)} for {doing}: about '
+                 f'{join_space.gigabytes(more)} more is needed and {free_space.said(found)}.')
         # Stop with a plain message that says what is needed and what is free, and that nothing was changed.
-        raise NoRoom(f'Not enough free space left on {join_space.volume_name(folder)} for {doing}: about '
-                     f'{join_space.gigabytes(more)} more is needed and {free_space.said(found)}. '
+        error = NoRoom(f'{short} '
                      'The join stopped, and its unfinished files were removed. Your files are unchanged. Free some '
                      'space, or choose another drive under Save to, then join again.')
+        # Used where the join carries on another way, so the log does not say it stopped.
+        error.short = short
+        # Only lack of room for MKVToolNix's working copies leaves room enough for another way.
+        error.preparing = doing.startswith('preparing section')
+        raise error
 
 
 # Refuse a clip that a join could not carry because of what its first pictures need. A first clip may begin with
@@ -40350,6 +40395,8 @@ def build_join(sources, movies, trims, methods, attempt_folder, plan, early):
     tools = matroska_chapter_tools() if extension == '.mkv' and not layered \
         and any(movie.get('chapters') for movie in movies) else None
     trial = None
+    # True once FFmpeg's append has been started.
+    ffmpeg_tried = False
     # Decided once: whether MKVToolNix takes the parts as they are, with no copies made for their setup data (#808).
     plain = (bool(mkvmerge) and not reordered and not plan.get('no_plain')
              and plain_setup_join(staged, movies, mkvmerge, methods))
@@ -40539,11 +40586,26 @@ def build_join(sources, movies, trims, methods, attempt_folder, plan, early):
                             # Prepared copies and the joined file can both be there at once. Exact, never rounded (D-637).
                             require_room(attempt_folder, 2 * file_bytes(*staged), 'joining from prepared copies')
                         except NoRoom as short:
-                            progress(f'{short} So the earlier way with MKVToolNix is left out, and FFmpeg stream copy is '
+                            progress(f'{getattr(short, "short", short)} So the earlier way with MKVToolNix is left out, and FFmpeg stream copy is '
                                      'tried.')
                         else:
                             progress('It is tried again the earlier way, with prepared copies.')
                             continue
+                # No room for MKVToolNix's working copies: FFmpeg's append needs none, so it is tried where it can be. No
+                # room for the joined file itself stops the join, as FFmpeg would need as much.
+                except NoRoom as short:
+                    if ffmpeg_tried or not getattr(short, 'preparing', False) \
+                            or not ffmpeg_join_reachable(methods, movies):
+                        raise
+                    progress(f'{getattr(short, "short", short)} MKVToolNix is left out, and FFmpeg stream copy is tried.')
+                    output.unlink(missing_ok=True)
+                    for left in set(attempt_folder.iterdir()) - kept:
+                        if left.is_dir() and not left.is_symlink():
+                            shutil.rmtree(left, ignore_errors=True)
+                        else:
+                            left.unlink(missing_ok=True)
+                    facts.clear()
+                    chapters_written, passthrough, failure = False, False, short
                 except CannotJoin:
                     # Re-raise it unchanged.
                     raise
@@ -40623,13 +40685,21 @@ def build_join(sources, movies, trims, methods, attempt_folder, plan, early):
                     except ExactJoinFailed as refused:
                         # What went wrong with MKVToolNix, where it was tried, is the reason worth giving.
                         raise refused from failure
+                    # FFmpeg does not reset setup data from one clip to the next.
+                    if ffmpeg_would_mix_setup(staged, movies):
+                        unsafe = ('FFmpeg cannot join these clips safely: one holds video setup data partway through, which '
+                                  'would carry into the clip after it and break its pictures.')
+                        if trial:
+                            progress(f'{unsafe} So MKVToolNix is tried on the whole sections.')
+                            trial = None
+                            continue
+                        reason = f' ({getattr(failure, "short", failure)})' if failure else ''
+                        raise CannotJoin(f'{unsafe} MKVToolNix could not make the join either'
+                                         f'{reason}. '
+                                         'Nothing was joined, and your files are unchanged.') from failure
+                    ffmpeg_tried = True
                     # FFmpeg appends the sections as they were before MKVToolNix's copies, which can now go.
                     release_append_copies(attempt_folder, [*sources, *staged])
-                    # Tell the progress display that FFmpeg's append has begun.
-                    job_progress.step(('ffmpeg', 0), 'Appending the sections with FFmpeg', 'write', file_bytes(*staged),
-                                      watch=attempt_folder)
-                    # Tell the user which tool is appending.
-                    progress('Appending with FFmpeg stream copy…')
                     # Append with FFmpeg's stream copy (no mkvmerge, no re-encoding).
                     # Parts that FFmpeg wrote are read as they are; should the check then refuse the result, the join is made
                     # once more from prepared copies, as before.
@@ -40642,6 +40712,11 @@ def build_join(sources, movies, trims, methods, attempt_folder, plan, early):
                               if len(staged) > 1 and not (direct and concat_can_read(part, movie, output.parent))]
                     require_room(attempt_folder, file_bytes(*staged) + file_bytes(*copied),
                                  'appending the sections with FFmpeg')
+                    # Tell the progress display that FFmpeg's append has begun.
+                    job_progress.step(('ffmpeg', 0), 'Appending the sections with FFmpeg', 'write', file_bytes(*staged),
+                                      watch=attempt_folder)
+                    # Tell the user which tool is appending.
+                    progress('Appending with FFmpeg stream copy…')
                     while True:
                         try:
                             append_join_clips(staged, output, None, movies, recorded,
@@ -40687,7 +40762,7 @@ def build_join(sources, movies, trims, methods, attempt_folder, plan, early):
                 except NoRoom as short:
                     if not trial:
                         raise
-                    progress(f'{short} MKVToolNix, which needs less room, is tried on the whole sections first.')
+                    progress(f'{getattr(short, "short", short)} MKVToolNix, which needs less room, is tried on the whole sections first.')
                     output.unlink(missing_ok=True)
                     facts.clear()
                     chapters_written, trial = False, None
@@ -41252,8 +41327,11 @@ def run_join_job(job, nested=False, staged=False, batch=False):
                 forecast_reordered(original_movies, sources, layout),
                 converting=join_converting_clips(original_movies, layout, whole_answer, track_answers))
             # Rounded up to the next 5 GB, as a buffer (D-636).
-            needed = join_space.rounded_need(needed)
-            keyframes = None if keyframes is None else join_space.rounded_need(keyframes)
+            # Not inside another job, where pieces are already staged: a rounded figure there could stop it part-way (D-637).
+            before_start = not (nested or staged)
+            if before_start:
+                needed = join_space.rounded_need(needed)
+                keyframes = None if keyframes is None else join_space.rounded_need(keyframes)
             # Free bytes on the volume holding the scratch folder.
             fits, found = free_space.check(scratch, needed)
             # Text that reports the estimate against the free space.
@@ -41265,8 +41343,9 @@ def run_join_job(job, nested=False, staged=False, batch=False):
                     sources, original_movies, trims, methods, choices, extension, layout, reference,
                     forecast_reordered(original_movies, sources, layout),
                     converting=join_converting_clips(original_movies, layout, whole_answer, track_answers), usual=True)
-                usual = join_space.rounded_need(usual)
-                keyframes_usual = None if keyframes_usual is None else join_space.rounded_need(keyframes_usual)
+                if before_start:
+                    usual = join_space.rounded_need(usual)
+                    keyframes_usual = None if keyframes_usual is None else join_space.rounded_need(keyframes_usual)
                 fits, found = free_space.check(scratch, usual)
                 if fits:
                     said = join_space.report_usual(usual, needed, finished_size, found.free, destination.parent, found.expected)

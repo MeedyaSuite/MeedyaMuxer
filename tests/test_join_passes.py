@@ -8,7 +8,10 @@
 # hashlib is not needed here; io and contextlib capture what a join prints.
 import contextlib
 from fractions import Fraction
+import inspect
 import io
+import re
+import subprocess
 from pathlib import Path
 import shutil
 import sys
@@ -320,6 +323,102 @@ def video_bytes(path):
     return text.split()
 
 
+# A copy of a clip whose picture setup data is stated once more before one picture that is not a keyframe, which is
+# where it stays in force into whatever clip follows (#808). bframes=0 keeps the pictures' order and stored order one.
+def with_setup_part_way(clip, folder):
+    folder.mkdir()
+    raw = subprocess.run([FFMPEG, '-v', 'error', '-nostdin', '-i', str(clip), '-map', '0:0', '-c', 'copy', '-bsf:v',
+                          'hevc_mp4toannexb', '-f', 'hevc', 'pipe:1'], check=True, capture_output=True).stdout
+    units = [unit for unit in re.split(b'\0\0\0?\x01', raw) if unit]
+    kind = lambda unit: (unit[0] >> 1) & 0x3f
+    picture = next(unit for unit in units if kind(unit) == 34)
+    later = [place for place, unit in enumerate(units) if kind(unit) in (0, 1)][5]
+    # One byte longer than the keyframes' own (decoders ignore it), so that theirs can be told apart below.
+    units.insert(later, picture + b'\x80')
+    stream = folder / 'part-way.hevc'
+    stream.write_bytes(b''.join(b'\0\0\0\x01' + unit for unit in units))
+    out = folder / clip.name
+    media.run(FFMPEG, '-v', 'error', '-nostdin', '-y', '-r', '25', '-i', stream, '-c', 'copy', '-bsf:v',
+              'setts=ts=N/25/TB', out)
+    # The keyframes' own setup units are turned into filler, in the pictures only (the file header writes their lengths
+    # another way), so the one before the later picture is the only setup data left inside the video.
+    data = out.read_bytes()
+    for unit in {unit for unit in units if kind(unit) in (32, 33, 34) and not unit.endswith(b'\x80')}:
+        length = len(unit).to_bytes(4, 'big')
+        data = data.replace(length + unit, length + bytes([38 << 1, unit[1]]) + unit[2:])
+    out.write_bytes(data)
+    return out
+
+
+@unittest.skipUnless(READY, 'needs FFmpeg with x265 and MKVToolNix')
+class SetupPartWayTests(unittest.TestCase):
+    """Setup data before a picture that is not a keyframe would carry into the next clip, where no check decodes it."""
+
+    def setUp(self):
+        held = tempfile.TemporaryDirectory()
+        self.addCleanup(held.cleanup)
+        self.folder = Path(held.name).resolve()
+        self.plain = [make_hevc(self.folder / f'{n}.mkv', n, sound=False, extra=':bframes=0') for n in range(2)]
+        self.part_way = with_setup_part_way(self.plain[0], self.folder / 'mixed')
+
+    def movies(self, clips):
+        return [worker.join_probe(clip) for clip in clips]
+
+    def mixes(self, clips):
+        return worker.ffmpeg_would_mix_setup(clips, self.movies(clips))
+
+    def test_such_a_clip_is_never_appended_as_it_is(self):
+        mkvmerge = worker.mkv_tool_path('mkvmerge')
+        self.assertTrue(worker.plain_setup_join(self.plain, self.movies(self.plain), mkvmerge, []))
+        # The same clip twice, so that both state one setup: only the pictures tell them apart. No keyframe carries any.
+        pair = [self.part_way, self.part_way]
+        self.assertFalse(worker.keyframes_lack_setup(self.part_way, {'index': 0, 'codec_name': 'hevc'}) is False)
+        self.assertEqual(worker.setup_coverage(self.part_way, 0)['pps'], 0)
+        self.assertFalse(worker.plain_setup_join(pair, self.movies(pair), mkvmerge, []))
+
+    def test_ffmpegs_append_is_refused_only_where_the_setup_would_carry_on(self):
+        self.assertTrue(self.mixes([self.part_way, self.plain[1]]))
+        # Nothing follows it, or what follows states its own setup in every keyframe.
+        self.assertFalse(self.mixes([self.plain[1], self.part_way]))
+        # A later clip whose keyframes do not state theirs is still at risk.
+        self.assertTrue(self.mixes([self.part_way, self.part_way]))
+        self.assertFalse(self.mixes(self.plain))
+
+    def test_the_join_refuses_ffmpeg_and_publishes_nothing(self):
+        out, printed = self.folder / 'out.mkv', io.StringIO()
+        with ffmpeg_route(), patch.object(worker, 'ffmpeg_would_mix_setup', lambda *arguments: True), \
+                contextlib.redirect_stdout(printed), contextlib.redirect_stderr(printed), self.assertRaises(SystemExit):
+            worker.run_join_job({'sources': [str(path) for path in self.plain], 'destination': str(out)})
+        self.assertIn('FFmpeg cannot join these clips safely', printed.getvalue())
+        self.assertFalse(out.exists())
+
+
+class RoomDecisionTests(unittest.TestCase):
+    # A join inside another job works on pieces already staged, so its figure is not rounded up (D-637).
+    def test_a_nested_join_is_not_rounded_up(self):
+        with tempfile.TemporaryDirectory() as held:
+            folder = Path(held).resolve()
+            clips = [make_hevc(folder / f'{n}.mkv', n, seconds=2, sound=False) for n in range(2)]
+            asked = []
+            with patch.object(worker.join_space, 'rounded_need', lambda size: asked.append(size) or size), \
+                    contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                worker.run_join_job({'sources': [str(path) for path in clips], 'destination': str(folder / 'o.mkv')},
+                                    nested=True)
+            self.assertEqual(asked, [])
+
+    def test_rewriting_chapters_asks_for_room_first(self):
+        source = inspect.getsource(worker.verify_join_output)
+        self.assertLess(source.index("'writing the chapters'"), source.index('restore_join_chapters(output, expected)'))
+
+    def test_a_figure_for_a_file_already_cut_is_not_rounded_up(self):
+        with tempfile.TemporaryDirectory() as held:
+            source = Path(held) / 'a'
+            with source.open('wb') as stream:
+                stream.truncate(2_100_000_000)
+            self.assertEqual(worker.hdr_room_need(source, 1, True), 6_300_000_000)
+            self.assertEqual(worker.hdr_room_need(source, 1), 10_000_000_000)
+
+
 @unittest.skipUnless(READY, 'needs FFmpeg with x265 and MKVToolNix')
 class PlainSetupTests(unittest.TestCase):
     """HEVC clips stating one setup are appended by MKVToolNix as they are, with no prepared copies (#808)."""
@@ -424,6 +523,22 @@ class PlainSetupTests(unittest.TestCase):
         self.assertIn('the earlier way with MKVToolNix is left out', printed)
         self.assertNotIn('now carry their setup data', printed)
         self.assertIn('Joined by FFmpeg stream copy.', printed)
+
+    def test_no_room_for_mkvtoolnix_copies_still_joins_by_ffmpeg(self):
+        real = worker.require_room
+
+        def room(folder, more, doing, *arguments, **named):
+            if doing.startswith('preparing section'):
+                error = worker.NoRoom('Not enough room.')
+                error.preparing = True
+                raise error
+            return real(folder, more, doing, *arguments, **named)
+
+        _, _, printed = self.join(patches=[patch.object(worker, 'keeps_setup_as_is', lambda *a: False),
+                                           patch.object(worker, 'require_room', room)])
+        self.assertIn('MKVToolNix is left out, and FFmpeg stream copy is tried.', printed)
+        self.assertNotIn('The join stopped', printed)
+        self.assertIn('Appending with FFmpeg stream copy', printed)
 
     def test_when_both_mkvtoolnix_ways_fail_ffmpeg_joins(self):
         _, _, printed = self.join(patches=[self.failing_append(both=True)])
@@ -760,6 +875,7 @@ class ProgressWordsTests(JoinCase):
     def test_estimate_warning_and_the_step_before_the_first_read(self):
         order = []
         real_step, real_look = worker.job_progress.step, worker.setup_coverage_and_sei
+        real_places = worker.setup_places
 
         def step(key, *args, **named):
             order.append(key)
@@ -769,7 +885,13 @@ class ProgressWordsTests(JoinCase):
             order.append('read')
             return real_look(*args)
 
+        # The read of the way without prepared copies (#808).
+        def places(*args):
+            order.append('read')
+            return real_places(*args)
+
         out, printed, worked = self.join('words.mkv', [
+            patch.object(worker, 'setup_places', places),
             patch.object(worker, 'time_machine_running', lambda: True),
             patch.object(worker.job_progress, 'step', step),
             patch.object(worker, 'setup_coverage_and_sei', look)])
