@@ -3,7 +3,7 @@
 Updated 1 January 2027.
 
 ## Now
-- Version 0.38.0, **internal test build 121** (from `c8de7903`): made, notarised, not published. Its third and last review **did not pass** (#811): with unusual video setup data it can refuse joins that were right before, and in one rarer case report a join with wrong pictures as good. Waiting on the owner for how to proceed.
+- Version 0.38.0, **internal test build 121** (from `c8de7903`): made, notarised, not published. Its third and last review **did not pass** (#811): with unusual video setup data it can refuse joins that were right before, and in one rarer case report a join with wrong pictures as good. The owner chose a narrow fix (D-643); it is on `wip`, **not reviewed**, and not yet in a build.
 - All work is on branch `wip`. Main AI tool: Claude Code. Next build number: 122.
 - Apps are in the main checkout's `build/test/` (older ones in its `build<N>/` folders). Check joins after each join point by watching them. The private Plus FFmpeg folder is `build/tool-builds/plus-ffmpeg-full`.
 - Builds 118 to 120: corrected and rounded space figures (D-635 to D-639), joins without needless copies (D-638), a sound-only failure goes straight to FFmpeg (D-640). Full test suite last run at `336458a0` (build 117's code), not since. Open: #808, #809, #810, #811.
@@ -23,7 +23,7 @@ Updated 1 January 2027.
 
 ## Next
 1. Sidecar file names (D-616) and saving all sing-along files (D-617, #768): built and pushed; review faults fixed (D-619, D-620), then D-621 (the owner: never touch existing pictures without a lookup), which had a focused review with nothing serious. Not tried in Plex, Jellyfin, Emby, Kodi or Infuse (#778). Smaller items: #776, #777, #781, #782. Possible faults still to check: #783 to #786.
-2. Act on what trying build 121 shows. Open from this work: #794, #795, #796, #797, #798, #799, #800, #801.
+2. Make build 122 from the narrow fix for #811 and have that fix checked once. Then act on what trying it shows. Open from this work: #794, #795, #796, #797, #798, #799, #800, #801.
 3. Codex review, starting with joins and uncompressed sound (D-560 to D-592), then the file layout and repair (D-594 to D-610).
 4. EIDR (D-623 to D-628, #788) and the `.nfo` switch (D-622, #787): built and pushed. The old-title setting (D-627, D-628) is not yet reviewed; this is the last review round allowed for EIDR. Not seen on screen, not in build 115. The shared tag names are on a branch in MeedyaSuite-specs, not merged.
 5. #765: the workflow that copies updates from `main` to the other branches does not start.
@@ -33,7 +33,7 @@ Updated 1 January 2027.
 - GitHub's private reporting, secret scanning, push protection and branch protection are all off (#773). `SECURITY.md` has no private route that works: the organisation profile shows no email address. (The owner decided on 30 December to keep the repository public.)
 - Which licence the project has (#774).
 - Button questions (#770), the stray file and old branches (#771), the shared rules folder (#772).
-- How to proceed on #811, then try the newest build.
+- Try the newest build.
 - The shared side-file standard: seven questions in MeedyaSuite-specs pull request 20, then merging it. Muxer differs from the agreed safe file writing standard until they are answered. HDR burn-in rules are specs issue 19.
 
 ## Where things are
