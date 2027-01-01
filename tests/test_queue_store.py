@@ -59,6 +59,9 @@ class AppUsesTheSavedQueue(unittest.TestCase):
         self.assertIn('savedQueueBlocked = true', restore)
         self.assertIn('failedJobShelf.keep(job, forRow: row.id)', restore)
 
+    def test_a_queued_run_gives_an_older_job_the_plain_mix(self):
+        self.assertIn('frozen: OlderQueue.settings(job.frozenSettings, live: Self.settingsEnvironment())', APP)
+
     def test_only_the_first_copy_uses_the_file(self):
         self.assertIn('ThisCopy.number == 1', APP)
 

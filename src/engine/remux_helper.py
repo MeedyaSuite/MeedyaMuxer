@@ -25134,7 +25134,7 @@ def declare_picture_shape(path, shape, report):
     # The working folder is a listed kind (job_control.KINDS), so a copy left by a stopped or crashed job can be found.
     with job_control.staging('.meedya-shape-', path.parent) as folder:
         # A name other than the file's own: the chapter and tag files written here are named after the file they describe.
-        revised = Path(folder) / ('declared.mkv' if path.name != 'declared.mkv' else 'stated.mkv')
+        revised = Path(folder) / ('declared.mkv' if path.name.casefold() != 'declared.mkv' else 'stated.mkv')
         run(tool('ffmpeg'), '-v', 'error', '-nostdin', '-n', '-i', str(path), '-map', '0', '-copy_unknown', '-c', 'copy',
             '-map_metadata', '0', '-map_chapters', '0', '-avoid_negative_ts', 'disabled', '-bsf:v:0',
             f'mpeg2_metadata=display_aspect_ratio={shape.replace(":", "/")}', '-aspect:v:0', shape, str(revised))
@@ -25165,8 +25165,6 @@ def declare_picture_shape(path, shape, report):
 def run_native_job(job, batch=False, nested=False):
     # A job that is a step inside another job (a disc save made as MP4 or MOV, D-547) writes to that job's log, keeps that job's
     # approvals and watched file as they were, and puts its progress into the last part of the bar.
-    # How this job's downmixes are made (#793); a word that is not a choice is refused before anything is written.
-    use_downmix_style(job.get('downmix_style'))
     outer = dict(detail_approval, accepted=set(detail_approval['accepted'])) if nested else None
     outer_watch = job_control.watched() if nested else None
     if nested:
@@ -25202,6 +25200,8 @@ def run_native_job(job, batch=False, nested=False):
     job_started = time.monotonic()
     # try: all job steps; failures are reported below.
     try:
+        # How this job's downmixes are made (#793); a word that is not a choice is refused before anything is written.
+        use_downmix_style(job.get('downmix_style'))
         # Source path made absolute but not resolved (so a symlink is not followed).
         source = Path(job['source']).absolute()
         # Destination path fully resolved.
@@ -29807,6 +29807,9 @@ def is_mix(mode):
 # The speaker answer a join job states: 'keep' when it states none. Raises ValueError for a word that is not an answer.
 def join_speaker_mode(job):
     mode = job.get('speakers') or 'keep'
+    # A job queued before the surround mix existed meant the plain mix by "mix"; the app says so for those jobs (#793).
+    if mode == 'mix' and os.environ.get('MEEDYA_DOWNMIX_BEFORE_CHOICE') == '1':
+        mode = 'mix-plain'
     if mode not in JOIN_SPEAKER_MODES:
         raise ValueError('The saved join names a speaker choice this version does not know. Check it again.')
     return mode
@@ -32219,8 +32222,12 @@ def join_true_marks(settings, track, target, mode, whole_track):
     if target.get('channels') == 2:
         if not (whole_track and found.get('dsur_mode') == 2):
             found.pop('dsur_mode', None)
-    elif join_fold_kind(track, target, mode) == 'ex' and found.get('dsurex_mode') == 2 and not whole_track:
-        found.pop('dsurex_mode')
+    elif found.get('dsurex_mode') == 2:
+        if not whole_track:
+            found.pop('dsurex_mode')
+    elif found.get('dsurex_mode') != 3 and join_fold_kind(track, target, mode) == 'ex':
+        # A matched "not Surround EX" must not be claimed for back surrounds folded into the surround pair.
+        found.pop('dsurex_mode', None)
     return found
 
 
@@ -32244,7 +32251,14 @@ def join_dolby_plan(reference_path, reference, track, codec, layout, sample_rate
     wanted = reencode.carried(found, codec) if found else {}
     # A converted clip only claims a surround mark that is true for the whole track (not for made-up silence, which has no source).
     if source is not None:
+        marked = wanted
         wanted = join_true_marks(wanted, track, reference, speakers, bool(reference.get('join_whole_mark')))
+        # A clip's own true Surround EX mark is never dropped in silence: it cannot be written for part of a track (D-631),
+        # and losing it is not something a person can agree to (D-486).
+        if marked.get('dsurex_mode') == 2 and 'dsurex_mode' not in wanted and track.get('channels') == reference.get('channels') \
+                and join_track_settings(source, track).get('dsurex_mode') == 2:
+            raise ValueError('A Surround EX mark is only written when the whole track has it, and converting this clip would '
+                             'lose its own mark. Choose another format to match.')
     # The names the encoder refuses for these speakers, found with a tenth of a second of silence.
     refused = reencode.refused_settings(tool('ffmpeg'), codec, JOIN_DOLBY_BIT_RATES[codec] // 1000, layout,
                                         int(sample_rate), wanted)

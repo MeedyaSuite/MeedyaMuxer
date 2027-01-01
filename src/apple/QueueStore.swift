@@ -396,3 +396,20 @@ enum QueueRestore {
         return nil
     }
 }
+
+/// Jobs queued by a build from before the surround mix (#793): they keep the plain mix they were queued with.
+enum OlderQueue {
+    /// The settings a queued job runs with. A job that froze no downmix choice is older than the choice: it gets the plain mix,
+    /// and a mark that makes the worker read its saved "mix" speaker answer as the plain mix too.
+    /// - Parameters:
+    ///   - frozen: the settings the job froze when it was added; nil for the oldest jobs.
+    ///   - live: the settings in force now, used when the job froze none.
+    static func settings(_ frozen: [String: String]?, live: [String: String]) -> [String: String] {
+        var environment = frozen ?? live
+        if frozen?["MEEDYA_DOWNMIX_STYLE"] == nil {
+            environment["MEEDYA_DOWNMIX_STYLE"] = "plain"
+            environment["MEEDYA_DOWNMIX_BEFORE_CHOICE"] = "1"
+        }
+        return environment
+    }
+}

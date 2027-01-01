@@ -55,8 +55,8 @@ def _sum(terms):
 
 
 def fold_filter(old, new):
-    """The FFmpeg filter text that makes the surround fold from `old` into `new`. It is scaled so that full-scale sound in
-    every speaker cannot go over full scale. Raises ValueError when fold_kind has no fold for the pair."""
+    """The FFmpeg filter text that makes the surround fold from `old` into `new`. It is scaled so that steady full-scale tones in
+    every speaker stay within full scale; very loud, heavily limited sound can still peak over it after the phase shift. Raises ValueError when fold_kind has no fold for the pair."""
     kind = fold_kind(old, new)
     if kind is None:
         raise ValueError(f'There is no surround fold from {old} to {new}.')

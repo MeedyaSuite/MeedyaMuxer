@@ -266,6 +266,16 @@ struct QueueStoreCheck {
         do { try blocked.save(waiting: [], running: nil) } catch { threw = true }
         check(threw, "an impossible folder throws")
 
+        // A job queued before the surround mix existed keeps the plain mix it was queued with (#793).
+        let live = ["MEEDYA_DOWNMIX_STYLE": "surround", "OTHER": "live"]
+        let older = OlderQueue.settings(["OTHER": "frozen"], live: live)
+        check(older["MEEDYA_DOWNMIX_STYLE"] == "plain" && older["MEEDYA_DOWNMIX_BEFORE_CHOICE"] == "1" && older["OTHER"] == "frozen",
+              "an older job's frozen settings get the plain mix")
+        let oldest = OlderQueue.settings(nil, live: live)
+        check(oldest["MEEDYA_DOWNMIX_STYLE"] == "plain" && oldest["OTHER"] == "live", "a job with no frozen settings gets it too")
+        let current = ["MEEDYA_DOWNMIX_STYLE": "surround"]
+        check(OlderQueue.settings(current, live: live) == current, "a job added now keeps its own choice")
+
         if failures == 0 { print("OK") } else { print("\(failures) failed"); exit(1) }
     }
 }

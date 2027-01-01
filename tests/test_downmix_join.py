@@ -1,5 +1,6 @@
 # Surround marks in a join (issue #793, D-630, D-631): real joins of made-up clips, every frame's mark read back.
 import io
+import os
 import shutil
 import subprocess
 import tempfile
@@ -24,6 +25,34 @@ class PureRules(unittest.TestCase):
         self.assertNotIn('dsurex_mode', worker.join_true_marks({'dsurex_mode': 2}, seven, five, 'mix', False))
         self.assertEqual(worker.join_true_marks({'dsurex_mode': 2}, seven, five, 'mix', True)['dsurex_mode'], 2)
         self.assertEqual(worker.join_true_marks({'dsurex_mode': 3}, seven, five, 'mix', False)['dsurex_mode'], 3)
+
+    def test_surround_ex_not_stated_and_unfolded_conversions_need_the_whole_track(self):
+        five = {'channels': 6, 'channel_layout': '5.1(side)'}
+        seven = {'channels': 8, 'channel_layout': '7.1'}
+        self.assertNotIn('dsurex_mode', worker.join_true_marks({'dsurex_mode': 1}, seven, five, 'mix', False))
+        self.assertNotIn('dsurex_mode', worker.join_true_marks({'dsurex_mode': 2}, five, five, 'mix', False))
+        self.assertEqual(worker.join_true_marks({'dsurex_mode': 2}, five, five, 'mix', True)['dsurex_mode'], 2)
+
+    def test_a_join_queued_before_the_choice_keeps_the_plain_mix(self):
+        with patch.dict(os.environ, {'MEEDYA_DOWNMIX_BEFORE_CHOICE': '1'}):
+            self.assertEqual(worker.join_speaker_mode({'speakers': 'mix'}), 'mix-plain')
+            self.assertEqual(worker.join_speaker_mode({'speakers': 'keep'}), 'keep')
+        with patch.dict(os.environ, {'MEEDYA_DOWNMIX_BEFORE_CHOICE': ''}):
+            self.assertEqual(worker.join_speaker_mode({'speakers': 'mix'}), 'mix')
+
+    def test_an_unknown_downmix_word_is_reported_as_a_job_failure(self):
+        failures = []
+        with tempfile.TemporaryDirectory() as folder, \
+                patch.object(worker, 'start_run_log', return_value=(Path(folder) / 'run.log', None)), \
+                patch.object(worker, 'close_run_log'), \
+                patch.object(worker, 'report_failure', lambda stage, error: failures.append(str(error))), \
+                patch('sys.stdout', new_callable=io.StringIO):
+            with self.assertRaises(SystemExit):
+                worker.run_native_job({'downmix_style': 'sideways', 'source': folder + '/a.mkv', 'destination': folder + '/b.mkv'})
+        self.assertIn('downmix choice', ' '.join(failures))
+
+    def test_the_picture_shape_copy_name_ignores_capitals(self):
+        self.assertIn("path.name.casefold() != 'declared.mkv'", Path(worker.__file__).read_text())
 
     def test_an_unknown_speaker_word_is_refused(self):
         self.assertEqual(worker.join_speaker_mode({}), 'keep')
@@ -109,6 +138,22 @@ class RealJoins(unittest.TestCase):
         runs, printed = self.join([film, seven], setting='dsurex_mode')
         self.assertEqual(runs, [2])
         self.assertIn('Marked as Surround EX', printed)
+
+    def test_seven_one_into_a_film_saying_not_surround_ex(self):
+        film = self.clip('film.mkv', '5.1(side)', 4, extra=('-dsurex_mode', 'off'))
+        seven = self.clip('seven.mkv', '7.1', 2, codec='flac')
+        runs, _ = self.join([film, seven], setting='dsurex_mode')
+        self.assertEqual(runs, [1, None])  # the folded clip states nothing
+
+    def test_a_clips_own_surround_ex_mark_is_never_dropped_in_silence(self):
+        clips = [self.clip('film.mkv', '5.1(side)', 4, extra=('-dsurex_mode', 'on')),
+                 self.clip('plus.mkv', '5.1(side)', 2, codec='eac3', extra=('-dsurex_mode', 'on')),
+                 self.clip('unmarked.mkv', '5.1(side)', 2)]
+        movies = [worker.join_probe(path) for path in clips]
+        durations = [Fraction(movie['format']['duration']) for movie in movies]
+        result = worker.check_join_clips(clips, movies, durations, 'keep', '.mkv')
+        self.assertIsNone(next((o for o in result['options'] if o['reference'] == 0), None))
+        self.assertIn('Surround EX', ' '.join(result['differences']))
 
 
 if __name__ == '__main__':

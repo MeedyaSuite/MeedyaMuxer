@@ -9487,7 +9487,7 @@ final class Workflow: ObservableObject, ListUndoSource {
                                          now: ProcessInfo.processInfo.systemUptime)
                 // Collect the unagreed-details list sent by the worker.
                 }, metadataEdits: job.workerEdits, unagreed: { unagreedItems = $0 }, driftToAgree: { driftItems = $0 }, jobPosition: place,
-                protectUnchecked: job.protects, audio: job.frozenAudio, frozen: job.frozenSettings) { fraction in
+                protectUnchecked: job.protects, audio: job.frozenAudio, frozen: OlderQueue.settings(job.frozenSettings, live: Self.settingsEnvironment())) { fraction in
                     // Ignore progress values that are not finite numbers, or when progress tracking is gone.
                     guard fraction.isFinite, let progress = self.queueProgress else { return }
                     // Move forward only, capped at 1, so the bar never goes backwards.
