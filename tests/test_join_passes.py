@@ -358,10 +358,10 @@ class TrialAppendTests(JoinCase):
     def test_no_room_is_not_taken_as_a_failed_ffmpeg_check(self):
         real = worker.require_room
 
-        def require(folder, more, doing):
+        def require(folder, more, doing, **named):
             if doing == 'appending the sections with FFmpeg':
                 raise worker.NoRoom('No room, made so by this test.')
-            return real(folder, more, doing)
+            return real(folder, more, doing, **named)
 
         out, printed, worked = self.join('full.mkv', [
             patch.object(worker, 'TRIAL_APPEND_FROM', 0), patch.object(worker, 'require_room', require),

@@ -26,6 +26,18 @@ LOG = logging.getLogger('MacRemuxHelper')
 KEEP_BACK = 15 * 1000 * 1000 * 1000
 
 
+# A join's need is rounded up to a multiple of this, as a buffer (D-636).
+ROUND_NEED_TO = 5 * 1000 * 1000 * 1000
+
+
+# The figure a join shows and asks for: rounded up to the next 5 GB. Input and output: bytes. A need under 5 GB is left
+# exact, so a tiny join is not refused on a small drive.
+def rounded_need(size):
+    if size < ROUND_NEED_TO:
+        return size
+    return -(-size // ROUND_NEED_TO) * ROUND_NEED_TO
+
+
 # Deletes one intermediate file of a join, but only when it is safe. Inputs: path the file, root the staging folder it must
 # be inside, keep files that must survive (the sources). Output: True if deleted, False if skipped or if deleting failed.
 # Side effect: unlinks one file. Never raises for file-system errors (they are logged), so a failed early release cannot stop a join.
@@ -114,7 +126,7 @@ def _newest_staged(section):
 # Lists, for ONE attempt at the join, each stage and the most bytes the staging folder holds during it. Inputs: sections is
 # a list of Section; quicktime is True when an MP4 or MOV is also written; mkvtoolnix and opus are as in the docstring.
 # Output: list of (words for the stage, bytes). The caller takes the largest. Pure arithmetic: nothing is read from disk.
-def attempt_stages(sections, quicktime, mkvtoolnix, opus):
+def attempt_stages(sections, quicktime, mkvtoolnix, opus, fallback=True):
     """[(what is being done, bytes in the staging folder at its busiest)] for one attempt at the join.
 
     mkvtoolnix says MKVToolNix is tried first; opus that a section cuts Opus sound, which FFmpeg's append is not
@@ -160,6 +172,7 @@ def attempt_stages(sections, quicktime, mkvtoolnix, opus):
         # were before MKVToolNix's copies, so where it can be reached they are kept until MKVToolNix has succeeded.
         # FFmpeg's append can be used as a fallback only without Opus cuts and without any re-compressed start.
         reachable = not opus and all(section.method != 'recompress' for section in sections)
+        # fallback=False sizes only the usual way of joining (D-635); the room for FFmpeg's is asked for if it comes to it.
         # retained: bytes held while MKVToolNix runs; after: bytes the staging folder holds once the sections have been consumed.
         retained, after = held, held - standing
         # One pass per section.
@@ -180,7 +193,7 @@ def attempt_stages(sections, quicktime, mkvtoolnix, opus):
         # MKVToolNix writes the joined file while the sections are still held.
         stages.append(('appending the sections', retained + joined))
         # FFmpeg's append can be used as a fallback only in this case.
-        if reachable:
+        if reachable and fallback:
             # Fallback: FFmpeg's append would need every section plus the joined file twice over.
             stages.append(('appending with FFmpeg, if MKVToolNix\'s result does not pass the checks', held + 2 * joined))
             # The larger of the two figures is what remains.
@@ -202,7 +215,7 @@ def attempt_stages(sections, quicktime, mkvtoolnix, opus):
 
 # The need for a whole join. Inputs: attempts is a list of section lists (first the join as chosen, then fall-backs); other
 # arguments as in `attempt_stages`. Output: (bytes needed including PAD, name of the stage that needs them, size of the finished file).
-def estimate(attempts, quicktime, mkvtoolnix, opus):
+def estimate(attempts, quicktime, mkvtoolnix, opus, fallback=True):
     """(bytes needed, the stage that needs them, the size of the finished file).
 
     attempts lists the sections of each attempt the join can make: as chosen, then with exact starts given up one
@@ -214,7 +227,7 @@ def estimate(attempts, quicktime, mkvtoolnix, opus):
     # Attempt 0 is the join as chosen; later ones are fall-backs.
     for number, sections in enumerate(attempts):
         # Each stage of this attempt.
-        for name, size in attempt_stages(sections, quicktime, mkvtoolnix, opus):
+        for name, size in attempt_stages(sections, quicktime, mkvtoolnix, opus, fallback):
             # Fall-back attempts get a suffix so the message says the need arises only if the join is made again.
             found.append((size, name if not number else f'{name} (if the join has to be made again)'))
     # The largest peak wins: max with a key function compares only the byte figure.
@@ -269,6 +282,19 @@ def gigabytes(size, up=True):
     tenths = -(-size // 100_000_000) if up else size // 100_000_000
     # Show the tenths with one decimal place.
     return f'{tenths / 10:.1f} GB'
+
+
+# The message when the usual way of joining fits and the other ways would not (D-635). Inputs as for `report`: usual is the
+# bytes the usual way needs, most what the other ways can need. Output: the text.
+def report_usual(usual, most, finished, free, folder, expected=0):
+    free_words = f'{gigabytes(free, up=False)} is free'
+    if free < usual and expected > KEEP_BACK:
+        free_words += (f' now, and macOS expects to clear about {gigabytes(expected, up=False)} more when it is needed (old '
+                       'local backup snapshots, caches, and local copies of files that are also in iCloud)')
+    return (f'Space for this join: about {gigabytes(usual)} of free space is needed on {volume_name(folder)} for the usual '
+            f'way of joining, and {free_words}. If that does not pass its checks, the other ways of joining need up to about '
+            f'{gigabytes(most)}. Unless more space is free by then, the join stops there, removes its unfinished files and '
+            f'leaves your files unchanged. The finished file will be about {gigabytes(finished)}.')
 
 
 # Builds the message shown before a join starts. Inputs: needed, finished, free in bytes, stage the stage name, folder the destination folder,

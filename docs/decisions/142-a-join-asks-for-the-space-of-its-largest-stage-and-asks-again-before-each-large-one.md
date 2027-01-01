@@ -11,4 +11,4 @@
 
 **Issue:** [#308](https://github.com/MeedyaSuite/MacRemuxHelper/issues/308)
 
-**Superseded in part by:** D-153
+**Superseded in part by:** D-153, D-635

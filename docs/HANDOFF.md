@@ -16,6 +16,7 @@ Updated 1 January 2027.
 - Downmixes carry Dolby Surround / Pro Logic by default (D-630, D-631): built and pushed (#793), Opus-reviewed once with no serious findings; the small fixes made after that review are **not reviewed**, and the Codex review has not been run. Full suite at `ae5faac2` (includes the #791 fixes): 6,023 tests, 0 failures, 5 skipped. Not run on the later small fixes (`c6dad819`; their affected modules passed). No listening test, not seen on screen. Plan: `docs/plans/downmix-surround.md`. Related: #794, #795, #799, #800, #801.
 
 - New in build 117: failed jobs have their own section (D-632, #802); space checks count what macOS can clear (D-633, #803); an off-by-default "clear space before a job starts" setting (D-634, #804). Opus-reviewed, re-check found nothing serious; smaller points #805. Not seen on screen, never run by the app on a really full drive.
+- After build 117, not in any build: build 117 refused a join that fitted (it counted a copy that is never made). Fixed, and a join now starts when the usual way fits (D-635), with figures rounded up to 5 GB (D-636); #803. **Not reviewed.** A separate audit of the space sums was asked for. Follow-ups #806, #807.
 
 ## Not checked (nobody has done these)
 - Playing on Plex, Jellyfin, a television, QuickTime or Apple TV; a real network drive; a real disc; real HDR10+ or Dolby Vision films.

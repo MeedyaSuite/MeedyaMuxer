@@ -34731,7 +34731,7 @@ def stage_for_append(sources, staged, movies, scratch, release_cuts=False, quiet
             # Leave this clip unchanged.
             continue
         # Check there is room in scratch for the copy before writing it.
-        require_room(scratch, file_bytes(part), f'preparing section {number + 1} for MKVToolNix')
+        require_room(scratch, file_bytes(part), f'preparing section {number + 1} for MKVToolNix', rounded=True)
         # Report progress for this copy; the size given is twice the part's size (one read plus one write).
         if not quiet:
             job_progress.step(('copy', number), f'Preparing section {number + 1} of {len(sources)} for MKVToolNix',
@@ -38114,9 +38114,9 @@ def join_attempts(methods, choices):
 # The space a join needs on the drive it stages on, as (bytes needed, the stage that needs them, finished size,
 # bytes needed with every section on a keyframe). movies are the clips as read, before pairing or converting.
 def join_space_estimate(sources, movies, trims, methods, choices, extension, layout=None, reference=None,
-                        reordered=False, converting=None, facts=None):
+                        reordered=False, converting=None, facts=None, usual=False):
     # converting: the clips that get a converted copy (None means every clip). facts: a cache a caller asking several
-    # times may pass in, so no clip is read twice.
+    # times may pass in, so no clip is read twice. usual: size only the usual way of joining, the one that starts (D-635).
     # True for MP4 and MOV outputs, which the estimate treats differently.
     quicktime = extension in QUICKTIME_EXTENSIONS
     # MKVToolNix is used when mkvmerge is installed and the order was not changed.
@@ -38194,7 +38194,8 @@ def join_space_estimate(sources, movies, trims, methods, choices, extension, lay
     # One list of sections for each attempt, strongest first.
     attempts = [sections(*attempt) for attempt in join_attempts(methods, choices)]
     # The estimate returns the biggest need, the stage it occurs in and the finished size.
-    needed, stage, finished = join_space.estimate(attempts, quicktime, mkvtoolnix, opus)
+    needed, stage, finished = join_space.estimate(attempts[:1] if usual else attempts, quicktime, mkvtoolnix, opus,
+                                                  fallback=not usual)
     # The need with every section on a keyframe; stays None when no exact start is asked for.
     keyframes = None
     # Only worked out when an exact start was asked for.
@@ -38202,7 +38203,7 @@ def join_space_estimate(sources, movies, trims, methods, choices, extension, lay
         # The weakest attempt, which uses keyframes only.
         plain = join_attempts(methods, choices)[-1]
         # Estimate that attempt alone and keep its needed bytes.
-        keyframes = join_space.estimate([sections(*plain)], quicktime, mkvtoolnix, opus)[0]
+        keyframes = join_space.estimate([sections(*plain)], quicktime, mkvtoolnix, opus, fallback=not usual)[0]
     # Return the four values.
     return needed, stage, finished, keyframes
 
@@ -38288,9 +38289,12 @@ def stop_if_drive_full(error, folder):
 
 # Checked again before each heavy stage, since other work can fill a drive while a long join runs. more is what the
 # stage is about to write.
-def require_room(folder, more, doing):
+def require_room(folder, more, doing, rounded=False):
     # Add a 1 percent margin and a fixed 16 MB cushion to the amount needed.
     more = int(more * 1.01) + 16 * 1000 * 1000
+    # A join's own steps ask for the rounded figure, as its check does (D-636).
+    if rounded:
+        more = join_space.rounded_need(more)
     # Bytes free on the drive that holds this folder.
     fits, found = free_space.check(folder, more)
     # The drive has less free space than the stage needs.
@@ -39162,15 +39166,23 @@ def join_check_space(job, sources, movies, trims, choices, result=None):
         methods = [choice['method'] if choice else exact_starts.KEYFRAME for choice in choices]
         # Each sound answer the join can be given: the job's own, or every one the check is about to offer (#803).
         answers = join_space_answers(job, movies, sources, result or {})
-        reordered, facts, sizes = forecast_reordered(movies, sources, job.get('layout')), {}, []
+        reordered, facts, sizes, usuals = forecast_reordered(movies, sources, job.get('layout')), {}, [], []
         for whole, tracks in answers:
-            # Bytes needed, the busiest stage, the finished size, and the figure with all keyframes.
-            sizes.append(join_space_estimate(
-                sources, movies, trims, methods, choices, destination.suffix.lower(), job.get('layout'),
-                join_audio_sizing(whole, tracks), reordered,
-                converting=join_converting_clips(movies, job.get('layout'), whole, tracks), facts=facts))
-        # The least any answer needs decides whether the join can be made; the most is said as well.
-        needed, stage, finished, keyframes = min(sizes, key=lambda size: size[0])
+            converting = join_converting_clips(movies, job.get('layout'), whole, tracks)
+            # Bytes needed, the busiest stage, the finished size, and the figure with all keyframes: for every way the
+            # join can go, and for the usual way alone (D-635).
+            for found_sizes, usual in ((sizes, False), (usuals, True)):
+                found_sizes.append(join_space_estimate(
+                    sources, movies, trims, methods, choices, destination.suffix.lower(), job.get('layout'),
+                    join_audio_sizing(whole, tracks), reordered, converting=converting, facts=facts, usual=usual))
+        # Rounded up to the next 5 GB (D-636), each figure the same way.
+        sizes, usuals = ([(join_space.rounded_need(size[0]), size[1], size[2],
+                           None if size[3] is None else join_space.rounded_need(size[3])) for size in found_sizes]
+                         for found_sizes in (sizes, usuals))
+        # The answer needing least decides whether the join can be made; the most any needs is said as well.
+        best = min(range(len(usuals)), key=lambda number: usuals[number][0])
+        needed, stage, finished, keyframes = sizes[best]
+        usual = usuals[best]
         most = max(size[0] for size in sizes)
         # Room on the destination's drive: free now, and what macOS can clear (D-633).
         found = free_space.room(destination.parent)
@@ -39182,8 +39194,15 @@ def join_check_space(job, sources, movies, trims, choices, result=None):
         # The join checks space for itself later.
         return None
     # The words for the dialog.
-    message = join_space.report(needed, stage, finished, free, destination.parent, keyframes, found.expected)
-    if join_space.gigabytes(most) != join_space.gigabytes(needed):
+    if found.usable >= needed:
+        message = join_space.report(needed, stage, finished, free, destination.parent, keyframes, found.expected)
+    elif found.usable >= usual[0]:
+        message = join_space.report_usual(usual[0], needed, finished, free, destination.parent, found.expected)
+        needed, stage = usual[0], usual[1]
+    else:
+        needed, stage, finished, keyframes = usual
+        message = join_space.report(needed, stage, finished, free, destination.parent, keyframes, found.expected)
+    if join_space.gigabytes(most) != join_space.gigabytes(needed) and found.usable >= most:
         message += f' With another sound choice it can need up to about {join_space.gigabytes(most)}.'
     # Return the figures, whether there is enough room, and the text for the dialog.
     return {'needed': needed, 'free': free, 'clearable': found.expected, 'finished': finished, 'stage': stage,
@@ -39973,7 +39992,7 @@ def build_join(sources, movies, trims, methods, attempt_folder, plan, early):
                 # Double it and add the re-compression bytes.
                 working = 2 * working + recompression_bytes(movies[i], plan['choices'][i]['frames'])
             # Stop with a clear message if the drive cannot hold it.
-            require_room(attempt_folder, working, f'cutting section {i + 1}')
+            require_room(attempt_folder, working, f'cutting section {i + 1}', rounded=True)
             # Tell the progress system this cut has begun, weighted by bytes, and watch the folder's growth.
             job_progress.step(('cut', i), f'Cutting section {i + 1} of {len(sources)}' + (
                 ', re-compressing its start' if methods[i] == exact_starts.RECOMPRESS else ''), 'write',
@@ -40051,7 +40070,7 @@ def build_join(sources, movies, trims, methods, attempt_folder, plan, early):
             arranged = []
             for i in range(len(sources)):
                 # Each is a further copy of the clip: stop with plain words if the room for it has gone.
-                require_room(attempt_folder, file_bytes(staged[i]), 'arranging the paired tracks')
+                require_room(attempt_folder, file_bytes(staged[i]), 'arranging the paired tracks', rounded=True)
                 arranged.append(arrange_join_clip(i, sources, staged, movies, rows, attempt_folder / f'tracks-{i}',
                                                   extension))
             # Split the (staged, movie) pairs into two lists.
@@ -40111,7 +40130,7 @@ def build_join(sources, movies, trims, methods, attempt_folder, plan, early):
                 # Only convert clips that need it.
                 if conversions:
                     # The converted copy is about the size of the clip.
-                    require_room(attempt_folder, file_bytes(staged[i]), 'converting the sound')
+                    require_room(attempt_folder, file_bytes(staged[i]), 'converting the sound', rounded=True)
                     # Re-encode only the approved tracks and keep the rest copied.
                     staged[i], movies[i] = convert_join_audio(
                         staged[i], movies[i], conversions, reference_path, attempt_folder / f'audio-{i}', speakers, i + 1, extension,
@@ -40198,7 +40217,7 @@ def build_join(sources, movies, trims, methods, attempt_folder, plan, early):
                         # undecodable ones).
                         check_leading_pictures(i + 1, sources[i], part, video['index'], i == 0)
                     # Stop with a clear message if the drive cannot hold the output, which is about as large as the parts.
-                    require_room(attempt_folder, file_bytes(*parts), 'appending the sections')
+                    require_room(attempt_folder, file_bytes(*parts), 'appending the sections', rounded=True)
                     # Tell the progress display the append step has begun, weighted by the bytes it writes.
                     job_progress.step('append', size=file_bytes(*parts))
                     # Tell the user which tool is appending.
@@ -40390,7 +40409,7 @@ def build_join(sources, movies, trims, methods, attempt_folder, plan, early):
                     # FFmpeg appends the sections as they were before MKVToolNix's copies, which can now go.
                     release_append_copies(attempt_folder, [*sources, *staged])
                     # Stop with a clear message if the drive cannot hold twice the staged files.
-                    require_room(attempt_folder, 2 * file_bytes(*staged), 'appending the sections with FFmpeg')
+                    require_room(attempt_folder, 2 * file_bytes(*staged), 'appending the sections with FFmpeg', rounded=True)
                     # Tell the progress display that FFmpeg's append has begun.
                     job_progress.step(('ffmpeg', 0), 'Appending the sections with FFmpeg', 'write', file_bytes(*staged),
                                       watch=attempt_folder)
@@ -40986,11 +41005,29 @@ def run_join_job(job, nested=False, staged=False, batch=False):
                 sources, original_movies, trims, methods, choices, extension, layout, reference,
                 forecast_reordered(original_movies, sources, layout),
                 converting=join_converting_clips(original_movies, layout, whole_answer, track_answers))
+            # Rounded up to the next 5 GB, as a buffer (D-636).
+            needed = join_space.rounded_need(needed)
+            keyframes = None if keyframes is None else join_space.rounded_need(keyframes)
             # Free bytes on the volume holding the scratch folder.
             fits, found = free_space.check(scratch, needed)
             # Text that reports the estimate against the free space.
-            said = join_space.report(needed, busiest, finished_size, found.free, destination.parent, keyframes,
-                                     found.expected, allowed=fits)
+            said = None
+            # No room for every way it could go: it still starts where the usual way fits, and each other way asks for its
+            # own room before it begins (D-635).
+            if not fits:
+                usual, busiest_usual, _, keyframes_usual = join_space_estimate(
+                    sources, original_movies, trims, methods, choices, extension, layout, reference,
+                    forecast_reordered(original_movies, sources, layout),
+                    converting=join_converting_clips(original_movies, layout, whole_answer, track_answers), usual=True)
+                usual = join_space.rounded_need(usual)
+                keyframes_usual = None if keyframes_usual is None else join_space.rounded_need(keyframes_usual)
+                fits, found = free_space.check(scratch, usual)
+                if fits:
+                    said = join_space.report_usual(usual, needed, finished_size, found.free, destination.parent, found.expected)
+                else:
+                    needed, busiest, keyframes = usual, busiest_usual, keyframes_usual
+            said = said or join_space.report(needed, busiest, finished_size, found.free, destination.parent, keyframes,
+                                             found.expected, allowed=fits)
             # Not enough room for the whole job.
             if not fits:
                 # Stop before building anything, with the report as the message.
@@ -41126,7 +41163,7 @@ def run_join_job(job, nested=False, staged=False, batch=False):
                     # Where the exported file goes inside the attempt folder.
                     exported = folder / destination.name
                     # Stop with a clear message if the drive cannot hold the export; twice the MKV size is the allowance.
-                    require_room(folder, 2 * file_bytes(output), f'writing the {extension[1:].upper()} file')
+                    require_room(folder, 2 * file_bytes(output), f'writing the {extension[1:].upper()} file', rounded=True)
                     # Tell the progress meter a step of three times the MKV size is starting and which folder to watch.
                     job_progress.step('export', size=3 * file_bytes(output), watch=folder)
                     # Send a progress line (shown in the app and written to the run log).
@@ -41197,7 +41234,7 @@ def run_join_job(job, nested=False, staged=False, batch=False):
                     # Remember the file before arranging, to tell later if a new file was made.
                     unlaid = output
                     # Stop if there is no room for a second copy.
-                    require_room(folder, file_bytes(output), 'lining up the sound')
+                    require_room(folder, file_bytes(output), 'lining up the sound', rounded=True)
                     # Tell the progress meter a layout step is starting.
                     job_progress.step('layout', size=file_bytes(output), watch=folder)
                     # Several sections or hidden lead-ins: place pictures where their sound plays. A single section uses the simpler lining up.
@@ -41276,9 +41313,10 @@ def run_join_job(job, nested=False, staged=False, batch=False):
                     again = join_space_estimate(
                         sources, original_movies, trims, methods, choices, extension, layout, reference,
                         forecast_reordered(original_movies, sources, layout),
-                        converting=join_converting_clips(original_movies, layout, whole_answer, track_answers))[0]
+                        converting=join_converting_clips(original_movies, layout, whole_answer, track_answers),
+                        usual=True)[0]
                     # Stop if the drive cannot hold another attempt (the padding is added back by the estimate).
-                    require_room(scratch, again - join_space.PAD, 'making the join again')
+                    require_room(scratch, again - join_space.PAD, 'making the join again', rounded=True)
                     # Tell the user what comes next.
                     progress('Joining again with ' + (
                         'those sections starting with a hidden lead-in or at their keyframes…'
@@ -41313,7 +41351,7 @@ def run_join_job(job, nested=False, staged=False, batch=False):
             # Only MP4 and MOV need the room and web layout.
             if extension in QUICKTIME_EXTENSIONS:
                 # Stop if there is no room.
-                require_room(scratch, file_bytes(output), 'arranging the file for web use')
+                require_room(scratch, file_bytes(output), 'arranging the file for web use', rounded=True)
                 # Tell the progress meter.
                 job_progress.step('web', size=file_bytes(output), watch=scratch)
             # A sound tag is kept only when every clip has it, and headphone-processed clips are marked (D-316, D-318).
@@ -41473,7 +41511,7 @@ def store_joined_deep_pcm(output, folder, destination, extension, choice, leaves
     stored = folder / f'stored-{destination.name}'
     try:
         # Stop with a clear message if the drive cannot hold a second copy (inside the try: the finished join is then kept, D-611).
-        require_room(folder, file_bytes(output), 'storing the sound as ALAC or FLAC')
+        require_room(folder, file_bytes(output), 'storing the sound as ALAC or FLAC', rounded=True)
         progress('Storing the joined 24-bit sound as ALAC or FLAC and checking it…')
         # The same remux every file gets, on the finished join.
         remux(output, stored, progress, make_chapter_pictures=False, deep_pcm='compress', original_leaves=leaves)

@@ -560,9 +560,9 @@ class Measured(unittest.TestCase):
             return real_release(*args, **kwargs)
 
         # Wrapper for the estimator: remember its first inputs and result.
-        def noted(attempts, *args):
+        def noted(attempts, *args, **named):
             # Run the real estimator.
-            result = real_estimate(attempts, *args)
+            result = real_estimate(attempts, *args, **named)
             # Keep only the first call's attempts, arguments and need.
             seen.setdefault('first', (attempts, args, result[0]))
             # Return the estimate unchanged.
@@ -920,7 +920,7 @@ class Check(unittest.TestCase):
 
 # Run the tests when the file is executed directly.
 # Helper: a small HEVC MKV with the given sound tracks (codec names), as a television clip or the film would be.
-def sound_clip(path, codecs, seconds=2, noise=False):
+def sound_clip(path, codecs, seconds=2, noise=False, video='libx265'):
     command = [media.FFMPEG, '-v', 'error', '-nostdin', '-y', '-f', 'lavfi', '-i', f'testsrc2=s=640x360:r=25:d={seconds}' + (',noise=alls=40:allf=t' if noise else '')]
     for number, _ in enumerate(codecs):
         command += ['-f', 'lavfi', '-i', f'sine=frequency={300 + 100 * number}:sample_rate=48000:duration={seconds}']
@@ -928,8 +928,10 @@ def sound_clip(path, codecs, seconds=2, noise=False):
     for number, codec in enumerate(codecs):
         command += ['-map', f'{number + 1}:a', f'-c:a:{number}', codec, f'-b:a:{number}', '192k', f'-ac:a:{number}', '2']
     # HEVC as FFmpeg writes it (setup data in the header only), which MKVToolNix needs a prepared copy of, as in the real job.
-    command += ['-c:v', 'libx265', '-preset', 'ultrafast', '-crf', '20', '-pix_fmt', 'yuv420p',
-                '-x265-params', 'level-idc=41:keyint=25:bframes=0:log-level=error', path]
+    command += ['-c:v', video, '-preset', 'ultrafast', '-crf', '20', '-pix_fmt', 'yuv420p']
+    command += (['-x265-params', 'level-idc=41:keyint=25:bframes=0:log-level=error'] if video == 'libx265'
+                else ['-g', '25', '-bf', '0', '-level', '41'])
+    command += [path]
     run(*command)
     return path
 
@@ -1019,8 +1021,8 @@ class Converted(unittest.TestCase):
                 finally:
                     sample()
 
-            def noted(*args):
-                result = real_estimate(*args)
+            def noted(*args, **named):
+                result = real_estimate(*args, **named)
                 needed.append(result[0])
                 return result
 
@@ -1095,6 +1097,130 @@ class Converted(unittest.TestCase):
         self.assertIn('50 GB is free.', words)
         self.assertNotIn('15 GB', words)
         self.assertNotIn('15 GB', free_space.said(free_space.Room(111 * GB, GB // 5, 111 * GB, 2000 * GB)))
+
+
+# The join starts when the usual way of joining fits, even where the other ways would not (D-635, #803).
+@unittest.skipUnless(READY, 'needs FFmpeg with x265, and MKVToolNix')
+class Usual(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        held = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(held.cleanup)
+        cls.folder = Path(held.name).resolve()
+        # Two H.264 clips, which need no prepared copy, so the usual way needs clearly less than FFmpeg's.
+        cls.clips = [sound_clip(cls.folder / f'{n}.mkv', ['aac'], seconds=12, noise=True, video='libx264') for n in (1, 2)]
+        movies = [worker.join_probe(path) for path in cls.clips]
+        # The two figures, with no fixed padding so that small clips show the difference.
+        with patch.object(join_space, 'PAD', 0):
+            cls.usual, cls.full = (worker.join_space_estimate(
+                cls.clips, movies, [(None, None)] * 2, ['keyframe'] * 2, [None] * 2, '.mkv', usual=usual)[0]
+                for usual in (True, False))
+
+    def test_the_estimator_leaves_out_the_other_ways(self):
+        parts = [section(10, 'copy', cut=False, needs_copy=False)] * 3
+        full = join_space.estimate([parts], False, True, False)[0]
+        usual = join_space.estimate([parts], False, True, False, fallback=False)[0]
+        self.assertAlmostEqual((usual - join_space.PAD) / GB, 30.6, 1)
+        self.assertAlmostEqual((full - join_space.PAD) / GB, 61.2, 1)
+
+    # A stand-in drive of this many bytes: what is free is what the join has not yet written.
+    def drive(self, out, capacity):
+        def check(folder, needed, *a, **k):
+            free = capacity - allocated(out)
+            return needed <= free, free_space.Room(free, 0, free, capacity)
+
+        def room(folder):
+            free = capacity - allocated(out)
+            return free_space.Room(free, 0, free, capacity)
+
+        return (patch.object(free_space, 'check', check), patch.object(free_space, 'room', room),
+                patch.object(join_space, 'PAD', 0))
+
+    def capacity(self):
+        self.assertGreater(self.full, self.usual * 1.3)
+        return (self.usual + self.full) // 2
+
+    def joined(self, out, *patches):
+        for item in patches:
+            item.start()
+        try:
+            return sections_joined([(path, None, None) for path in self.clips], out / 'joined.mkv')
+        finally:
+            for item in reversed(patches):
+                item.stop()
+
+    def test_it_starts_and_says_what_the_other_ways_need(self):
+        with tempfile.TemporaryDirectory() as held:
+            out = Path(held).resolve()
+            text = self.joined(out, *self.drive(out, self.capacity()))
+            self.assertTrue((out / 'joined.mkv').exists())
+        self.assertIn('for the usual way of joining', text)
+        self.assertIn('the other ways of joining need up to about', text)
+
+    def test_the_second_way_without_room_stops_and_publishes_nothing(self):
+        real, made = worker.append_join_clips, []
+
+        def append(sources, output, mkvmerge, *a, **k):
+            if mkvmerge:
+                raise RuntimeError('MKVToolNix is made to fail by this test.')
+            made.append(1)
+            return real(sources, output, mkvmerge, *a, **k)
+
+        with tempfile.TemporaryDirectory() as held:
+            out = Path(held).resolve()
+            before = [digest(path) for path in self.clips]
+            with self.assertRaises(AssertionError) as caught:
+                self.joined(out, *self.drive(out, self.capacity()), patch.object(worker, 'append_join_clips', append))
+            self.assertFalse((out / 'joined.mkv').exists())
+            self.assertEqual(list(out.glob('.meedya-*')), [])
+        self.assertIn('for appending the sections with FFmpeg', str(caught.exception))
+        self.assertEqual(made, [])
+        self.assertEqual([digest(path) for path in self.clips], before)
+
+    def test_the_check_before_join_says_the_same(self):
+        with tempfile.TemporaryDirectory() as held:
+            out = Path(held).resolve()
+            patches = self.drive(out, self.capacity())
+            for item in patches:
+                item.start()
+            try:
+                job = {'sources': [str(path) for path in self.clips], 'destination': str(out / 'joined.mkv')}
+                space = worker.join_check_space(job, self.clips, [worker.join_probe(p) for p in self.clips],
+                                                [(None, None)] * 2, [None] * 2)
+            finally:
+                for item in reversed(patches):
+                    item.stop()
+        self.assertTrue(space['enough'], space['message'])
+        self.assertIn('for the usual way of joining', space['message'])
+
+    def test_too_little_even_for_the_usual_way_is_refused(self):
+        with tempfile.TemporaryDirectory() as held:
+            out = Path(held).resolve()
+            with self.assertRaises(AssertionError) as caught:
+                self.joined(out, *self.drive(out, self.usual // 2))
+        self.assertIn('Not enough free space beside the destination', str(caught.exception))
+        self.assertIn(join_space.gigabytes(self.usual), str(caught.exception))
+
+
+# A join's need is rounded up to the next 5 GB as a buffer (D-636, #803).
+class Rounded(unittest.TestCase):
+    def test_a_need_is_rounded_up_to_the_next_five_gb(self):
+        for need, wanted in ((56 * GB, 60 * GB), (60 * GB, 60 * GB), (60 * GB + 1, 65 * GB), (5 * GB, 5 * GB),
+                             (5 * GB + 1, 10 * GB), (5 * GB - 1, 5 * GB - 1), (GB // 5, GB // 5), (0, 0)):
+            self.assertEqual(join_space.rounded_need(need), wanted, need)
+
+    def test_a_recheck_before_a_join_step_is_rounded_too(self):
+        asked = []
+
+        def check(folder, needed, *a, **k):
+            asked.append(needed)
+            return True, free_space.Room(needed, 0, needed, needed)
+
+        with patch.object(free_space, 'check', check):
+            worker.require_room(Path('/'), 55 * GB, 'x', rounded=True)
+            worker.require_room(Path('/'), 55 * GB, 'x')
+        self.assertEqual(asked[0], 60 * GB)
+        self.assertLess(asked[1], 57 * GB)
 
 
 if __name__ == '__main__':
