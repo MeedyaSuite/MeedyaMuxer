@@ -34718,7 +34718,7 @@ def add_inband_setup(before, folder, video_index):
 # sources are never altered. A clip that needs nothing is passed through unchanged.
 # Three reasons for a copy: setup data missing from HEVC/H.264 keyframes, audio that declares start-up samples (kept
 # only by FFmpeg), and MP4 text subtitles that MKV cannot hold as they are.
-def stage_for_append(sources, staged, movies, scratch, release_cuts=False, quiet=False, plain=False):
+def stage_for_append(sources, staged, movies, scratch, release_cuts=False, quiet=False, plain=False, force=False):
     # Copies of the two lists that are changed in place as clips are replaced; the inputs stay untouched.
     parts, described = list(staged), list(movies)
     # Walk the clips together with their number (0-based).
@@ -34733,10 +34733,10 @@ def stage_for_append(sources, staged, movies, scratch, release_cuts=False, quiet
         # HEVC always does, or MKVToolNix would write one clip's setup data over another's (D-101).
         # H.264 shape-join mode is on only for clips of different picture shapes (D-101); otherwise H.264 is left alone.
         # Looking for the setup data reads the whole part, so its step begins now and the time is counted to this section.
-        if not quiet and not plain and (codec == 'hevc' or codec == 'h264' and SHAPE_JOIN):
+        if not quiet and not plain and (codec == 'hevc' or codec == 'h264' and (SHAPE_JOIN or force)):
             job_progress.step(('look', number), f'Reading section {number + 1} of {len(sources)} to see what it needs',
                               'read', file_bytes(part))
-        if codec == 'h264' and SHAPE_JOIN:
+        if codec == 'h264' and (SHAPE_JOIN or force):
             # Count keyframes and the SPS/PPS each carries.
             coverage = h264_setup_coverage(part, video['index'])
             # True when some keyframe lacks its setup data.
@@ -34752,6 +34752,11 @@ def stage_for_append(sources, staged, movies, scratch, release_cuts=False, quiet
             needs_setup = bool(coverage) and not setup_is_complete(coverage)
             # Only setup data that no keyframe of the part carried may be taken out again after joining.
             added_setup = needs_setup and not (coverage['vps'] or coverage['sps'] or coverage['pps'])
+        if needs_setup:
+            # A copy puts the header's setup data into keyframes: refused where that would change the clip's own pictures.
+            refuse_if_copy_changes_pictures(source.name, part, video['index'], codec)
+            # Setup data the clip carries before any picture is its own, and is never taken out again.
+            added_setup = added_setup and not carried_units(clip_setup(part, video['index'], codec)[1])
         # original is True when the working part is still the unchanged source and is an MP4/MOV/M4V file; those need FFmpeg
         # to copy to MKV, while other sources are already Matroska-like.
         original = part == source and part.suffix.lower() in ORIGINAL_CLIP_TYPES
@@ -34872,8 +34877,9 @@ def stage_for_append(sources, staged, movies, scratch, release_cuts=False, quiet
         result['chapters'] = movie.get('chapters', [])
         # Carry over the clip-level facts the join needs, listed in CARRIED_CLIP_FACTS.
         result.update({key: movie[key] for key in CARRIED_CLIP_FACTS if key in movie})
-        # Remember whether this copy added all the setup data, so it can be removed later.
-        result['setup_added'] = added_setup
+        # Remember whether this copy added all the setup data, so it can be removed later. Never where the copy was made
+        # to stop an earlier clip's setup data carrying into this one: taking it out would bring the fault back.
+        result['setup_added'] = added_setup and not force
         # Remember whether the added setup brought along SEI.
         result['own_sei'] = own_sei
         # Replace the clip in both lists with its staged copy and description.
@@ -38140,30 +38146,105 @@ def keyframes_carry_setup(source, video):
 
 # How many of a HEVC part's pictures carry setup data (VPS, SPS or PPS): the keyframe count, the keyframes that carry any,
 # and all the pictures that carry any. One read of the whole file.
-def setup_places(path, video_index):
-    units = '|'.join(map(str, HEVC_SETUP_UNITS))
-    found = filtered_views(path, video_index, [(True, '', FRAMEHASH), (True, f'filter_units=pass_types={units}', FRAMEHASH),
-                                              (False, f'filter_units=pass_types={units}', FRAMEHASH)])
-    return tuple(len(framehash_column(output.decode())) for output in found)
+# What each codec's setup data is made of: the unit types, all of which a keyframe needs to stand on its own, and how a
+# unit's type is read from its first byte.
+SETUP_KINDS = {'hevc': (HEVC_SETUP_UNITS, lambda byte: (byte >> 1) & 0x3f, hvcc_units),
+               'h264': (H264_SETUP_UNITS, lambda byte: byte & 0x1f, avcc_units)}
 
 
-# Whether FFmpeg's append could show broken pictures here: a part carries setup data before a picture that is not a
-# keyframe, which stays in force into a later part that does not state its own in every keyframe. The packet check decodes
-# nothing, so it would pass. Only the way with prepared copies resets it. Where it cannot be told, yes.
-def ffmpeg_would_mix_setup(parts, movies):
+# The reads already made, by file (with its size and time, so a file written again is read again).
+SETUP_READS = {}
+
+
+# What a part's video says about its setup data, from one read: the units its header states, the units each picture
+# carries (by decode time, in stored order), and the decode times of the keyframes. Units are compared by their bytes.
+def clip_setup(path, video_index, codec):
+    found = Path(path).stat()
+    place = (str(path), video_index, found.st_size, found.st_mtime_ns)
+    if place not in SETUP_READS:
+        kinds, kind_of, record_units = SETUP_KINDS[codec]
+        only = 'filter_units=pass_types=' + '|'.join(map(str, kinds))
+        keys, lines, raw = filtered_views(path, video_index, [(True, '', FRAMEHASH), (False, only, FRAMEHASH),
+                                                              (False, only, RAW_VIDEO)])
+        header = video_extradata(path, video_index)
+        # Setup data is stated either as the container's record or as units between start codes.
+        stated = ({bytes(unit).rstrip(b'\0') for kind, unit in record_units(header) if kind in kinds}
+                  if header[:1] == b'\x01' else
+                  {unit.rstrip(b'\0') for unit in sei_units(header) if unit and kind_of(unit[0]) in kinds})
+
+        def rows(output):
+            return [[cell.strip() for cell in line.split(',')] for line in output.decode().splitlines()
+                    if line and not line.startswith('#')]
+
+        pictures, at = {}, 0
+        for row in rows(lines):
+            size = int(row[4])
+            pictures[int(row[1])] = frozenset(sei_units(raw[at:at + size]))
+            at += size
+        SETUP_READS[place] = (frozenset(stated), pictures, frozenset(int(row[1]) for row in rows(keys)))
+    return SETUP_READS[place]
+
+
+# The units a part's pictures carry, all together.
+def carried_units(pictures):
+    return frozenset().union(*pictures.values())
+
+
+# Whether every keyframe carries each kind of setup unit.
+def keyframes_are_complete(pictures, keys, codec):
+    kinds, kind_of, _ = SETUP_KINDS[codec]
+    return bool(keys) and all(set(kinds) <= {kind_of(unit[0]) for unit in pictures.get(key, ()) if unit} for key in keys)
+
+
+# The later parts that would show broken pictures after an append: an earlier part carries setup data inside its video
+# that the part's own header does not state, and its keyframes do not all state their own, so the earlier one stays in
+# force into it. The packet check decodes nothing, so it would pass. Where a part cannot be read, every later part is
+# taken to be at risk.
+def parts_at_risk(parts, movies):
     videos = [next((track for track in movie['streams'] if is_motion_video(track)), None) for movie in movies]
-    if len(parts) < 2 or any(video is None or video.get('codec_name') != 'hevc' for video in videos):
-        return False
-    try:
-        for number, (part, video) in enumerate(zip(parts[:-1], videos)):
-            _, keyframes_with, all_with = setup_places(part, video['index'])
-            if all_with > keyframes_with:
-                return not all(setup_is_complete(setup_coverage(later, other['index']))
-                               for later, other in zip(parts[number + 1:], videos[number + 1:]))
-    except (OSError, RuntimeError, ValueError, subprocess.SubprocessError):
-        LOG.warning('Where the setup data of a clip is could not be read.', exc_info=True)
-        return True
-    return False
+    if len(parts) < 2 or any(video is None or video.get('codec_name') not in SETUP_KINDS for video in videos):
+        return []
+    codec = videos[0]['codec_name']
+    at_risk, inside = [], set()
+    for number, (part, video) in enumerate(zip(parts, videos)):
+        # Nothing follows the last part, so its pictures are read only where something could carry into it.
+        if number == len(parts) - 1 and not inside:
+            break
+        job_progress.step(('look', number), f'Reading section {number + 1} of {len(parts)} to see what it needs',
+                          'read', file_bytes(part))
+        try:
+            stated, pictures, keys = clip_setup(part, video['index'], codec)
+        except (OSError, RuntimeError, ValueError, IndexError, subprocess.SubprocessError):
+            LOG.warning('Where the setup data of a clip is could not be read.', exc_info=True)
+            return list(range(1, len(parts)))
+        complete = keyframes_are_complete(pictures, keys, codec)
+        if number and inside - stated and not complete:
+            at_risk.append(number)
+            complete = True
+        # A part whose keyframes all state their own replaces what came before.
+        if complete:
+            inside = set()
+        inside |= carried_units(pictures)
+    return at_risk
+
+
+# Refuse to put a header's setup data back into a part that changes it partway: where a keyframe that states less than
+# all of it follows different setup, that keyframe relies on the change, and the copy would undo it.
+def refuse_if_copy_changes_pictures(name, path, video_index, codec):
+    stated, pictures, keys = clip_setup(path, video_index, codec)
+    if not stated:
+        return
+    kinds, kind_of, _ = SETUP_KINDS[codec]
+    different = False
+    for time in sorted(keys | set(pictures)):
+        units = pictures.get(time, frozenset())
+        if time in keys:
+            if set(kinds) <= {kind_of(unit[0]) for unit in units if unit}:
+                different = False
+            elif different:
+                raise ValueError(f'{name}: its video setup data changes partway through, so a prepared copy would '
+                                 'change its own later pictures.')
+        different = different or bool(units - stated)
 
 
 # Whether this MKVToolNix can be told to leave HEVC setup data where each clip states it. Asked once for each program.
@@ -38202,8 +38283,8 @@ def plain_setup_join(parts, movies, mkvmerge, methods):
             job_progress.step(('look', number), f'Reading section {number + 1} of {len(parts)} to see what it needs',
                               'read', file_bytes(part))
             # Any picture, not only keyframes: setup data before another picture stays in force into the next clip.
-            keyframes, _, carrying = setup_places(part, video['index'])
-            if not keyframes or carrying:
+            _, pictures, keys = clip_setup(part, video['index'], 'hevc')
+            if not keys or carried_units(pictures):
                 return False
     except (OSError, RuntimeError, ValueError, subprocess.SubprocessError):
         LOG.warning('Where the setup data of a clip is could not be read.', exc_info=True)
@@ -40344,6 +40425,21 @@ def build_join(sources, movies, trims, methods, attempt_folder, plan, early):
             if lost := join_mkv_pcm_label_lines(sources, movies, None, extension):
                 # Refuse, nothing is written.
                 raise ValueError(' '.join(lost))
+        # A clip that an earlier clip's setup data would carry into is copied with its own setup data in every keyframe,
+        # whichever way then appends (D-642).
+        for number in parts_at_risk(staged, movies):
+            folder = attempt_folder / f'carry-{number}'
+            folder.mkdir()
+            progress(f'Clip {number + 1}: an earlier clip changes its video setup data partway through, so this clip is '
+                     'given its own in every keyframe, or its pictures would break.')
+            [part], [described] = stage_for_append([sources[number]], [staged[number]], [movies[number]], folder,
+                                                   quiet=True, force=True)
+            if part == staged[number]:
+                # Nothing was missing after all.
+                continue
+            # What the copy replaces is not read again (a source is never removed).
+            join_space.release_staged(staged[number], attempt_folder, [*sources, part])
+            staged[number], movies[number] = part, described
         # Name the stage now running, for the progress display and any failure report.
         at('Checking join inputs')
         # Signatures of the first clip's tracks.
@@ -40561,7 +40657,7 @@ def build_join(sources, movies, trims, methods, attempt_folder, plan, early):
                 # before stops joining. An empty tuple catches nothing, so the other ways keep their own handling below.
                 except ((OSError, RuntimeError, ValueError, subprocess.CalledProcessError) if plain else ()) as error:
                     stop_if_drive_full(error, attempt_folder)
-                    progress(f'MKVToolNix could not make the join straight from the clips: {error}')
+                    progress(f'MKVToolNix could not make the join straight from the clips: {getattr(error, "short", error)}')
                     output.unlink(missing_ok=True)
                     for left in set(attempt_folder.iterdir()) - kept:
                         if left.is_dir() and not left.is_symlink():
@@ -40685,18 +40781,6 @@ def build_join(sources, movies, trims, methods, attempt_folder, plan, early):
                     except ExactJoinFailed as refused:
                         # What went wrong with MKVToolNix, where it was tried, is the reason worth giving.
                         raise refused from failure
-                    # FFmpeg does not reset setup data from one clip to the next.
-                    if ffmpeg_would_mix_setup(staged, movies):
-                        unsafe = ('FFmpeg cannot join these clips safely: one holds video setup data partway through, which '
-                                  'would carry into the clip after it and break its pictures.')
-                        if trial:
-                            progress(f'{unsafe} So MKVToolNix is tried on the whole sections.')
-                            trial = None
-                            continue
-                        reason = f' ({getattr(failure, "short", failure)})' if failure else ''
-                        raise CannotJoin(f'{unsafe} MKVToolNix could not make the join either'
-                                         f'{reason}. '
-                                         'Nothing was joined, and your files are unchanged.') from failure
                     ffmpeg_tried = True
                     # FFmpeg appends the sections as they were before MKVToolNix's copies, which can now go.
                     release_append_copies(attempt_folder, [*sources, *staged])

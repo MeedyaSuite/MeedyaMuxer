@@ -364,8 +364,8 @@ class SetupPartWayTests(unittest.TestCase):
     def movies(self, clips):
         return [worker.join_probe(clip) for clip in clips]
 
-    def mixes(self, clips):
-        return worker.ffmpeg_would_mix_setup(clips, self.movies(clips))
+    def at_risk(self, clips):
+        return worker.parts_at_risk(clips, self.movies(clips))
 
     def test_such_a_clip_is_never_appended_as_it_is(self):
         mkvmerge = worker.mkv_tool_path('mkvmerge')
@@ -376,21 +376,13 @@ class SetupPartWayTests(unittest.TestCase):
         self.assertEqual(worker.setup_coverage(self.part_way, 0)['pps'], 0)
         self.assertFalse(worker.plain_setup_join(pair, self.movies(pair), mkvmerge, []))
 
-    def test_ffmpegs_append_is_refused_only_where_the_setup_would_carry_on(self):
-        self.assertTrue(self.mixes([self.part_way, self.plain[1]]))
-        # Nothing follows it, or what follows states its own setup in every keyframe.
-        self.assertFalse(self.mixes([self.plain[1], self.part_way]))
+    def test_only_a_clip_the_setup_would_carry_into_is_at_risk(self):
+        self.assertEqual(self.at_risk([self.part_way, self.plain[1]]), [1])
+        # Nothing follows it.
+        self.assertEqual(self.at_risk([self.plain[1], self.part_way]), [])
         # A later clip whose keyframes do not state theirs is still at risk.
-        self.assertTrue(self.mixes([self.part_way, self.part_way]))
-        self.assertFalse(self.mixes(self.plain))
-
-    def test_the_join_refuses_ffmpeg_and_publishes_nothing(self):
-        out, printed = self.folder / 'out.mkv', io.StringIO()
-        with ffmpeg_route(), patch.object(worker, 'ffmpeg_would_mix_setup', lambda *arguments: True), \
-                contextlib.redirect_stdout(printed), contextlib.redirect_stderr(printed), self.assertRaises(SystemExit):
-            worker.run_join_job({'sources': [str(path) for path in self.plain], 'destination': str(out)})
-        self.assertIn('FFmpeg cannot join these clips safely', printed.getvalue())
-        self.assertFalse(out.exists())
+        self.assertEqual(self.at_risk([self.part_way, self.part_way]), [1])
+        self.assertEqual(self.at_risk(self.plain), [])
 
 
 class RoomDecisionTests(unittest.TestCase):
@@ -875,7 +867,7 @@ class ProgressWordsTests(JoinCase):
     def test_estimate_warning_and_the_step_before_the_first_read(self):
         order = []
         real_step, real_look = worker.job_progress.step, worker.setup_coverage_and_sei
-        real_places = worker.setup_places
+        real_places = worker.clip_setup
 
         def step(key, *args, **named):
             order.append(key)
@@ -891,7 +883,7 @@ class ProgressWordsTests(JoinCase):
             return real_places(*args)
 
         out, printed, worked = self.join('words.mkv', [
-            patch.object(worker, 'setup_places', places),
+            patch.object(worker, 'clip_setup', places),
             patch.object(worker, 'time_machine_running', lambda: True),
             patch.object(worker.job_progress, 'step', step),
             patch.object(worker, 'setup_coverage_and_sei', look)])

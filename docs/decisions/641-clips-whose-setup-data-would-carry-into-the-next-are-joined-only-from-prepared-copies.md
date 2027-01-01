@@ -1,7 +1,7 @@
 # D-641 · Clips whose video setup data would carry into the next clip are joined only from prepared copies
 
 **Date:** 2027-01-01
-**Status:** in force
+**Status:** superseded in part by D-642
 
 **Question:** An HEVC clip can state setup data before a picture that is not a keyframe. It stays in force into the clip appended after it, whose pictures then come out wrong, and the packet check (which decodes nothing) passes. Which ways of joining may such clips take?
 **Answer:** Applied from the standing principles (never publish a broken file; when unsure change nothing and say so), not asked: MKVToolNix does not append them as they are (every picture is now looked at, not only keyframes), and FFmpeg stream copy is not used where a later clip does not state its own setup in every keyframe. Only MKVToolNix from prepared copies resets it; if that cannot make the join, nothing is joined and the message says why.
