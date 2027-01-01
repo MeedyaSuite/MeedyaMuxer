@@ -1,15 +1,15 @@
 # Handoff (current state only; overwritten, not appended)
 
-Updated 31 December 2026.
+Updated 1 January 2027.
 
 ## Now
-- Version 0.38.0, **internal test build 115**: made, Developer ID signed, notarised, stapled, accepted by Gatekeeper. Not published. Not yet verified.
-- All work is on branch `wip`. Main AI tool: Claude Code. Next build number: 116.
-- The apps are in the main checkout's `build/test/`. Same app code as builds 113 and 114.
-- Build 115 carries the guide as it was before the documentation sweep of 30 December; the corrected guide and in-app text need build 116.
+- Version 0.38.0, **internal test build 116** (from `b942c4ed`): made, Developer ID signed, notarised, stapled, accepted by Gatekeeper. Not published. Not yet tried.
+- All work is on branch `wip`. Main AI tool: Claude Code. Next build number: 117.
+- Normal and Plus apps are in the main checkout's `build/test/` (115 moved to `build/test/build115/`). The private Plus FFmpeg folder is now `build/tool-builds/plus-ffmpeg-full` (the copy in the temporary area lost its licence files to the system clean-up).
+- Try build 116: a mixed frame rate join, and a join with a surround downmix (listen on a receiver if possible).
 - Newest published build: 88 (0.36.1, pre-release on `alpha`).
 - Full test suite at commit `81a7ff6c` (all naming, sing-along and wording changes): 5,927 tests, 1 failure, 5 skipped. The failure was a random one: the decoding-message count for a damaged file depended on thread timing. Fixed in the commit that carries this page; the analysis tests pass (the once-failing one 20 times in a row). The full suite has not been run again since that fix or the damaged-checksum-list fix (`fe8ad8d0`).
-- Build 115's DMG is in `.claude/worktrees/b115-build-final/build/release/`.
+- Build 116's DMG and `.sha256` are in `.claude/worktrees/b116-build/build/release/`.
 
 - Joining mixed frame rates (#791, #207, D-629) is built and pushed, after build 115. Opus review round 1 found five serious faults and round 2 two more, caused by those fixes (the 16:9 choice refused ordinary files; long films refused because Apple's decoder ran out of time). All fixed; round 3, the last allowed, passed except that the 16:9 choice (engine only, no button yet) still refuses MPEG-2 MKVs made by MKVToolNix: #798. Speed-up of that check: #797. Smaller points: #796. Full suite at `1ff74607`: 6,008 tests, 1 failure (a working folder not on the clean-up list, fixed in `ae5faac2`). No Codex review, no real files or players. The "this video is really 16:9 / 4:3" choice is in the engine only (`declaredShape` job field); the app has no control for it.
 - Known not to join: Apple hardware HEVC first and x265 with B-frames second, at one frame rate, into MP4 or MOV (#791).
@@ -33,7 +33,7 @@ Updated 31 December 2026.
 - GitHub's private reporting, secret scanning, push protection and branch protection are all off (#773). `SECURITY.md` has no private route that works: the organisation profile shows no email address. (The owner decided on 30 December to keep the repository public.)
 - Which licence the project has (#774).
 - Button questions (#770), the stray file and old branches (#771), the shared rules folder (#772).
-- Try build 115.
+- Try build 116.
 - The shared side-file standard: seven questions in MeedyaSuite-specs pull request 20, then merging it. Muxer differs from the agreed safe file writing standard until they are answered. HDR burn-in rules are specs issue 19.
 
 ## Where things are
