@@ -33483,7 +33483,7 @@ def verify_join_packets(sources, output, movies, scratch, primed=None, facts=Non
             # Priming or padding changed, other than in the allowed cases above.
             if (padding != kept_padding and not unpadded) or (kept_skip != skip and not dropped):
                 # Refuse.
-                raise JoinMismatch(f'Joining changed audio priming or end padding in track {slot + 1}.', segment)
+                raise JoinMismatch(f'Joining changed audio priming or end padding in track {slot + 1}.', segment, slot)
             # When the skip was dropped, report it to the caller for that clip and track.
             if dropped and primed is not None:
                 # Note how many samples were dropped.
@@ -36692,9 +36692,10 @@ class ChapterMismatch(ValueError):
 class JoinMismatch(ValueError):
     """The check refused the joined file at a packet of one clip; segment is that clip's place, from 0."""
 
-    def __init__(self, message, segment):
+    def __init__(self, message, segment, slot=None):
         super().__init__(message)
-        self.segment = segment
+        # slot: the track, from 0, given only where the refusal is about what a sound packet holds (D-640).
+        self.segment, self.slot = segment, slot
 
 
 # MKVToolNix changed the packets of a track (segment is the clip, slot the track, both counted from 0).
@@ -40521,16 +40522,28 @@ def build_join(sources, movies, trims, methods, attempt_folder, plan, early):
                         else:
                             left.unlink(missing_ok=True)
                     facts.clear()
+                    # Only the sound check failed (a sound packet's content, priming or end padding, on the first run, with no
+                    # video retry before it):
+                    # prepared copies change nothing in the sound, so the earlier way would fail the same check. Only when
+                    # FFmpeg can follow; anything else, or a failure of uncertain kind, still goes the earlier way (D-640).
+                    sound_only = (isinstance(error, (PacketsChanged, JoinMismatch)) and not passthrough
+                                  and error.slot is not None
+                                  and part_movies[0]['streams'][error.slot]['codec_type'] == 'audio'
+                                  and ffmpeg_join_reachable(methods, movies))
                     plain, passthrough, copy_run_skipped, chapters_written, failure = False, False, False, False, error
-                    try:
-                        # Prepared copies and the joined file can both be there at once. Exact, never rounded (D-637).
-                        require_room(attempt_folder, 2 * file_bytes(*staged), 'joining from prepared copies')
-                    except NoRoom as short:
-                        progress(f'{short} So the earlier way with MKVToolNix is left out, and FFmpeg stream copy is '
-                                 'tried.')
+                    if sound_only:
+                        progress('Only the sound check failed, and prepared copies do not change the sound, so the earlier way '
+                                 'with MKVToolNix is left out. FFmpeg stream copy is tried.')
                     else:
-                        progress('It is tried again the earlier way, with prepared copies.')
-                        continue
+                        try:
+                            # Prepared copies and the joined file can both be there at once. Exact, never rounded (D-637).
+                            require_room(attempt_folder, 2 * file_bytes(*staged), 'joining from prepared copies')
+                        except NoRoom as short:
+                            progress(f'{short} So the earlier way with MKVToolNix is left out, and FFmpeg stream copy is '
+                                     'tried.')
+                        else:
+                            progress('It is tried again the earlier way, with prepared copies.')
+                            continue
                 except CannotJoin:
                     # Re-raise it unchanged.
                     raise

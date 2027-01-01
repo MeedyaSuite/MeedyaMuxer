@@ -1,7 +1,8 @@
 # D-638 · MKVToolNix joins HEVC clips with one setup without prepared copies, and the earlier way stays behind it
 
 **Date:** 2027-01-01
-**Status:** in force
+**Status:** superseded in part by D-640 (a sound-only failure skips the earlier way)
+**Superseded in part by:** D-640
 
 **Question:** Can a join stop needing prepared copies of its clips, and what happens when that does not work?
 **Answer:** When every clip is HEVC, all state the same setup data, no keyframe carries its own, no start is exact or re-compressed and no picture shapes differ, and MKVToolNix can be told to leave that setup data alone, the clips are appended as they are (applied, not asked: the file is checked as before). The owner asked for a way back, case by case: when a try without copies fails any check or errors, the join is next made the earlier way (MKVToolNix from prepared copies) if there is room for that then, then by FFmpeg stream copy as before; with no room it goes straight to FFmpeg. So nothing that joined before stops joining. The figure shown before the start is the one for the way without copies, and the log says which way was used and why the first one failed.

@@ -324,11 +324,11 @@ def video_bytes(path):
 class PlainSetupTests(unittest.TestCase):
     """HEVC clips stating one setup are appended by MKVToolNix as they are, with no prepared copies (#808)."""
 
-    def join(self, inside=None, patches=()):
+    def join(self, inside=None, patches=(), sound=False):
         held = tempfile.TemporaryDirectory()
         self.addCleanup(held.cleanup)
         folder = Path(held.name).resolve()
-        clips = [make_hevc(folder / f'{n}.mkv', n, sound=False) for n in range(2)]
+        clips = [make_hevc(folder / f'{n}.mkv', n, sound=sound) for n in range(2)]
         if inside is not None:
             # That clip carries its setup data in its keyframes too.
             clips[inside] = worker.add_inband_setup(clips[inside], folder / 'inside', 0)
@@ -430,6 +430,42 @@ class PlainSetupTests(unittest.TestCase):
         self.assertIn('It is tried again the earlier way, with prepared copies.', printed)
         self.assertIn('MKVToolNix join could not be verified: made to fail', printed)
         self.assertIn('Joined by FFmpeg stream copy.', printed)
+
+    # Fails the packet check of the try without prepared copies, on one kind of track (D-640).
+    def failing_check(self, slot):
+        real, plain = worker.verify_join_output, []
+        append = worker.append_join_clips
+
+        def noted(*arguments, **named):
+            plain[:] = [named.get('keep_setup', False)]
+            return append(*arguments, **named)
+
+        def verify(*arguments, **named):
+            if plain == [True]:
+                raise worker.PacketsChanged('made to change', 0, slot)
+            return real(*arguments, **named)
+
+        return [patch.object(worker, 'append_join_clips', noted), patch.object(worker, 'verify_join_output', verify)]
+
+    def test_a_sound_only_failure_goes_straight_to_ffmpeg(self):
+        _, _, printed = self.join(sound=True, patches=self.failing_check(1))
+        self.assertIn('Only the sound check failed', printed)
+        self.assertNotIn('now carry their setup data', printed)
+        self.assertNotIn('It is tried again the earlier way', printed)
+        self.assertIn('Joined by FFmpeg stream copy.', printed)
+
+    # The failure seen for real: MKVToolNix repacks FFmpeg's AC-3 priming, with or without prepared copies.
+    def test_ffmpeg_written_ac3_goes_straight_to_ffmpeg(self):
+        _, _, printed = self.join(sound=True)
+        self.assertIn('Only the sound check failed', printed)
+        self.assertNotIn('now carry their setup data', printed)
+        self.assertIn('Joined by FFmpeg stream copy.', printed)
+
+    def test_a_video_failure_is_still_made_again_with_copies(self):
+        _, _, printed = self.join(sound=True, patches=self.failing_check(0))
+        self.assertNotIn('Only the sound check failed', printed)
+        self.assertIn('It is tried again the earlier way, with prepared copies.', printed)
+        self.assertIn('now carry their setup data', printed)
 
     def test_a_later_check_failing_makes_the_join_again_with_copies(self):
         real, calls = worker.restore_regional_languages, []
