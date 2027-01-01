@@ -568,6 +568,16 @@ class Measured(unittest.TestCase):
             # Return the estimate unchanged.
             return result
 
+        # These clips' FFmpeg AC-3 cannot be appended by MKVToolNix. The earlier way, with prepared copies, is a
+        # fallback that the figure shown does not cover and that is taken only when there is room for it (D-638), so
+        # here the drive is taken to have the figure's room and no more: the join must still be made within it.
+        real_room = worker.require_room
+
+        def as_shown(folder, more, doing):
+            if doing == 'joining from prepared copies':
+                raise worker.NoRoom('No room beyond the figure shown.')
+            return real_room(folder, more, doing)
+
         # A background thread that runs the sampler.
         thread = threading.Thread(target=poll)
         # Start it.
@@ -576,7 +586,7 @@ class Measured(unittest.TestCase):
         try:
             # Install the three wrappers.
             with patch.object(worker, 'run', measured_run), patch.object(join_space, 'release_staged', measured_release), \
-                    patch.object(join_space, 'estimate', noted):
+                    patch.object(join_space, 'estimate', noted), patch.object(worker, 'require_room', as_shown):
                 # Start any extra patches the test asked for.
                 for item in patches:
                     # Activate it.
@@ -1217,6 +1227,8 @@ class Savings(unittest.TestCase):
         cls.small = [sound_clip(cls.folder / f'small{n}.mkv', ['aac']) for n in (1, 2)]
         cls.film = sound_clip(cls.folder / 'film.mkv', ['ac3', 'ac3'], seconds=120, noise=True)
         cls.clips = [*cls.small, cls.film]
+        # MKVToolNix cannot append FFmpeg's AC-3 without changing its priming, so its own route uses AAC.
+        cls.aac_film = sound_clip(cls.folder / 'aacfilm.mkv', ['aac', 'aac'], seconds=120, noise=True)
 
     def test_a_clip_pairing_does_not_change_is_not_written_again(self):
         movies = [worker.mark_slots(worker.join_probe(path)) for path in self.clips]
@@ -1236,6 +1248,7 @@ class Savings(unittest.TestCase):
     def measured(self, extension, route):
         real_run, real_report, real_append = worker.run, join_space.report, worker.append_join_clips
         real_release = join_space.release_staged
+        clips = [*self.small, self.aac_film] if route == 'mkvtoolnix' else self.clips
         with tempfile.TemporaryDirectory() as held:
             out = Path(held).resolve()
             peak, asked, done = [0], [], threading.Event()
@@ -1275,13 +1288,16 @@ class Savings(unittest.TestCase):
                         patch.object(join_space, 'report', report), patch.object(worker, 'append_join_clips', append), \
                         patch.object(join_space, 'ROUND_NEED_TO', 10 ** 15), \
                         patch.object(worker, 'agree_to_losses', lambda *a, **k: None):
-                    text = sections_joined([(path, None, None) for path in self.clips], final,
-                                           {'sources': [str(path) for path in self.clips], 'destination': str(final),
-                                            'layout': PAIRED, 'convertAudioTracks': FILM})
+                    text = sections_joined([(path, None, None) for path in clips], final,
+                                           {'sources': [str(path) for path in clips], 'destination': str(final),
+                                            'layout': PAIRED,
+                                            **({'convertAudioTracks': FILM} if route == 'ffmpeg' else {})})
             finally:
                 done.set()
                 thread.join()
             size = final.stat().st_size
+        # The route named is the one that made the file.
+        self.assertEqual('Appending with FFmpeg' in text, route == 'ffmpeg', text)
         print(f'{extension} {route}: measured {peak[0] / 1e6:.1f} MB, asked {asked[0] / 1e6:.1f} MB, '
               f'finished {size / 1e6:.1f} MB', file=sys.stderr)
         return peak[0], asked[0], size
@@ -1297,7 +1313,7 @@ class Savings(unittest.TestCase):
                     # One figure covers both ways of joining, so it is held against the larger, MKVToolNix's.
                     if route == 'mkvtoolnix':
                         self.assertLessEqual(asked, 1.3 * peak + join_space.PAD + 16e6)
-                    if extension == '.mkv' and route == 'ffmpeg':
+                    if extension == '.mkv':
                         # The finished file and the small converted copies: the film is never copied.
                         self.assertLessEqual(peak, 1.1 * finished + 3 * tiny)
                     if extension != '.mkv':

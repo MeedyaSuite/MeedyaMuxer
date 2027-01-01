@@ -64,7 +64,7 @@ class RemuxRoomTests(unittest.TestCase):
             thread.start()
             printed = io.StringIO()
             try:
-                with patch.object(free_space, 'prepare', lambda where, needed: asked.append(needed)), \
+                with patch.object(free_space, 'prepare', lambda where, needed, least=None: asked.append(needed)), \
                         patch.object(worker, 'run', run), contextlib.redirect_stdout(printed):
                     worker.remux(source, out, print)
             finally:
@@ -78,18 +78,21 @@ class RemuxRoomTests(unittest.TestCase):
 
 class PrepareTests(unittest.TestCase):
 
-    def prepared(self, needed, free, usable):
+    def prepared(self, needed, free, usable, least=None):
         asked = []
         found = free_space.Room(free, usable - free, usable, 10 * usable)
         with patch.object(free_space, 'room', lambda folder: found), \
                 patch.object(free_space.make_room, 'wanted', lambda: True), \
                 patch.object(free_space.make_room, 'once', lambda folder, needed, *rest: asked.append(needed)), \
                 patch.object(free_space.job_control, 'arm_space_guard', lambda *a: None):
-            free_space.prepare(Path('.'), needed)
+            free_space.prepare(Path('.'), needed, least)
         return asked
 
     def test_a_figure_bigger_than_the_drive_can_give_still_clears_what_it_can(self):
-        self.assertEqual(self.prepared(100, free=10, usable=60), [60])
+        self.assertEqual(self.prepared(100, free=10, usable=60, least=50), [60])
+        # Nothing is cleared when clearing could not make even the least fit.
+        self.assertEqual(self.prepared(100, free=10, usable=40, least=50), [])
+        self.assertEqual(self.prepared(100, free=10, usable=60), [])
         self.assertEqual(self.prepared(50, free=10, usable=60), [50])
         self.assertEqual(self.prepared(5, free=10, usable=60), [])
 

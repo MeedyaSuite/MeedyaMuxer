@@ -368,6 +368,15 @@ class PlainSetupTests(unittest.TestCase):
         self.assertEqual(worker.one_setup(movies[:2]), 'CRC32:1')
         self.assertIsNone(worker.one_setup(movies))
 
+    def test_the_ten_second_look_tells_the_two_kinds_apart(self):
+        with tempfile.TemporaryDirectory() as held:
+            folder = Path(held).resolve()
+            clip = make_hevc(folder / 'a.mkv', 0, sound=False)
+            inside = worker.add_inband_setup(clip, folder / 'inside', 0)
+            video = {'index': 0}
+            self.assertFalse(worker.keyframes_carry_setup(clip, video))
+            self.assertTrue(worker.keyframes_carry_setup(inside, video))
+
     def test_setup_inside_one_clip_still_gets_copies(self):
         _, _, printed = self.join(inside=1)
         self.assertIn('now carry their setup data', printed)
@@ -630,7 +639,8 @@ class TrialAppendTests(JoinCase):
                                                        patch.object(worker, 'stage_for_append', stage)])
         self.assertTrue(worked, printed)
         self.assertIn('did not pass at a join point', printed)
-        self.assertEqual(full, [True])
+        # The way without prepared copies has its trial, then the earlier way has its own (D-638); no full preparation.
+        self.assertEqual(full, [True, True])
         self.assertEqual([title for title, _ in chapters_of(out)], [title for title, _ in EXPECTED])
 
     def test_mkvtoolnix_is_still_tried_in_full_when_ffmpeg_then_fails(self):
@@ -643,7 +653,7 @@ class TrialAppendTests(JoinCase):
 
         out, printed, worked = self.join('back.mkv', [
             patch.object(worker, 'TRIAL_APPEND_FROM', 0), patch.object(worker, 'append_join_clips', append),
-            patch.object(worker, 'trial_append_failure', lambda *a: 'a false alarm')])
+            patch.object(worker, 'trial_append_failure', lambda *a, **k: 'a false alarm')])
         self.assertIn('MKVToolNix is now tried on the whole sections', printed)
         self.assertIn('Appending with MKVToolNix', printed)
 
@@ -658,7 +668,7 @@ class TrialAppendTests(JoinCase):
 
         out, printed, worked = self.join('full.mkv', [
             patch.object(worker, 'TRIAL_APPEND_FROM', 0), patch.object(worker, 'require_room', require),
-            patch.object(worker, 'trial_append_failure', lambda *a: 'a false alarm')])
+            patch.object(worker, 'trial_append_failure', lambda *a, **k: 'a false alarm')])
         # MKVToolNix needs less than FFmpeg would have: it is tried on the whole sections. It cannot make these clips,
         # so the lack of room is what is reported.
         self.assertFalse(worked)
@@ -688,7 +698,7 @@ class NoRoomAfterTrialTests(JoinCase):
 
         out, printed, worked = self.join('room.mkv', [
             patch.object(worker, 'TRIAL_APPEND_FROM', 0), patch.object(worker, 'require_room', require),
-            patch.object(worker, 'trial_append_failure', lambda *a: 'a false alarm')])
+            patch.object(worker, 'trial_append_failure', lambda *a, **k: 'a false alarm')])
         self.assertTrue(worked, printed)
         self.assertTrue(out.exists(), printed)
 

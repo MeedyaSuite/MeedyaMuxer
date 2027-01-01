@@ -98,15 +98,16 @@ def check(folder, needed, given=None, clear=True):
 
 # The start of a large copy that makes no space check of its own: ask for room (when switched on) and watch the drive.
 # needed is only an estimate (about the source's size), so this never refuses the job and never raises.
-def prepare(folder, needed):
+def prepare(folder, needed, least=None):
     try:
         found = room(folder)
         if found.free >= needed or not found.expected:
             return
         # Only when the forecast could cover the copy: otherwise macOS would be pushed to clear for nothing.
-        # Never more than macOS says it can clear: a bigger figure than the drive can give still clears what it can.
+        # macOS is asked only when clearing can help: when least (what the copy cannot do without) fits. The figure may be
+        # larger than that (a second pass); then it is cleared as far as macOS says it can (D-639).
         wanted = min(needed, found.usable)
-        if make_room.wanted() and wanted > found.free:
+        if make_room.wanted() and found.usable >= (needed if least is None else least) and wanted > found.free:
             make_room.once(folder, wanted, found.free + found.expected, lambda: shutil.disk_usage(folder).free,
                            job_control._say)
         if shutil.disk_usage(folder).free < needed:

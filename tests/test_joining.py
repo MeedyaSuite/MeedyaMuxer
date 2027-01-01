@@ -1901,7 +1901,8 @@ class GeneratedJoinTests(unittest.TestCase):
                     # MKV output says priming is kept only at the very start (and the other outputs do not say it).
                     self.assertEqual('MKV keeps sound priming only at the very start' in text, extension == '.mkv')
                     # The setup-data notice appears for HEVC only.
-                    self.assertEqual('setup data inside the video' in text, kind == media.HEVC)
+                    # Clips that state one setup are appended as they are, so nothing is added to their video (D-638).
+                    self.assertNotIn('setup data inside the video', text)
                     # For MKV, measure the output.
                     if extension == '.mkv':
                         # The number of pictures in a clip.
@@ -2513,6 +2514,8 @@ class GeneratedJoinTests(unittest.TestCase):
                 worker.ac3_frame_length(clip, track)
 
     # Scenario: HEVC video that carries SEI messages (extra information units) in each picture keeps them in the join. A failure means messages are dropped or setup data is copied into the packets.
+    # Through the earlier way, with prepared copies, which the join still falls back to (D-638).
+    @patch.object(worker, 'keeps_setup_as_is', lambda *arguments: False)
     def test_messages_in_the_videos_own_packets_are_kept(self):
         # The two source files.
         clips = []
@@ -2560,6 +2563,8 @@ class GeneratedJoinTests(unittest.TestCase):
         self.assertLessEqual(sum(digest not in stored for digest in had), keyframes)
 
     # Scenario: the filter that removes SEI is switched to one that keeps it. The join must be refused. A failure means copied messages could end up in the output.
+    # Through the earlier way, with prepared copies, which the join still falls back to (D-638).
+    @patch.object(worker, 'keeps_setup_as_is', lambda *arguments: False)
     def test_an_export_that_keeps_copied_messages_is_refused(self):
         # Two HEVC clips.
         clips = self.clips[media.HEVC][:2]
@@ -2576,6 +2581,8 @@ class GeneratedJoinTests(unittest.TestCase):
         self.assertFalse((self.folder / 'sei.mp4').exists())
 
     # Scenario: HEVC clips without sound are joined into MP4/MOV; the packets stay the sources' own. A failure means added setup data or changed packets.
+    # Through the earlier way, with prepared copies, which the join still falls back to (D-638).
+    @patch.object(worker, 'keeps_setup_as_is', lambda *arguments: False)
     def test_hevc_without_sound_keeps_the_sources_own_packets(self):
         # The clips.
         clips = []

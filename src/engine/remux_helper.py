@@ -4658,7 +4658,7 @@ def copy_spatial_movie(source, destination, report, update_progress=None):
         raise RuntimeError('That output already exists. Choose a new name.')
     # Probe (ffprobe) the source once; its result is the reference the copy is compared against.
     before = probe(source)
-    free_space.prepare(destination.parent, remux_room(source, destination))
+    free_space.prepare(destination.parent, remux_room(source, destination), Path(source).stat().st_size)
     # Remember which pictures (cover art style video tracks) are hidden or shown, so the copy can be checked for the
     # same.
     pictures = picture_edits(source)
@@ -5662,7 +5662,7 @@ def copy_programmes(source, destination, report, listing, chosen, **options):
     if any(len(target.name.encode()) > 255 for target in targets):
         # Refuse with an actionable message.
         raise RuntimeError('A channel name makes a file name that is too long. Choose a shorter name for the file.')
-    free_space.prepare(destination.parent, remux_room(source, destination))
+    free_space.prepare(destination.parent, remux_room(source, destination), Path(source).stat().st_size)
     # Tell the user that several files will be written, with each programme's name and target.
     report(f'This file holds {len(listing)} programmes. Each chosen programme is saved as its own file, with only '
            'its own tracks and its own channel name: ' + ', '.join(f'{item["name"]} to {target.name}'
@@ -7107,7 +7107,7 @@ def copy_plain(source, destination, report, update_progress=None, splice=True, p
     tag_source = Path(tags_from).resolve() if tags_from else source
     # Probe the source once.
     before = probe(source)
-    free_space.prepare(destination.parent, remux_room(source, destination))
+    free_space.prepare(destination.parent, remux_room(source, destination), Path(source).stat().st_size)
     # Refuse Apple APAC audio, which this copy cannot read (see library.refuse_apac).
     library.refuse_apac(before)
     # DTS:X Profile 2 (DTS-UHD) cannot be copied safely either (D-310).
@@ -8026,7 +8026,7 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
         # Ask for a new name.
         raise RuntimeError('That output already exists. Choose a new name.')
     # About the source's size will be written; ask for that room now and watch the drive (D-633). Never a refusal.
-    free_space.prepare(destination.parent, remux_room(source, destination))
+    free_space.prepare(destination.parent, remux_room(source, destination), Path(source).stat().st_size)
     # The IAMF sound inside the movie (D-309, #345) is for a new MP4 only: MKV, MOV and WebM lose the IAMF structure without
     # saying so (#336), and the original is never replaced.
     if iamf_in_movie is not None:
@@ -38117,7 +38117,7 @@ def keyframes_lack_setup(source, video):
 # cannot be told, yes is assumed.
 def keyframes_carry_setup(source, video):
     try:
-        units = ','.join(map(str, HEVC_SETUP_UNITS))
+        units = '|'.join(map(str, HEVC_SETUP_UNITS))
         text = run(tool('ffmpeg'), '-v', 'error', '-nostdin', '-t', '10', '-i', str(source), '-map',
                    f'0:{video["index"]}', '-c', 'copy', '-bsf:v', f'noise=drop=not(key),filter_units=pass_types={units}',
                    '-f', 'framehash', '-hash', 'md5', '-')
@@ -38158,8 +38158,10 @@ def plain_setup_join(parts, movies, mkvmerge, methods):
             or one_setup(movies) is None:
         return False
     try:
-        for part, movie in zip(parts, movies):
+        for number, (part, movie) in enumerate(zip(parts, movies)):
             video = next(track for track in movie['streams'] if is_motion_video(track))
+            job_progress.step(('look', number), f'Reading section {number + 1} of {len(parts)} to see what it needs',
+                              'read', file_bytes(part))
             coverage = setup_coverage_and_sei(part, video['index'])[0]
             if not coverage or not coverage.get('keyframes') or coverage['vps'] or coverage['sps'] or coverage['pps']:
                 return False
