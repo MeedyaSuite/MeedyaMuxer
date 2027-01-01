@@ -40,6 +40,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src' / 'engine'))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 # exact_sections cuts and re-compresses the start of a section; its verify_section is wrapped to watch staging.
 import exact_sections
+# free_space answers whether a step may start (D-633).
+import free_space
 # join_space estimates the staging space a join needs and releases checked intermediate files (#188, D-141; #308, D-142).
 import join_space
 # media_fixtures holds the ffmpeg location shared by the tests.
@@ -917,6 +919,184 @@ class Check(unittest.TestCase):
 
 
 # Run the tests when the file is executed directly.
+# Helper: a small HEVC MKV with the given sound tracks (codec names), as a television clip or the film would be.
+def sound_clip(path, codecs, seconds=2, noise=False):
+    command = [media.FFMPEG, '-v', 'error', '-nostdin', '-y', '-f', 'lavfi', '-i', f'testsrc2=s=640x360:r=25:d={seconds}' + (',noise=alls=40:allf=t' if noise else '')]
+    for number, _ in enumerate(codecs):
+        command += ['-f', 'lavfi', '-i', f'sine=frequency={300 + 100 * number}:sample_rate=48000:duration={seconds}']
+    command += ['-map', '0:v']
+    for number, codec in enumerate(codecs):
+        command += ['-map', f'{number + 1}:a', f'-c:a:{number}', codec, f'-b:a:{number}', '192k', f'-ac:a:{number}', '2']
+    # HEVC as FFmpeg writes it (setup data in the header only), which MKVToolNix needs a prepared copy of, as in the real job.
+    command += ['-c:v', 'libx265', '-preset', 'ultrafast', '-crf', '20', '-pix_fmt', 'yuv420p',
+                '-x265-params', 'level-idc=41:keyint=25:bframes=0:log-level=error', path]
+    run(*command)
+    return path
+
+
+# Pairs the two small clips' one sound track with each of the film's two tracks.
+PAIRED = [{'type': 'audio', 'template': [2, 1], 'cells': [1, 1, 1]},
+          {'type': 'audio', 'template': [2, 2], 'cells': [1, 1, 2]}]
+# Both output tracks match the film (clip 3).
+FILM = {'2': 2, '3': 2}
+
+
+@unittest.skipUnless(READY, 'needs FFmpeg with x265, and MKVToolNix')
+class Converted(unittest.TestCase):
+    """Only the clips whose sound is converted are counted a second time (#803)."""
+
+    @classmethod
+    def setUpClass(cls):
+        held = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(held.cleanup)
+        cls.folder = Path(held.name).resolve()
+        cls.small = [sound_clip(cls.folder / f'small{n}.mkv', ['aac']) for n in (1, 2)]
+        cls.film = sound_clip(cls.folder / 'film.mkv', ['ac3', 'ac3'], seconds=12, noise=True)
+        cls.clips = [*cls.small, cls.film]
+        cls.movies = [worker.join_probe(path) for path in cls.clips]
+
+    def converting(self, whole=None, tracks=None, layout=PAIRED, movies=None):
+        return worker.join_converting_clips(movies or self.movies, layout, whole, tracks)
+
+    def test_which_clips_get_a_converted_copy(self):
+        # The film is the format matched: it is never converted.
+        self.assertEqual(self.converting(tracks={2: 2, 3: 2}), {0, 1})
+        self.assertEqual(self.converting(whole=2), {0, 1})
+        # A clip already in the chosen format is left alone.
+        self.assertEqual(self.converting(whole=0), {2})
+        # Two tracks matched to different clips.
+        self.assertEqual(self.converting(tracks={2: 2, 3: 0}), {0, 1, 2})
+        # Uncompressed sound is still counted for every clip, and so is anything that cannot be worked out.
+        self.assertEqual(self.converting(whole=worker.LOSSLESS_AUDIO), {0, 1, 2})
+        self.assertEqual(self.converting(tracks={2: worker.LOSSLESS_AUDIO, 3: 2}), {0, 1, 2})
+        self.assertEqual(self.converting(whole=7), {0, 1, 2})
+
+    def test_the_owners_job_fits(self):
+        # Empty files that only report the sizes of the real job; they take no space.
+        with tempfile.TemporaryDirectory() as held:
+            sources = []
+            for number, size in enumerate((37_434_745, 11_131_383, 27_944_293_315)):
+                sources.append(Path(held) / f'{number}.mkv')
+                with sources[-1].open('wb') as file:
+                    file.truncate(size)
+            with patch.object(worker, 'keyframes_lack_setup', lambda *a: True):
+                needed = worker.join_space_estimate(
+                    sources, self.movies, [(None, None)] * 3, ['keyframe'] * 3, [None] * 3, '.mkv', PAIRED, 2,
+                    converting=self.converting(tracks={2: 2, 3: 2}))[0]
+        self.assertLess(needed, 86 * GB, needed / GB)
+        self.assertGreater(needed, 80 * GB, needed / GB)
+
+    def job(self, out, **more):
+        return {'sources': [str(path) for path in self.clips], 'destination': str(out), 'layout': PAIRED, **more}
+
+    def joined(self, out, *patches, **more):
+        for item in patches:
+            item.start()
+        try:
+            with patch.object(worker, 'agree_to_losses', lambda *a, **k: None):
+                return sections_joined([(path, None, None) for path in self.clips], out, self.job(out, **more))
+        finally:
+            for item in patches:
+                item.stop()
+
+    def test_the_estimate_covers_the_real_peak(self):
+        with tempfile.TemporaryDirectory() as held:
+            out = Path(held).resolve()
+            peak, needed, done = [0], [], threading.Event()
+            real_run, real_estimate = worker.run, join_space.estimate
+
+            def sample():
+                peak[0] = max(peak[0], allocated(out))
+
+            def poll():
+                while not done.is_set():
+                    sample()
+                    time.sleep(0.01)
+
+            def measured(*args):
+                try:
+                    return real_run(*args)
+                finally:
+                    sample()
+
+            def noted(*args):
+                result = real_estimate(*args)
+                needed.append(result[0])
+                return result
+
+            thread = threading.Thread(target=poll)
+            thread.start()
+            try:
+                self.joined(out / 'joined.mkv', patch.object(worker, 'run', measured),
+                            patch.object(join_space, 'estimate', noted), convertAudioTracks=FILM)
+            finally:
+                done.set()
+                thread.join()
+        print(f'measured {peak[0] / 1e6:.0f} MB, estimated {needed[0] / 1e6:.0f} MB', file=sys.stderr)
+        self.assertLessEqual(peak[0], needed[0])
+        self.assertLessEqual(needed[0], 1.3 * peak[0] + join_space.PAD + 16e6)
+
+    # The space goes after the start: the join stops before the copy that will not fit.
+    def refused(self, job_more, doing, name, layout=PAIRED):
+        real, calls, made = free_space.check, [], []
+
+        def check(folder, needed, *a, **k):
+            calls.append(needed)
+            if len(calls) == 1:
+                return real(folder, needed, *a, **k)
+            return False, free_space.Room(0, 0, 0, 1)
+
+        real_made = getattr(worker, name)
+
+        def copy_made(*a, **k):
+            made.append(1)
+            return real_made(*a, **k)
+
+        with tempfile.TemporaryDirectory() as held:
+            out = Path(held).resolve()
+            before = [digest(path) for path in self.clips]
+            with self.assertRaises(AssertionError) as caught:
+                self.joined(out / 'joined.mkv', patch.object(free_space, 'check', check),
+                            patch.object(worker, name, copy_made), layout=layout, **job_more)
+            self.assertEqual(list(out.glob('.meedya-*')), [])
+            self.assertFalse((out / 'joined.mkv').exists())
+        self.assertIn(f'Not enough free space left on', str(caught.exception))
+        self.assertIn(doing, str(caught.exception))
+        self.assertEqual(made, [])
+        self.assertEqual([digest(path) for path in self.clips], before)
+
+    def test_no_room_to_arrange_the_tracks(self):
+        self.refused({'convertAudioTracks': FILM}, 'for arranging the paired tracks', 'arrange_join_clip')
+
+    def test_no_room_to_convert_the_sound(self):
+        self.clips = [self.small[0], sound_clip(self.folder / 'other.mkv', ['ac3'])]
+        self.refused({'convertAudioTo': 0}, 'for converting the sound', 'convert_join_audio', layout=None)
+
+    # The figure shown before Join is the figure the join then uses.
+    def test_the_check_and_the_join_agree(self):
+        with tempfile.TemporaryDirectory() as held:
+            out = Path(held).resolve() / 'joined.mkv'
+            with patch.object(worker, 'start_run_log', return_value=(out.with_suffix('.log'), None)), \
+                    patch.object(worker, 'close_run_log'), patch('sys.stdout', new_callable=io.StringIO) as printed:
+                worker.run_join_check(self.job(out))
+            line = next(x for x in printed.getvalue().splitlines() if x.startswith('MEEDYA_JOIN_CHECK='))
+            checked = json.loads(line.split('=', 1)[1])['space']['needed']
+            real, asked = free_space.check, []
+
+            def check(folder, needed, *a, **k):
+                asked.append(needed)
+                return real(folder, needed, *a, **k)
+
+            self.joined(out, patch.object(free_space, 'check', check), convertAudioTracks=FILM)
+        self.assertEqual(checked, asked[0])
+
+    def test_clearing_too_little_is_not_mentioned(self):
+        words = join_space.report(100 * GB, 'x', GB, 50 * GB, '/', expected=GB // 5)
+        self.assertIn('50 GB is free.', words)
+        self.assertNotIn('15 GB', words)
+        self.assertNotIn('15 GB', free_space.said(free_space.Room(111 * GB, GB // 5, 111 * GB, 2000 * GB)))
+
+
 if __name__ == '__main__':
     # unittest.main discovers and runs the classes above.
     unittest.main()

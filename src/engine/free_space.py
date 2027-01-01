@@ -123,7 +123,8 @@ def with_errors(message, lines):
 # The figures in words for a refusal.
 def said(found):
     text = f'{gigabytes(found.free, up=False)} is free'
-    if found.expected:
+    # Clearable space adds nothing until there is more of it than is kept back.
+    if found.expected > KEEP_BACK:
         text += (f' now and macOS expects to clear about {gigabytes(found.expected, up=False)} more, but '
                  f'{gigabytes(KEEP_BACK)} is kept free for the Mac itself')
     return text

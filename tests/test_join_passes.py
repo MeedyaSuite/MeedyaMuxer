@@ -354,6 +354,23 @@ class TrialAppendTests(JoinCase):
         self.assertIn('MKVToolNix is now tried on the whole sections', printed)
         self.assertIn('Appending with MKVToolNix', printed)
 
+    # A full drive at FFmpeg's append, after a failed trial, is not "FFmpeg could not be verified" (#803).
+    def test_no_room_is_not_taken_as_a_failed_ffmpeg_check(self):
+        real = worker.require_room
+
+        def require(folder, more, doing):
+            if doing == 'appending the sections with FFmpeg':
+                raise worker.NoRoom('No room, made so by this test.')
+            return real(folder, more, doing)
+
+        out, printed, worked = self.join('full.mkv', [
+            patch.object(worker, 'TRIAL_APPEND_FROM', 0), patch.object(worker, 'require_room', require),
+            patch.object(worker, 'trial_append_failure', lambda *a: 'a false alarm')])
+        self.assertFalse(worked)
+        self.assertIn('No room, made so by this test.', printed)
+        self.assertNotIn('could not be verified either', printed)
+        self.assertNotIn('Appending with MKVToolNix', printed)
+
     def test_small_joins_are_not_tried(self):
         out, printed, worked = self.join('small.mkv')
         self.assertTrue(worked, printed)

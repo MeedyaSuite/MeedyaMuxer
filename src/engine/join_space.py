@@ -283,7 +283,8 @@ def report(needed, stage, finished, free, folder, keyframes=None, expected=0, al
     enough = allowed or usable >= needed
     # The free space in words; what macOS can clear is said only when it matters.
     free_words = f'{gigabytes(free, up=False)} is free.'
-    if free < needed and expected:
+    # Clearable space counts for nothing until there is more of it than is kept back, so it is not mentioned before that.
+    if free < needed and expected > KEEP_BACK:
         free_words = (f'{gigabytes(free, up=False)} is free now, and macOS expects to clear about '
                       f'{gigabytes(expected, up=False)} more when it is needed')
         free_words += (' (old local backup snapshots, caches, and local copies of files that are also in iCloud, which '

@@ -31528,6 +31528,41 @@ def join_audio_sizing(whole, tracks):
     return next(iter(tracks.values()))
 
 
+# join_differing_clips: the clips whose track must be converted to match one clip's. Inputs: the clips' partner tracks for one
+# output track, and the number of the clip matched. Output: a set of clip numbers.
+def join_differing_clips(peers, reference):
+    wanted = join_track_signature(peers[reference])
+    return {number for number, track in enumerate(peers) if join_track_signature(track) != wanted}
+
+
+# join_converting_clips: which clips get a second, converted copy on disk, for the space estimate (#803). A clip already in
+# the format matched is left as it is. Inputs: the probe dicts as read, the chosen layout or None, and the two audio answers
+# (see join_audio_request). Output: a set of clip numbers; every clip for uncompressed or lossless sound (an upper bound) and
+# whenever it cannot be worked out, so the estimate is never too low.
+def join_converting_clips(movies, layout, whole, tracks):
+    everyone = set(range(len(movies)))
+    if any(answer in LOSSLESS_CHOICES for answer in ([whole] if tracks is None else tracks.values())):
+        return everyone
+    try:
+        if layout is not None:
+            rows = read_layout(layout, movies)
+            movies = [planned_clip(movies, rows, number) for number in range(len(movies))]
+        if tracks is None:
+            if whole not in range(len(movies)):
+                return everyone
+            wanted = join_audio_format(movies[whole])
+            return {number for number, movie in enumerate(movies) if join_audio_format(movie) != wanted}
+        found = set()
+        for slot in join_differing_tracks(movies):
+            answer = tracks.get(slot['key'])
+            if answer not in range(len(movies)):
+                return everyone
+            found |= join_differing_clips(slot['peers'], answer)
+        return found
+    except (ValueError, KeyError, IndexError, TypeError, StopIteration):
+        return everyone
+
+
 # plan_join_tracks: the conversions each clip needs when each differing output track has its own answer (D-494), and the reasons that
 # block the join. Inputs: the sources, probe dicts, the staged files, the per-track answers, the speaker mode and the output extension.
 # Output: (per clip list of (track, target), blocking messages). Each target carries `reference_path`, the file whose Dolby settings it
@@ -38079,13 +38114,15 @@ def join_attempts(methods, choices):
 # The space a join needs on the drive it stages on, as (bytes needed, the stage that needs them, finished size,
 # bytes needed with every section on a keyframe). movies are the clips as read, before pairing or converting.
 def join_space_estimate(sources, movies, trims, methods, choices, extension, layout=None, reference=None,
-                        reordered=False):
+                        reordered=False, converting=None, facts=None):
+    # converting: the clips that get a converted copy (None means every clip). facts: a cache a caller asking several
+    # times may pass in, so no clip is read twice.
     # True for MP4 and MOV outputs, which the estimate treats differently.
     quicktime = extension in QUICKTIME_EXTENSIONS
     # MKVToolNix is used when mkvmerge is installed and the order was not changed.
     mkvtoolnix = bool(mkv_tool_path('mkvmerge')) and not reordered
     # Cache of per-clip facts so each clip is probed only once.
-    facts = {}
+    facts = {} if facts is None else facts
 
     # Inner function: facts for one clip.
     def clip_facts(source, movie):
@@ -38140,8 +38177,8 @@ def join_space_estimate(sources, movies, trims, methods, choices, extension, lay
                             for track in movie['streams'] if track['codec_type'] == 'audio')
             # Extra staged picture copies after pairing, if there is a layout.
             layers = (size,) if layout is not None else ()
-            # A converted-sound reference adds one more copy.
-            if reference is not None:
+            # A clip whose sound is converted gets one more copy.
+            if reference is not None and (converting is None or number in converting):
                 # Add the section plus its converted sound.
                 layers += (size + sound,)
             # Describe the section to the estimate.
@@ -39082,9 +39119,38 @@ def refuse_sound_mp4_cannot_hold(sources, movies, extension, job):
                              'hold it unchanged, or convert the sound. Nothing was joined.')
 
 
+# join_space_answers: the sound answers to size a join for. Inputs: the job, the probe dicts as read, the sources and what the
+# check found. Output: a list of (whole answer, per-track answers): the job's own once it has one, otherwise every offered
+# whole-join answer and, for the per-track menus, the cheapest and the dearest pick. [(None, None)] when nothing is converted.
+def join_space_answers(job, movies, sources, result):
+    whole, tracks = join_audio_request(job)
+    if whole is not None or tracks is not None:
+        return [(whole, tracks)]
+    answers = [(option['reference'], None) for option in result.get('options', [])]
+    menus = result.get('tracks') or []
+    if menus and all(menu.get('options') for menu in menus):
+        planned = movies
+        if job.get('layout') is not None:
+            rows = read_layout(job['layout'], movies)
+            planned = [planned_clip(movies, rows, number) for number in range(len(movies))]
+        peers = {slot['key']: slot['peers'] for slot in join_differing_tracks(planned)}
+
+        # Lossless is the largest; otherwise the bytes of the clips this answer converts.
+        def cost(menu, option):
+            reference = option['reference']
+            if reference in LOSSLESS_CHOICES or menu['output'] not in peers:
+                return (1, 0)
+            return (0, sum(sources[number].stat().st_size for number in join_differing_clips(peers[menu['output']], reference)))
+
+        for pick in (min, max):
+            answers.append((None, {menu['output']: pick(menu['options'], key=lambda option: cost(menu, option))['reference']
+                                   for menu in menus}))
+    return answers or [(None, None)]
+
+
 # What the join check says about space, for the destination the app named; None without one, or where it cannot be
 # worked out (the join then checks for itself). The numbers are bytes.
-def join_check_space(job, sources, movies, trims, choices):
+def join_check_space(job, sources, movies, trims, choices, result=None):
     # Without a destination there is no drive to check.
     if not job.get('destination'):
         # Return None: with no destination there is no drive to measure.
@@ -39094,11 +39160,18 @@ def join_check_space(job, sources, movies, trims, choices):
     try:
         # A start method per clip: the one chosen, or keyframe when a clip has no start.
         methods = [choice['method'] if choice else exact_starts.KEYFRAME for choice in choices]
-        # Ask for the space estimate (bytes needed, the busiest stage, the finished size, and the figure with all
-        # keyframes).
-        needed, stage, finished, keyframes = join_space_estimate(
-            sources, movies, trims, methods, choices, destination.suffix.lower(), job.get('layout'),
-            join_audio_sizing(*join_audio_request(job)), forecast_reordered(movies, sources, job.get('layout')))
+        # Each sound answer the join can be given: the job's own, or every one the check is about to offer (#803).
+        answers = join_space_answers(job, movies, sources, result or {})
+        reordered, facts, sizes = forecast_reordered(movies, sources, job.get('layout')), {}, []
+        for whole, tracks in answers:
+            # Bytes needed, the busiest stage, the finished size, and the figure with all keyframes.
+            sizes.append(join_space_estimate(
+                sources, movies, trims, methods, choices, destination.suffix.lower(), job.get('layout'),
+                join_audio_sizing(whole, tracks), reordered,
+                converting=join_converting_clips(movies, job.get('layout'), whole, tracks), facts=facts))
+        # The least any answer needs decides whether the join can be made; the most is said as well.
+        needed, stage, finished, keyframes = min(sizes, key=lambda size: size[0])
+        most = max(size[0] for size in sizes)
         # Room on the destination's drive: free now, and what macOS can clear (D-633).
         found = free_space.room(destination.parent)
         free = found.free
@@ -39108,10 +39181,13 @@ def join_check_space(job, sources, movies, trims, choices):
         LOG.warning('The space this join needs could not be worked out in advance.', exc_info=True)
         # The join checks space for itself later.
         return None
+    # The words for the dialog.
+    message = join_space.report(needed, stage, finished, free, destination.parent, keyframes, found.expected)
+    if join_space.gigabytes(most) != join_space.gigabytes(needed):
+        message += f' With another sound choice it can need up to about {join_space.gigabytes(most)}.'
     # Return the figures, whether there is enough room, and the text for the dialog.
     return {'needed': needed, 'free': free, 'clearable': found.expected, 'finished': finished, 'stage': stage,
-            'enough': found.usable >= needed, 'keyframes': keyframes,
-            'message': join_space.report(needed, stage, finished, free, destination.parent, keyframes, found.expected)}
+            'enough': found.usable >= needed, 'keyframes': keyframes, 'message': message}
 
 
 # join_refusal_kind: which sort of refusal a join-check failure is, for the app. Inputs: the error and the message text. Output:
@@ -39396,8 +39472,8 @@ def run_join_check(job):
         choices = [None] * len(sources)
         # Forecast what each start will do and fill in choices.
         starts = forecast_starts(job, sources, movies, trims, choices)
-        # Work out the space needed and free (None when there is no destination).
-        space = join_check_space(job, sources, movies, trims, choices)
+        # The clips as read: pairing below describes them differently, and the space estimate pairs them itself.
+        read_movies = movies
         # Starting answer: not ready, with no differences or options found yet.
         result = {'ready': False, 'differences': [], 'options': []}
         # The clips' tracks have no obvious partners and the user has not paired them yet.
@@ -39457,6 +39533,8 @@ def run_join_check(job):
             if seen:
                 # Merge them into the result.
                 result.update(seen)
+        # Work out the space needed and free (None when there is no destination), now the sound choices are known.
+        space = join_check_space(job, sources, read_movies, trims, choices, result)
         # Attach the notices.
         result['notices'] = notices
         # What was found about holes in the sound, for the app to send back with the next check of this window (D-564).
@@ -39970,8 +40048,12 @@ def build_join(sources, movies, trims, methods, attempt_folder, plan, early):
             # Then the paired rows.
             templates += [row['template'] for row in rows]
             # Write each clip with its tracks in the output order.
-            arranged = [arrange_join_clip(i, sources, staged, movies, rows, attempt_folder / f'tracks-{i}', extension)
-                        for i in range(len(sources))]
+            arranged = []
+            for i in range(len(sources)):
+                # Each is a further copy of the clip: stop with plain words if the room for it has gone.
+                require_room(attempt_folder, file_bytes(staged[i]), 'arranging the paired tracks')
+                arranged.append(arrange_join_clip(i, sources, staged, movies, rows, attempt_folder / f'tracks-{i}',
+                                                  extension))
             # Split the (staged, movie) pairs into two lists.
             staged, movies = [list(part) for part in zip(*arranged)]
         # Sound conversion was approved (one answer for the whole join, or one for each differing track, D-494).
@@ -40028,6 +40110,8 @@ def build_join(sources, movies, trims, methods, attempt_folder, plan, early):
             for i, conversions in enumerate(plans):
                 # Only convert clips that need it.
                 if conversions:
+                    # The converted copy is about the size of the clip.
+                    require_room(attempt_folder, file_bytes(staged[i]), 'converting the sound')
                     # Re-encode only the approved tracks and keep the rest copied.
                     staged[i], movies[i] = convert_join_audio(
                         staged[i], movies[i], conversions, reference_path, attempt_folder / f'audio-{i}', speakers, i + 1, extension,
@@ -40347,6 +40431,9 @@ def build_join(sources, movies, trims, methods, attempt_folder, plan, early):
                             if facts is not None:
                                 facts.clear()
                             chapters_written, direct = False, False
+                # No room is not a failed check of FFmpeg's result: it stops the join as it is (#803).
+                except NoRoom:
+                    raise
                 except (OSError, RuntimeError, ValueError, subprocess.CalledProcessError) as error:
                     # A full drive is not a reason to try another way (D-633).
                     stop_if_drive_full(error, attempt_folder)
@@ -40897,7 +40984,8 @@ def run_join_job(job, nested=False, staged=False, batch=False):
             # Estimate the free space needed: total bytes, the busiest single stage, the finished file size and the total if every start were on a keyframe.
             needed, busiest, finished_size, keyframes = join_space_estimate(
                 sources, original_movies, trims, methods, choices, extension, layout, reference,
-                forecast_reordered(original_movies, sources, layout))
+                forecast_reordered(original_movies, sources, layout),
+                converting=join_converting_clips(original_movies, layout, whole_answer, track_answers))
             # Free bytes on the volume holding the scratch folder.
             fits, found = free_space.check(scratch, needed)
             # Text that reports the estimate against the free space.
@@ -41187,7 +41275,8 @@ def run_join_job(job, nested=False, staged=False, batch=False):
                     # Recompute the space need, now with the lower methods.
                     again = join_space_estimate(
                         sources, original_movies, trims, methods, choices, extension, layout, reference,
-                        forecast_reordered(original_movies, sources, layout))[0]
+                        forecast_reordered(original_movies, sources, layout),
+                        converting=join_converting_clips(original_movies, layout, whole_answer, track_answers))[0]
                     # Stop if the drive cannot hold another attempt (the padding is added back by the estimate).
                     require_room(scratch, again - join_space.PAD, 'making the join again')
                     # Tell the user what comes next.
