@@ -3,10 +3,10 @@
 Updated 1 January 2027.
 
 ## Now
-- Version 0.38.0, **internal test build 120** (from `e951c360`): made, notarised, not published. It can give broken pictures when joining clips that change their video setup data partway (D-642); the fix is on `wip`, **not reviewed**, not yet in a build.
-- All work is on branch `wip`. Main AI tool: Claude Code. Next build number: 121.
-- Apps are in the main checkout's `build/test/` (older ones in its `build<N>/` folders). For real joins use build 118 until 121 is reviewed. The private Plus FFmpeg folder is `build/tool-builds/plus-ffmpeg-full`.
-- Builds 118 to 120: corrected and rounded space figures (D-635 to D-639), joins without needless copies (D-638), a sound-only failure goes straight to FFmpeg (D-640). Full test suite last run at `336458a0` (build 117's code), not since. Open: #808, #809, #810.
+- Version 0.38.0, **internal test build 121** (from `c8de7903`): made, notarised, not published. Its third and last review **did not pass** (#811): with unusual video setup data it can refuse joins that were right before, and in one rarer case report a join with wrong pictures as good. Waiting on the owner for how to proceed.
+- All work is on branch `wip`. Main AI tool: Claude Code. Next build number: 122.
+- Apps are in the main checkout's `build/test/` (older ones in its `build<N>/` folders). Check joins after each join point by watching them. The private Plus FFmpeg folder is `build/tool-builds/plus-ffmpeg-full`.
+- Builds 118 to 120: corrected and rounded space figures (D-635 to D-639), joins without needless copies (D-638), a sound-only failure goes straight to FFmpeg (D-640). Full test suite last run at `336458a0` (build 117's code), not since. Open: #808, #809, #810, #811.
 - Newest published build: 88 (0.36.1, pre-release on `alpha`).
 
 - Joining mixed frame rates (#791, #207, D-629) is built and pushed, after build 115. Opus review round 1 found five serious faults and round 2 two more, caused by those fixes (the 16:9 choice refused ordinary files; long films refused because Apple's decoder ran out of time). All fixed; round 3, the last allowed, passed except that the 16:9 choice (engine only, no button yet) still refuses MPEG-2 MKVs made by MKVToolNix: #798. Speed-up of that check: #797. Smaller points: #796. Full suite at `1ff74607`: 6,008 tests, 1 failure (a working folder not on the clean-up list, fixed in `ae5faac2`). No Codex review, no real files or players. The "this video is really 16:9 / 4:3" choice is in the engine only (`declaredShape` job field); the app has no control for it.
@@ -33,7 +33,7 @@ Updated 1 January 2027.
 - GitHub's private reporting, secret scanning, push protection and branch protection are all off (#773). `SECURITY.md` has no private route that works: the organisation profile shows no email address. (The owner decided on 30 December to keep the repository public.)
 - Which licence the project has (#774).
 - Button questions (#770), the stray file and old branches (#771), the shared rules folder (#772).
-- Try build 121.
+- How to proceed on #811, then try the newest build.
 - The shared side-file standard: seven questions in MeedyaSuite-specs pull request 20, then merging it. Muxer differs from the agreed safe file writing standard until they are answered. HDR burn-in rules are specs issue 19.
 
 ## Where things are
