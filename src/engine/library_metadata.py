@@ -43,6 +43,7 @@ from html.parser import HTMLParser
 # filecmp tells whether two files hold the same bytes (subtitle files already beside the video, D-555).
 import filecmp
 # json parses catalog replies and the metadata record stored inside files.
+import free_space
 import json
 # os gives file-system calls such as chmod, rename and path checks.
 import os
@@ -5242,6 +5243,24 @@ def plex_hint(record, filename):
     return '\n'.join(fields) + '\n'
 
 
+# On a drive that cannot clone, the package's copy of the media file is a real second copy, so it is refused before
+# anything is written when it would not fit: 1.02 times the file plus 256 MB, as a chapter edit asks (D-639).
+def room_for_the_copy(source, target, size):
+    """ValueError when the copy would be a real one and there is no room for it."""
+    import chapter_save
+    needed = chapter_save.needed_space(size)
+    if shutil.disk_usage(target.parent).free >= needed:
+        return
+    if chapter_save.clone(source, target):
+        # A clone takes no room. It is removed so that the copy itself runs as it always does.
+        target.unlink()
+        return
+    fits, found = free_space.check(target.parent, needed)
+    if not fits:
+        raise ValueError(f'There is not enough room to save this file safely: it needs {chapter_save.gigabytes(needed)} '
+                         f'free on this drive and {free_space.said(found)}. Nothing was changed.')
+
+
 # copy_with_progress(command, source, destination, update=None): run a copy or optimize command, optionally reporting progress.
 # Copy or optimize a file and optionally report the amount written.
 # command is the argument list to run (for example ['/bin/cp', '-c', src, dst]); source and destination are Paths. When update is
@@ -5853,6 +5872,7 @@ def _package(source, output, record, probe, artwork=None, preview=None, faststar
         # The copy is the first step of the package's bar (0 to 10 percent of it).
         copying = check_steps.start('copying the media file into the package', 0.0, 0.10, media_bytes)
         # cp -c asks macOS for a copy-on-write clone (instant, no extra space on APFS) and falls back to a real copy where that is not possible. Progress is 90% to 91% of the whole job.
+        room_for_the_copy(source, target, media_bytes)
         copy_with_progress(['/bin/cp', '-c', str(source), str(target)], source, target,
                            lambda value: check_steps.units(value, 1.0))
         # The copy is done.

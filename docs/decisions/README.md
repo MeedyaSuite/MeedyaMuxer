@@ -637,3 +637,4 @@ machine-detectable:
 | [D-636](636-a-joins-space-figure-is-rounded-up-to-the-next-5-gb.md) | 2027-01-01 | A join's space figure is rounded up to the next 5 GB (under 5 GB left exact) | in force |
 | [D-637](637-only-figures-shown-before-a-job-starts-are-rounded.md) | 2027-01-01 | Only figures shown before a job starts are rounded up; rechecks during a job are exact (supersedes D-636 in part) | in force |
 | [D-638](638-mkvtoolnix-joins-without-prepared-copies-with-the-earlier-way-behind-it.md) | 2027-01-01 | MKVToolNix joins HEVC clips with one setup without prepared copies, and the earlier way stays behind it | in force |
+| [D-639](639-other-jobs-show-one-rounded-figure-for-the-room-they-really-use.md) | 2027-01-01 | Remuxes and other large jobs show one honest figure, rounded up to the next 5 GB (supersedes D-636 in part) | in force |

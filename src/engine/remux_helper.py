@@ -4635,6 +4635,14 @@ def apple_copy_losses(source, before, partial, after):
 # never kept.
 # Side effects: runs the macOS audio copy tool, makes a staging folder next to the destination, then publishes the
 # finished file.
+def remux_room(source, destination):
+    """The room a remux or whole-file copy uses, as one figure rounded up (D-639). An MP4 or MOV is written once and then
+    written again so that it starts playing at once, so both are on the drive together. Used to make room and to watch
+    the drive (free_space.prepare), never to refuse."""
+    twice = Path(destination).suffix.lower() in QUICKTIME_EXTENSIONS and web_optimised.enabled()
+    return join_space.rounded_need(Path(source).stat().st_size * (2 if twice else 1))
+
+
 def copy_spatial_movie(source, destination, report, update_progress=None):
     # Make the source path absolute and the destination a Path object (pathlib:
     # https://docs.python.org/3/library/pathlib.html).
@@ -4650,7 +4658,7 @@ def copy_spatial_movie(source, destination, report, update_progress=None):
         raise RuntimeError('That output already exists. Choose a new name.')
     # Probe (ffprobe) the source once; its result is the reference the copy is compared against.
     before = probe(source)
-    free_space.prepare(destination.parent, source.stat().st_size)
+    free_space.prepare(destination.parent, remux_room(source, destination))
     # Remember which pictures (cover art style video tracks) are hidden or shown, so the copy can be checked for the
     # same.
     pictures = picture_edits(source)
@@ -5654,7 +5662,7 @@ def copy_programmes(source, destination, report, listing, chosen, **options):
     if any(len(target.name.encode()) > 255 for target in targets):
         # Refuse with an actionable message.
         raise RuntimeError('A channel name makes a file name that is too long. Choose a shorter name for the file.')
-    free_space.prepare(destination.parent, Path(source).stat().st_size)
+    free_space.prepare(destination.parent, remux_room(source, destination))
     # Tell the user that several files will be written, with each programme's name and target.
     report(f'This file holds {len(listing)} programmes. Each chosen programme is saved as its own file, with only '
            'its own tracks and its own channel name: ' + ', '.join(f'{item["name"]} to {target.name}'
@@ -6356,7 +6364,7 @@ def stage_television_clips(sources, stack, folder, report, extension=None):
     # Total size of the recordings to copy.
     needed = sum(sources[number].stat().st_size for number in chosen)
     # Require 10 percent more free space than the files take (shutil.disk_usage gives the free bytes).
-    if not free_space.check(folder, needed * 1.1)[0]:
+    if not free_space.check(folder, join_space.rounded_need(int(needed * 1.1)))[0]:
         # Tell the user how much space is needed.
         raise RuntimeError('Not enough free space beside the destination to copy the television recordings and DVD '
                            f'or camcorder files into temporary MKV files first. About {needed // 1_000_000_000 + 1} '
@@ -6524,11 +6532,11 @@ def copy_spliced(source, destination, report, found, picture_shape=None, data_si
     # Unpack what the detection found; cuts is a list of (position, reason).
     size, _, cuts, _ = found
     # The work needs about four times the source size (parts, copies, join).
-    needed = 4 * source.stat().st_size
+    needed = join_space.rounded_need(4 * source.stat().st_size)
     # Check the free space beside the destination.
     if not free_space.check(destination.parent, needed)[0]:
         # Tell the user how much is needed.
-        raise RuntimeError(f'Not enough free space beside the destination. About {needed // 1_000_000_000 + 1} GB is '
+        raise RuntimeError(f'Not enough free space beside the destination. About {-(-needed // 1_000_000_000)} GB is '
                            'needed to cut this file into its recordings, copy and join them.')
     # Staging folder beside the destination, removed on exit.
     with job_control.staging('.meedya-splice-', destination.parent) as folder:
@@ -7099,7 +7107,7 @@ def copy_plain(source, destination, report, update_progress=None, splice=True, p
     tag_source = Path(tags_from).resolve() if tags_from else source
     # Probe the source once.
     before = probe(source)
-    free_space.prepare(destination.parent, source.stat().st_size)
+    free_space.prepare(destination.parent, remux_room(source, destination))
     # Refuse Apple APAC audio, which this copy cannot read (see library.refuse_apac).
     library.refuse_apac(before)
     # DTS:X Profile 2 (DTS-UHD) cannot be copied safely either (D-310).
@@ -7842,7 +7850,7 @@ def drop_level5_that_cannot_run(source, destination, before, planned, hdr_conver
     # Not enough room for the staging copies a rewrite makes ((requests + 2) times the source).
     try:
         # The free space beside the destination.
-        short = not free_space.check(destination.parent, (len(hdr_conversions) + 2) * source.stat().st_size,
+        short = not free_space.check(destination.parent, join_space.rounded_need((len(hdr_conversions) + 2) * source.stat().st_size),
                                      clear=False)[0]
     # Cannot be measured: leave the later check to decide.
     except OSError:
@@ -8018,7 +8026,7 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
         # Ask for a new name.
         raise RuntimeError('That output already exists. Choose a new name.')
     # About the source's size will be written; ask for that room now and watch the drive (D-633). Never a refusal.
-    free_space.prepare(destination.parent, source.stat().st_size)
+    free_space.prepare(destination.parent, remux_room(source, destination))
     # The IAMF sound inside the movie (D-309, #345) is for a new MP4 only: MKV, MOV and WebM lose the IAMF structure without
     # saying so (#336), and the original is never replaced.
     if iamf_in_movie is not None:
@@ -8596,7 +8604,7 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
             # Refuse: captions embedded in MKV cannot be combined with HDR conversion yet.
             raise ValueError('Embedded MKV CEA cannot be combined with HDR conversion yet.')
         # Staging needs about (conversions + 2) times the source size.
-        needed_space = (len(hdr_conversions) + 2) * source.stat().st_size
+        needed_space = join_space.rounded_need((len(hdr_conversions) + 2) * source.stat().st_size)
         # Check free space beside the destination.
         if not free_space.check(destination.parent, needed_space)[0]:
             # Refuse and say how much.
@@ -15696,7 +15704,7 @@ def refuse_without_space_for_companions(source, destination, movie, planned, tar
         # Return early with no result.
         return
     # Required space = source size plus extras, with 5 percent headroom; int() drops the fraction.
-    needed = int((Path(source).stat().st_size + extra) * 1.05)
+    needed = join_space.rounded_need(int((Path(source).stat().st_size + extra) * 1.05))
     # Free bytes on the volume that holds the destination's folder.
     fits, found = free_space.check(Path(destination).parent, needed)
     # Not enough room.
@@ -23503,7 +23511,7 @@ def run_iamf_job(job, source, destination, movie, statistics):
     if plan['kind'] != 'exact' and options.get('agreed') is not True:
         raise RuntimeError(f"This IAMF copy is {plan['kind']} and was not agreed to, so it was not made. Nothing was saved.")
     seconds = float(movie.get('format', {}).get('duration') or 0)
-    needed = int(iamf_create.estimated_bytes(plan, seconds) * 1.2) + 50_000_000
+    needed = join_space.rounded_need(int(iamf_create.estimated_bytes(plan, seconds) * 1.2) + 50_000_000)
     if not free_space.check(destination.parent, needed)[0]:
         raise RuntimeError(f'Not enough free space beside the destination: about {needed // 1_000_000 + 1} MB is needed. '
                            'Nothing was saved.')
@@ -38431,9 +38439,12 @@ def stop_if_drive_full(error, folder):
 
 # Checked again before each heavy stage, since other work can fill a drive while a long join runs. more is what the
 # stage is about to write.
-def require_room(folder, more, doing):
+def require_room(folder, more, doing, before_start=False):
     # Add a 1 percent margin and a fixed 16 MB cushion to the amount needed.
     more = int(more * 1.01) + 16 * 1000 * 1000
+    # Rounded up only for a check made before a job starts copying (D-637, D-639).
+    if before_start:
+        more = join_space.rounded_need(more)
     # Never rounded up here: only the figures shown and asked before the start are (D-637).
     # Bytes free on the drive that holds this folder.
     fits, found = free_space.check(folder, more)
@@ -42285,7 +42296,7 @@ def run_disc_save_job(job, batch=False):
             plan = disc_save.plan_version(kind, root, version, angle, disc)
         # Room for the copies, the join's temporary files and the finished file.
         at('Checking the free space')
-        require_room(folder, disc_save.space_needed(plan['bytes']), 'copying the disc pieces')
+        require_room(folder, disc_save.space_needed(plan['bytes']), 'copying the disc pieces', before_start=True)
         # Leftovers of earlier runs are swept in the OUTPUT folder only, never in the disc.
         leftovers.tidy(folder, progress)
         with job_control.staging('.meedya-job-', folder) as staged_folder:

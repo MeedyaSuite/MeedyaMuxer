@@ -32,6 +32,7 @@ Version 0.38.0, internal test builds 89 to 115. Not published.
 
 ### Fixed
 
+- MP4 and MOV remuxes now count about twice the file's size, which is what they use, when making room and watching the drive. Other large jobs' space figures are rounded up to the next 5 GB, and saving details on a drive that cannot clone checks for room first.
 - A join of HEVC clips that share one setup no longer makes prepared copies of them for MKVToolNix, so it needs far less free space and time; if that way does not pass its checks, the earlier way is used. FFmpeg's join route keeps the first clip's title. Room checks made while a join runs are no longer rounded up, so a join is not refused half way through.
 - A join now starts when there is room for the usual way of joining, even if a fallback would need more; the fallback asks for its own room first. Figures for joins are rounded up to the next 5 GB.
 - A join no longer asks for room for a second copy of every clip when only some clips have their sound converted, so a join that fits is no longer refused. The figure shown before Join now takes the sound choices into account.
