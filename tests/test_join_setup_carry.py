@@ -217,6 +217,55 @@ def two_sets(folder, codec, number, changes):
     return out
 
 
+# A HEVC unit with one byte of its body changed (the emulation guards are taken out and put back).
+def altered(unit, at, change):
+    body = bytearray(re.sub(b'\0\0\x03', b'\0\0', unit[2:]))
+    body[at] = change(body[at])
+    out, zeros = bytearray(unit[:2]), 0
+    for byte in body:
+        if zeros >= 2 and byte <= 3:
+            out.append(3)
+            zeros = 0
+        out.append(byte)
+        zeros = zeros + 1 if byte == 0 else 0
+    return bytes(out)
+
+
+# A HEVC clip whose keyframes carry only the places in `keep` of its own video, sequence and picture sets (0, 1, 2).
+# `last` changes the sets stated at the last keyframe ('vps' or 'sps'); `back` restates the clip's own video set near the
+# end.
+def hevc_clip(folder, number, keep=(), last=None, back=False):
+    known, kind = CODECS['hevc'], CODECS['hevc']['kind']
+    folder.mkdir()
+    units, own, _ = setup_of(encode(folder / 'base.mkv', 'hevc', number), 'hevc', folder)
+    changed_run = list(own)
+    if last == 'vps':
+        changed_run[0] = altered(own[0], 16, lambda byte: byte ^ 1)
+    if last == 'sps':
+        changed_run[1] = altered(own[1], 12, lambda byte: byte + 30)
+    keys = sum(kind(unit[0]) in known['key'] for unit in units)
+    total = sum(kind(unit[0]) in known['inter'] for unit in units)
+    made, key, seen = [], 0, 0
+    for unit in units:
+        # The clip's own sets and its other notes leave; the sets are stated afresh before each keyframe.
+        if kind(unit[0]) in (*known['sets'], 39, 40):
+            continue
+        if kind(unit[0]) in known['key']:
+            key += 1
+            made += changed_run if key == keys else own
+        if kind(unit[0]) in known['inter']:
+            seen += 1
+            if back and seen == total - 3:
+                made.append(own[0])
+        made.append(unit)
+    out = written(made, 'hevc', folder, f'clip{number}')
+    data = out.read_bytes()
+    run = b''.join(map(prefixed, own))
+    stated = b''.join(prefixed(unit) if at in keep else filler(unit, 'hevc') for at, unit in enumerate(own))
+    out.write_bytes(data.replace(run, stated))
+    return out
+
+
 class Carry(unittest.TestCase):
     CODEC = 'hevc'
 
@@ -296,8 +345,9 @@ class Carry(unittest.TestCase):
                 except SystemExit:
                     pass
         self.assertFalse(out.exists(), printed.getvalue()[-2500:])
-        self.assertIn(f'{Path(clips[-1]).name}: its video setup data changes partway through in a way that cannot be '
-                      'joined safely. Nothing was joined, and your files are unchanged.', printed.getvalue())
+        self.assertIn(f'{Path(clips[-1]).name}: video setup data changes partway through, in this clip or one before it, '
+                      'in a way that cannot be joined safely. Nothing was joined, and your files are unchanged.',
+                      printed.getvalue())
 
     def test_a_change_of_picture_set_that_is_not_in_force_at_the_end_still_joins(self):
         for case, shape, repeats in (('second', 'second', False), ('back', 'back', False), ('repeat', 'back', True)):
@@ -334,6 +384,19 @@ class Carry(unittest.TestCase):
 @unittest.skipUnless(READY, 'needs FFmpeg with x265 and MKVToolNix')
 class HevcCarry(Carry):
     CODEC = 'hevc'
+
+    def test_a_changed_video_or_sequence_set_reaches_a_clip_that_restates_only_part(self):
+        # The decoder drops the picture sets that hang on a changed video or sequence set, so restating that set alone
+        # is not enough: the next clip lost every picture, and the join was reported as good (D-646).
+        cases = (('sps', dict(last='sps'), (0, 1)), ('vps', dict(last='vps'), (0,)),
+                 ('vps with its picture set', dict(last='vps'), (0, 2)),
+                 ('vps put back', dict(last='vps', back=True), (0, 1)))
+        for number, (case, change, keep) in enumerate(cases):
+            clips = [hevc_clip(self.folder / f'a{number}', 1, **change),
+                     hevc_clip(self.folder / f'b{number}', 2, keep)]
+            for extension, ffmpeg in (('.mkv', False), ('.mkv', True), ('.mp4', False)):
+                with self.subTest(case=case, extension=extension, ffmpeg=ffmpeg):
+                    self.join((f'part{number}', 'next'), extension, ffmpeg, clips=clips)
 
 
 @unittest.skipUnless(READY, 'needs FFmpeg with x264 and MKVToolNix')

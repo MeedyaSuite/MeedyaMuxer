@@ -38238,7 +38238,8 @@ def stated_by_place(stated, codec):
 # another; the whole message is for the join that stops.
 class SetupUnsafe(ValueError):
     def __init__(self, name):
-        self.short = f'{name}: its video setup data changes partway through in a way that cannot be joined safely'
+        self.short = (f'{name}: video setup data changes partway through, in this clip or one before it, in a way that '
+                      'cannot be joined safely')
         super().__init__(f'{self.short}. Nothing was joined, and your files are unchanged.')
 
 
@@ -38246,15 +38247,18 @@ class SetupUnsafe(ValueError):
 # differs from the one the part's own header states in the same place, and not every keyframe of the part states that
 # place again. The packet check decodes nothing, so it would pass. Where a HEVC part cannot be read, every later part is
 # taken to be at risk; an H.264 join is then left as it was.
+# HEVC's video and sequence sets are judged more strictly (D-646): the decoder drops the picture sets that hang on one that
+# changes, so restating it is not enough. Any such set an earlier part carried, and the next header does not state, puts
+# that part at risk unless every one of its keyframes states every kind.
 def parts_at_risk(parts, movies, quiet=False):
     videos = [next((track for track in movie['streams'] if is_motion_video(track)), None) for movie in movies]
     if len(parts) < 2 or any(video is None or video.get('codec_name') not in SETUP_KINDS for video in videos):
         return []
     codec = videos[0]['codec_name']
-    at_risk, in_force = [], {}
+    at_risk, in_force, wider = [], {}, set()
     for number, (part, video) in enumerate(zip(parts, videos)):
         # Nothing follows the last part, so its pictures are read only where something could carry into it.
-        if number == len(parts) - 1 and not in_force:
+        if number == len(parts) - 1 and not in_force and not wider:
             break
         if not quiet:
             job_progress.step(('look', number), f'Reading section {number + 1} of {len(parts)} to see what it needs',
@@ -38271,6 +38275,9 @@ def parts_at_risk(parts, movies, quiet=False):
             (not header or place in header) and unit not in header.get(place, ())
             and not (restated and all(place in found for found in restated))
             for place, unit in in_force.items())
+        complete = codec == 'hevc' and keyframes_are_complete(pictures, keys, codec)
+        if number and wider - stated and not complete:
+            risky = True
         if risky:
             at_risk.append(number)
         for time in sorted(keys | set(pictures)):
@@ -38278,6 +38285,12 @@ def parts_at_risk(parts, movies, quiet=False):
             if risky and time in keys:
                 in_force.update({place: next(iter(units)) for place, units in header.items()})
             in_force.update(units_by_place(pictures.get(time, ()), codec))
+        if codec == 'hevc':
+            # A part whose keyframes all state every kind, as it is or once copied, replaces what came before.
+            if complete or risky:
+                wider = set()
+            kinds, kind_of, _ = SETUP_KINDS[codec]
+            wider |= {unit for unit in carried_units(pictures) if unit and kind_of(unit[0]) != kinds[-1]}
     return at_risk
 
 
