@@ -60,6 +60,17 @@ class PlanTests(unittest.TestCase):
         self.assertEqual(plan['alac'], {1})
         self.assertEqual(plan['versions'], {(0, 'alac'): ['stereo']})
 
+    def test_a_mix_down_of_truehd_says_the_disc_version_may_be_used(self):
+        film = movie(track(0, channels=6, layout='5.1(side)'), track(1))
+        with mock.patch.object(helper, 'lossless_encoder_layouts', return_value=frozenset({'stereo'})):
+            plan = helper.plan_lossless_companions(film, {'alac'}, '.mkv', 'alac-downmix', lambda text: None,
+                                                   choose=True)
+        # The source is the track with the most channels.
+        self.assertEqual(plan['alac'], {1})
+        adds = [add for outcome in plan['outcomes'] for add in outcome['adds']]
+        self.assertIn(helper.OWN_VERSION_NOTE, adds[0]['changes'])
+        self.assertNotIn(helper.OWN_VERSION_NOTE, plan['targets'][(1, 'alac')]['changes'])
+
     def test_titles(self):
         plan = self.plan(movie(track(0)), ('5.1', 'stereo'))
         self.assertEqual(self.titles(plan), ["English · ALAC 5.1 · TrueHD track's own 5.1, no Atmos",
@@ -208,6 +219,112 @@ class RemuxTests(unittest.TestCase):
         sizes = [item['upToBytes'] for outcome in plan['outcomes'] for item in outcome['adds']]
         self.assertEqual(len(sizes), 4)
         self.assertTrue(all(sizes))
+
+
+class OwnVersionTests(unittest.TestCase):
+    """An ordinary mix down takes the TrueHD track's own version when that is not the worse choice (D-645)."""
+
+    REAR = ('0.01*sin(2*PI*300*t)|0.01*sin(2*PI*400*t)|0.01*sin(2*PI*500*t)|0|'
+            '0.5*sin(2*PI*600*t)|0.5*sin(2*PI*700*t)')
+
+    @classmethod
+    def setUpClass(cls):
+        cls.folder = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(cls.folder.cleanup)
+        cls.root = Path(cls.folder.name)
+        cls.front, cls.rear = cls.root / 'front.mkv', cls.root / 'rear.mkv'
+        make(cls.front)
+        make(cls.rear, expression=cls.REAR)
+
+    def run_mix(self, source, name, style='plain', own=True, facts=None, codec='alac', measure=None):
+        """A job whose encoder holds stereo only, so the 5.1 track has to be mixed down."""
+        real_layouts, real_aac = helper.encoder_layouts, helper.selected_aac_encoder()
+        lines = []
+        output = self.root / name
+        patches = [mock.patch.object(helper, 'current_downmix_style', return_value=style),
+                   mock.patch.object(helper, 'encoder_layouts',
+                                     side_effect=lambda c: {'stereo'} if c == 'alac' else real_layouts(c)),
+                   mock.patch.object(helper, 'selected_aac_encoder',
+                                     return_value=(real_aac[0], real_aac[1], {'stereo'}))]
+        if facts:
+            patches.append(mock.patch.object(helper, 'truehd_versions_of', return_value=facts))
+        if measure:
+            patches.append(mock.patch.object(tv, 'loudness', measure))
+        for patch in patches:
+            patch.start()
+        try:
+            stream = helper.probe(source)['streams'][0]
+            target, reason = helper.companion_parameters(stream, codec, {'stereo'})
+            self.assertIsNone(reason)
+            extra = {'own_versions': True} if own else {}
+            extra.update({'alac_tracks': {0}} if codec == 'alac' else {'aac_actions': {0: 'add'}})
+            helper.remux(source, output, lines.append, approved_audio_changes={(0, codec): target}, **extra)
+        finally:
+            for patch in reversed(patches):
+                patch.stop()
+        return output, '\n'.join(lines)
+
+    def decoded(self, path, index, version=None):
+        return RemuxTests.decoded(self, path, index, version)
+
+    def title(self, path):
+        tags = helper.probe(path)['streams'][1]['tags']
+        return tags.get('title') or tags['handler_name']
+
+    def assert_own_mix(self, source, output):
+        self.assertNotEqual(self.decoded(output, 1), self.decoded(source, 0, 'stereo'))
+        self.assertIn('Downmix', self.title(output))
+
+    def test_the_stored_version_is_used_when_it_is_not_quieter(self):
+        output, log = self.run_mix(self.front, 'stored.mkv')
+        self.assertEqual(self.decoded(output, 1), self.decoded(self.front, 0, 'stereo'))
+        self.assertIn("using the disc’s own stereo", log)
+        self.assertIn("TrueHD track's own stereo", self.title(output))
+        self.assertNotIn('Downmix', self.title(output))
+
+    def test_a_quieter_stored_version_gives_our_own_mix(self):
+        output, log = self.run_mix(self.rear, 'quieter.mkv')
+        self.assert_own_mix(self.rear, output)
+        self.assertIn('LU quieter than a mix made here', log)
+
+    def test_the_surround_choice_needs_the_mark_and_measures_nothing(self):
+        measure = mock.Mock(side_effect=AssertionError('measured'))
+        output, log = self.run_mix(self.front, 'surround.mkv', style='surround', measure=measure)
+        self.assert_own_mix(self.front, output)
+        self.assertIn('does not say it has Dolby Surround encoding', log)
+
+    def test_a_stated_mark_lets_the_surround_choice_use_the_stored_version(self):
+        facts = {'stereo': {'layout': 'stereo', 'channels': 2, 'matrix': 'Dolby Surround'}}
+        output, _ = self.run_mix(self.front, 'marked.mkv', style='surround', facts=facts)
+        self.assertEqual(self.decoded(output, 1), self.decoded(self.front, 0, 'stereo'))
+        self.assertIn('Dolby Surround', self.title(output))
+
+    def test_a_loudness_that_cannot_be_measured_gives_our_own_mix(self):
+        output, log = self.run_mix(self.front, 'unmeasured.mkv', measure=lambda *a, **k: None)
+        self.assert_own_mix(self.front, output)
+        self.assertIn('could not be compared', log)
+
+    def test_an_old_job_is_unchanged(self):
+        output, log = self.run_mix(self.front, 'old.mkv', own=False)
+        self.assert_own_mix(self.front, output)
+        self.assertNotIn("disc’s own", log)
+
+    def test_aac_takes_the_stored_version_too(self):
+        output, log = self.run_mix(self.front, 'aac.mkv', codec='aac')
+        self.assertIn("using the disc’s own stereo", log)
+        self.assertIn("TrueHD track's own stereo", self.title(output))
+        self.assertNotIn('Downmix', self.title(output))
+
+    def test_a_queued_job_with_the_new_key_asks_for_the_stored_version(self):
+        seen = []
+        job = {'source': str(self.front), 'destination': str(self.root / 'queued.mkv'), 'subtitles': True,
+               'aac': False, 'audio_changes': False, 'titles': []}
+        for extra in ({'truehd_versions': ['fullest']}, {}):
+            with mock.patch.object(helper, 'remux', side_effect=lambda *a, **k: seen.append(k.get('own_versions'))
+                                   or 'done'), mock.patch.object(helper, 'check_dependencies', return_value=True), \
+                    mock.patch('sys.stdout', io.StringIO()):
+                helper.run_native_job(dict(job, **extra), batch=True)
+        self.assertEqual(seen, [True, False])
 
 
 if __name__ == '__main__':

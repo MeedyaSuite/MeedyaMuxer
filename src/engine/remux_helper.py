@@ -8009,7 +8009,7 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
           audio_reencode=None, iamf_in_movie=None, make_chapter_pictures=True, picture_source=None,
           hide_bars_record=None, afd_record=None, afd_wanted=False, hide_bars_skipped=False, held_pictures=None, held_pictures_sidecar=False,
           subtitles_stay_in_folder=False, subtitle_destination=None, package_publishes=False, approved_layouts=None,
-          deep_pcm='compress', original_leaves=False, decode_delay=None, layout_later=False, lossless_versions=None):
+          deep_pcm='compress', original_leaves=False, decode_delay=None, layout_later=False, lossless_versions=None, own_versions=False):
     # Replacing the source in place: check it is still the same file.
     if replace_revision is not None:
         # Make the source a Path so the checks below can use its methods.
@@ -8607,6 +8607,8 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
                 planned[index] = item
     # Lossless copies can be large. Nothing is written when the destination cannot hold the file and them (#219).
     # Check the free space; refuses if too little.
+    if own_versions:
+        use_own_version(source, before, planned, targets, report)
     refuse_without_space_for_companions(source, destination, before, planned, targets)
     # Keep only the HDR conversions that actually do something.
     hdr_conversions = {index: ops for index, ops in (hdr_conversions or {}).items() if hdr_metadata.ops_active(ops)}
@@ -9436,7 +9438,7 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
                     # Title it by its codec.
                     title = ('Dolby Digital' if codec == 'ac3' else 'AAC') + ' with Dolby Pro Logic II'
                 # A downmix has fewer channels than the source.
-                elif target['channels'] < stream['channels']:
+                elif target['channels'] < stream['channels'] and not target.get('version'):
                     # Mark it as a downmix.
                     title += ' Downmix'
                 # A companion may get a plainer title (companion_title; the walrus assigns and tests).
@@ -15753,6 +15755,57 @@ def size_words(count):
 # Inputs: source path, destination path, probe result for the source, the planned (stream, codec, _) list and the target
 # settings per planned track. Returns None when there is enough room or no companions; raises RuntimeError with the
 # numbers in words when space is short. Side effect: reads file size and disk usage only.
+OWN_VERSION_NOTE = 'The disc’s own version is used when it is not quieter.'
+
+
+# An ordinary mix down of a TrueHD track takes the track's own stored 5.1 or stereo unless that is the worse choice (D-645):
+# quieter than the mix made here, or (for stereo, with the surround choice) not stating Dolby Surround. A version that
+# cannot be judged is not used. Input: the source, its probe, the planned streams, the targets (changed in place) and
+# `report`. Only the mix is replaced; layout, rate and depth stay as approved, and the copy is checked as a version copy.
+def use_own_version(source, before, planned, targets, report):
+    seconds = float((before.get('format') or {}).get('duration') or 0)
+    for index, (stream, codec, _) in enumerate(planned):
+        target = targets.get(index)
+        if (not codec or not target or stream.get('codec_name') != 'truehd' or target.get('version')
+                or target.get('matrix') or target['channels'] >= (stream.get('channels') or 0)):
+            continue
+        name = next((name for name, (_, count) in truehd_versions.VERSIONS.items() if count == target['channels']), None)
+        facts = truehd_versions_of(source, stream).get(name) if name else None
+        if facts is None:
+            continue
+        # The stored 5.1 uses side speakers; an encoder that wants the other name only needs them relabelled.
+        relabel = None
+        if target['layout'] != facts['layout']:
+            if plain_copy.LAYOUT_ALIASES.get(facts['layout']) != target['layout']:
+                continue
+            relabel = plain_copy.layout_alias_filter(facts['layout'], facts['channels'])[0]
+        style = current_downmix_style()
+        stored = own = None
+        if truehd_versions.needs_measuring(name, style, facts['matrix']):
+            report(f'Track {stream["index"] + 1}: comparing the disc’s own {name} with a mix made here…')
+            stored = truehd_versions.loudness(tool('ffmpeg'), source, stream['index'], seconds, layout=facts['layout'])
+            own = truehd_versions.loudness(tool('ffmpeg'), source, stream['index'], seconds,
+                                           audio_filter=target['filter'] or None)
+        use, why = truehd_versions.choose(name, style, facts['matrix'], stored, own)
+        # A lossy copy cannot be compared sample by sample, so the whole version is decoded once with the guard.
+        if use and codec not in ('alac', 'flac') and not truehd_version_decodes(source, stream['index'], facts['layout']):
+            use, why = False, f'the stored {name} could not be decoded from start to end'
+        if not use:
+            report(f'Track {stream["index"] + 1}: made our own {name} mix, because {why}.')
+            continue
+        report(f'Track {stream["index"] + 1}: using the disc’s own {name}, because {why}.')
+        targets[index] = dict(target, filter=relabel or '', version=name, version_layout=facts['layout'],
+                              version_matrix=facts['matrix'])
+
+
+def truehd_version_decodes(source, index, layout):
+    done = subprocess.run([tool('ffmpeg'), '-v', 'error', '-nostdin', *truehd_versions.guard_input(),
+                           *truehd_versions.input_options(index, layout), '-i', str(source), '-map', f'0:{index}',
+                           '-af', truehd_versions.guard_filter(layout),
+                           '-c:a', 'pcm_s32le', '-f', 'null', '-'], capture_output=True)
+    return done.returncode == 0
+
+
 def refuse_without_space_for_companions(source, destination, movie, planned, targets):
     # Add up the largest size each ALAC/FLAC companion could reach; the generator expression yields one estimate per track.
     extra = sum(companion_upper_bytes(stream, targets[index], movie)
@@ -20843,7 +20896,7 @@ def main(source_path=None):
         # Do the actual remux. Every option chosen above is passed in; the call writes the output file, verifies it and returns a message (or None if cancelled).
         # confirm_* callbacks let the remux ask the user mid-run about fallbacks, text sidecars and subtitle placement.
         message = remux(source, destination, progress, options,
-                        alac_tracks, approved_audio_changes, auto_titles=auto_titles,
+                        alac_tracks, approved_audio_changes, auto_titles=auto_titles, own_versions=True,
                         confirm_fallbacks=confirm_existing_fallbacks, replace_revision=revision if replacing else None,
                         pgs_sidecars=pgs_sidecars, pgs_ocr=pgs_ocr, reviewed_subtitles=reviewed_subtitles,
                         subtitle_positions=subtitle_positions, subtitle_crop=subtitle_crop,
@@ -23933,7 +23986,7 @@ WIDE_TITLE_NOTE = '(side surrounds play from the front on Apple players)'
 # Input: source (track dict), codec ("alac" or "flac"), target (dict with channels and layout), extended_language (optional language text). Output: title string or None. No side effects.
 def companion_title(source, codec, target, extended_language=None):
     # A copy of a version stored inside a TrueHD track says which one (#812).
-    if codec in {'alac', 'flac'} and target.get('version'):
+    if codec in {'alac', 'flac', 'aac'} and target.get('version'):
         language, roles = audio_language_and_role(source)
         shown = '5.1' if target['version'] == '5.1' else 'Stereo'
         own = f"TrueHD track's own {'5.1' if target['version'] == '5.1' else 'stereo'}"
@@ -24305,6 +24358,10 @@ def plan_lossless_companions(movie, wanted, extension, speaker_fallback, report,
             adds.append({'codec': codec, 'layout': target['layout'], 'title': name,
                          'encoder': companion_encoder(codec, target), 'upToBytes': companion_upper_bytes(
                              track, target, movie), 'changes': list(target['changes'])})
+            # Said before the job, on screen only; the approved change stays as it is (D-645).
+            if (track.get('codec_name') == 'truehd' and target['channels'] < (track.get('channels') or 0)
+                    and target['channels'] in {count for _, count in truehd_versions.VERSIONS.values()}):
+                adds[-1]['changes'].append(OWN_VERSION_NOTE)
             # Remember the target for the run.
             result['targets'][(index, codec)] = target
         # Copies of the versions inside this track.
@@ -26131,6 +26188,8 @@ def run_native_job(job, batch=False, nested=False):
                             staged_source=bool(cut),
                             alac_tracks=lossless.get('alac'), flac_tracks=lossless.get('flac'),
                             lossless_versions=planned_lossless['versions'],
+                            # A job saved before this setting existed mixes as it always did (D-645).
+                            own_versions='truehd_versions' in job,
                             auto_titles=job['titles'], pgs_sidecars=bool(quicktime and include and bitmap),
                             reviewed_subtitles=drafts, subtitle_positions=positions, cea_companions=cea,
                             exclude_subtitles=not include,
