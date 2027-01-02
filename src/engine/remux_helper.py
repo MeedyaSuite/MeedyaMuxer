@@ -15764,6 +15764,8 @@ OWN_VERSION_NOTE = 'The disc’s own version is used when it is not quieter.'
 # `report`. Only the mix is replaced; layout, rate and depth stay as approved, and the copy is checked as a version copy.
 def use_own_version(source, before, planned, targets, report):
     seconds = float((before.get('format') or {}).get('duration') or 0)
+    # Mixes that turn out to be a version that is ticked anyway.
+    twice = set()
     for index, (stream, codec, _) in enumerate(planned):
         target = targets.get(index)
         if (not codec or not target or stream.get('codec_name') != 'truehd' or target.get('version')
@@ -15794,8 +15796,19 @@ def use_own_version(source, before, planned, targets, report):
             report(f'Track {stream["index"] + 1}: made our own {name} mix, because {why}.')
             continue
         report(f'Track {stream["index"] + 1}: using the disc’s own {name}, because {why}.')
+        if any(other is not None and other.get('version') == name and planned[number][0]['index'] == stream['index']
+               and planned[number][1] == codec for number, other in targets.items() if number != index):
+            report(f'Track {stream["index"] + 1}: that {name} copy was ticked too, so it is made once.')
+            twice.add(index)
+            continue
         targets[index] = dict(target, filter=relabel or '', version=name, version_layout=facts['layout'],
                               version_matrix=facts['matrix'])
+    if twice:
+        kept = [number for number in range(len(planned)) if number not in twice]
+        moved = {new: targets[old] for new, old in enumerate(kept) if old in targets}
+        planned[:] = [planned[old] for old in kept]
+        targets.clear()
+        targets.update(moved)
 
 
 def truehd_version_decodes(source, index, layout):
@@ -31308,12 +31321,15 @@ def speaker_note(track, target, mode, matrix=None):
     # Mixing: more channels is an upmix, fewer is a downmix, which may hide the surround.
     if old < new:
         return ', upmixed'
+    # The stored version may take the place of the fold described here (D-645).
+    own = (' (the disc’s own version is used when it is not quieter)' if track.get('codec_name') == 'truehd'
+           and new in {count for _, count in truehd_versions.VERSIONS.values()} else '')
     kind = join_fold_kind(track, target, mode)
     if kind == 'surround':
-        return ', downmixed with the surround hidden in the mix (Dolby Surround / Pro Logic II)'
+        return ', downmixed with the surround hidden in the mix (Dolby Surround / Pro Logic II)' + own
     if kind == 'ex':
-        return ', downmixed with the back surrounds hidden in the surround pair (Surround EX / Pro Logic IIx)'
-    return ', downmixed'
+        return ', downmixed with the back surrounds hidden in the surround pair (Surround EX / Pro Logic IIx)' + own
+    return ', downmixed' + own
 
 
 # matrix_line: names one matrix-encoded stereo track that a join would give more speakers, for the speaker question. Inputs: the
@@ -32374,10 +32390,10 @@ def first_decoded_time(path, index):
 # Stream one decoded audio track as raw samples.
 # decoded_samples: generator that decodes one track to raw samples and yields them in 1 MiB blocks. Raises an error
 # built by command_failure if ffmpeg fails. Side effect: runs ffmpeg and a temporary file for its error output.
-def decoded_samples(path, index, track, codec, filters=None):
+def decoded_samples(path, index, track, codec, filters=None, input_options=()):
     # The ffmpeg command: quiet, stop on first error, full-range Dolby decoding, input, map and optional filters...
     command = (tool('ffmpeg'), '-v', 'error', '-xerror', '-nostdin',
-               *full_range_decode_options([dict(track, index=index)]), '-i', str(path),
+               *full_range_decode_options([dict(track, index=index)]), *input_options, '-i', str(path),
                # ...then the codec, the raw format and the output pipe.
                '-map', f'0:{index}', *(('-af', filters) if filters else ()), '-c:a', codec, '-f', codec.removeprefix('pcm_'), 'pipe:1')
     # A temporary file collects ffmpeg's error text; it is deleted when the block ends.
@@ -32487,6 +32503,62 @@ def join_mark_whole_tracks(sources, movies, plans, speakers):
                 join_part_qualifies(sources[j], part, converted[j].get(part['index']), target, speakers)
                 for j, part in enumerate(group))
             plan[number] = (track, dict(target, join_whole_mark=whole))
+
+
+# A join that mixes TrueHD down takes each clip's own stored 5.1 or stereo instead (D-645), but only when every TrueHD clip
+# of that output track passes, so the level does not jump between clips. A film marked Surround EX always takes our own mix,
+# so the mark stays true (D-631). Changes `plans` in place: the target gains 'version', 'version_layout' and 'version_filter'.
+def join_use_own_versions(sources, movies, plans, reference_path, speakers):
+    if not is_mix(speakers):
+        return
+    style = 'surround' if speakers == 'mix' else 'plain'
+    groups = [peers for key in (t['index'] + 1 for t in movies[0]['streams'] if t['codec_type'] == 'audio')
+              if (peers := join_audio_peers(movies, key))]
+    outputs = {}
+    for clip, plan in enumerate(plans):
+        for number, (track, target) in enumerate(plan):
+            if track.get('codec_name') != 'truehd' or (target.get('channels') or 0) >= (track.get('channels') or 0):
+                continue
+            group = next((n for n, peers in enumerate(groups) if peers[clip]['index'] == track['index']), (clip, number))
+            outputs.setdefault(group, []).append((clip, number, track, target))
+    for parts in outputs.values():
+        chosen = []
+        for clip, number, track, target in parts:
+            name = next((name for name, (_, count) in truehd_versions.VERSIONS.items() if count == target['channels']), None)
+            facts = truehd_versions_of(sources[clip], track).get(name) if name else None
+            if facts is None:
+                break
+            wanted, relabel = speaker_layout(target), None
+            if wanted != facts['layout']:
+                if plain_copy.LAYOUT_ALIASES.get(facts['layout']) != wanted:
+                    break
+                relabel = plain_copy.layout_alias_filter(facts['layout'], facts['channels'])[0]
+            say = f'{sources[clip].name}, audio track {track["index"] + 1}'
+            reference = target.get('reference_path', reference_path)
+            stored = own = None
+            if target['channels'] != 2 and join_track_settings(reference, target).get('dsurex_mode') == 2:
+                use, why = False, 'the film is marked Surround EX, which the disc’s own 5.1 does not carry'
+            else:
+                if truehd_versions.needs_measuring(name, style, facts['matrix']):
+                    progress(f'{say}: comparing the disc’s own {name} with a mix made here…')
+                    seconds = float((movies[clip].get('format') or {}).get('duration') or 0)
+                    stored = truehd_versions.loudness(tool('ffmpeg'), sources[clip], track['index'], seconds,
+                                                      layout=facts['layout'])
+                    own = truehd_versions.loudness(tool('ffmpeg'), sources[clip], track['index'], seconds,
+                                                   audio_filter=speaker_filter(track, target, speakers))
+                use, why = truehd_versions.choose(name, style, facts['matrix'], stored, own)
+            if use and not truehd_version_decodes(sources[clip], track['index'], facts['layout']):
+                use, why = False, f'the stored {name} could not be decoded from start to end'
+            if not use:
+                progress(f'{say}: made our own {name} mix, because {why}.'
+                         + (' Every clip of this track is mixed the same way.' if len(parts) > 1 else ''))
+                break
+            chosen.append((clip, number, track, dict(target, version=name, version_layout=facts['layout'],
+                                                     version_filter=relabel), say, why))
+        else:
+            for clip, number, track, target, say, why in chosen:
+                plans[clip][number] = (track, target)
+                progress(f'{say}: using the disc’s own {target["version"]}, because {why}.')
 
 
 # One clip's part of an output track: does it carry, or will it truthfully get, the surround mark `target` would hold?
@@ -32775,8 +32847,12 @@ def convert_join_audio(source, movie, conversions, reference_path, folder, speak
     # Output MKV.
     output = folder / f'{source.stem}.mkv'
     # Start the command: quiet, never overwrite, full-range Dolby decode for converted tracks, then the input.
+    # A stored TrueHD version is asked of the decoder before the input (D-645).
+    asked = {track['index']: truehd_versions.input_options(track['index'], target['version_layout'])
+             for track, target in conversions if target.get('version_layout')}
     command = [tool('ffmpeg'), '-v', 'error', '-nostdin', '-n',
-               *full_range_decode_options([track for track, _ in conversions]), '-i', str(source)]
+               *full_range_decode_options([track for track, _ in conversions]),
+               *(option for options in asked.values() for option in options), '-i', str(source)]
     # Map every track in order.
     for track in tracks:
         # Map this track.
@@ -32806,7 +32882,7 @@ def convert_join_audio(source, movie, conversions, reference_path, folder, speak
         # Track number.
         index = track['index']
         # Speaker filter text, or None; may raise ValueError.
-        mixes[index] = speaker_filter(track, target, speakers)
+        mixes[index] = target.get('version_filter') if index in asked else speaker_filter(track, target, speakers)
         # A join never changes the sample rate.
         if str(track.get('sample_rate')) != str(target['sample_rate']):
             # Refuse.
@@ -32949,7 +33025,9 @@ def convert_join_audio(source, movie, conversions, reference_path, folder, speak
                      'estimates the centre, surround and bass channels; it is not a Dolby Pro Logic decoder' if is_mix(speakers)
                      else ', placed in the front left and right speakers; the folded-in surround is not unfolded')
         # A downmix that hides the surround: say what was marked, or how to hear it (D-630, D-631).
-        if count_down := join_fold_kind(track, target, speakers):
+        if index in asked:
+            note += f', using the disc’s own {target["version"]}'
+        elif count_down := join_fold_kind(track, target, speakers):
             word, decoder = (('Dolby Surround', 'Pro Logic') if count_down == 'surround' else ('Surround EX', 'Pro Logic IIx'))
             if codec not in JOIN_DOLBY_BIT_RATES:
                 note += (f'. {JOIN_AUDIO_TARGETS[codec]} cannot carry a {word} mark here. To hear the surround, set the receiver '
@@ -33056,7 +33134,7 @@ def convert_join_audio(source, movie, conversions, reference_path, folder, speak
         if codec in JOIN_ENCODER_DELAY:
             # Raises ValueError when the converted sound is out of step.
             note = verify_decoded_sync(source, original, mixes[index], output, positions[index], written, folder,
-                                       lengths[index] / int(target['sample_rate']))
+                                       lengths[index] / int(target['sample_rate']), input_options=asked.get(index, ()))
             # Say what was measured.
             progress(f'{source.name}: track {index + 1} {note}')
         # If Dolby settings were copied...
@@ -33095,7 +33173,7 @@ def convert_join_audio(source, movie, conversions, reference_path, folder, speak
             # Bytes per sample frame: bit depth from the raw format name (pcm_s24le) over 8, times channels.
             width = int(raw[5:7]) // 8 * int(target['channels'])
             # Prove the samples are the original ones, with silence only before and after.
-            verify_filled_samples(decoded_samples(source, index, original, raw, mixes[index]),
+            verify_filled_samples(decoded_samples(source, index, original, raw, mixes[index], asked.get(index, ())),
                                   decoded_samples(output, positions[index], written, raw), lead * width)
     # Copy facts from the planned tracks into the result.
     for position, track in enumerate(tracks):
@@ -33265,7 +33343,7 @@ def join_far_lag(first, second, reach, block=16):
 # original track, the speaker filter used (or None), the converted file, the track's place in it, its probe dict, the work
 # folder and the length of the sound in seconds (None when unknown: only the start is measured). Output: a plain sentence for
 # the Run Log. Raises ValueError when it is more than 2 ms out. Side effects: runs ffmpeg, makes and removes one work file.
-def verify_decoded_sync(source, original, mix, output, position, written, folder, seconds=None):
+def verify_decoded_sync(source, original, mix, output, position, written, folder, seconds=None, input_options=()):
     # The bare stream formats ffmpeg writes: Dolby Digital, Dolby Digital Plus and DTS.
     # AAC is copied into a bare Matroska file instead (ADTS cannot say every speaker arrangement, for example 7.1) and read back with
     # the decoder told not to skip the start-up samples the file records, which shows the same lag a bare stream does.
@@ -33292,7 +33370,7 @@ def verify_decoded_sync(source, original, mix, output, position, written, folder
         # Each window, with the original as the encoder was given it (full range, same speaker filter) against the converted one.
         for start in windows:
             # The two stretches decoded the same way; the second is read from the bare stream.
-            first = join_mono_samples([*full_range_decode_options([original]), '-i', str(source)],
+            first = join_mono_samples([*full_range_decode_options([original]), *input_options, '-i', str(source)],
                                       ['-map', f'0:{original["index"]}'], mix, skip=start)
             # The converted packets decoded the same way.
             second = join_mono_samples([*reading, *full_range_decode_options([dict(written, index=0)]), '-i', str(bare)],
@@ -33302,7 +33380,7 @@ def verify_decoded_sync(source, original, mix, output, position, written, folder
             # Sound that mixes down to almost nothing (speakers in opposite phase) gives nothing to line up: try the front left alone.
             if measured is None or measured[1] < 0.5:
                 # The same two stretches, each taken from one channel instead of the mix.
-                first = join_mono_samples([*full_range_decode_options([original]), '-i', str(source)],
+                first = join_mono_samples([*full_range_decode_options([original]), *input_options, '-i', str(source)],
                                           ['-map', f'0:{original["index"]}'], mix, skip=start, channel=0)
                 # The converted one.
                 second = join_mono_samples([*reading, *full_range_decode_options([dict(written, index=0)]), '-i', str(bare)],
@@ -40701,6 +40779,8 @@ def build_join(sources, movies, trims, methods, attempt_folder, plan, early):
                 raise ValueError(' '.join(lost))
             # Whether each converted track may carry a surround mark (D-631).
             join_mark_whole_tracks(staged, movies, plans, speakers)
+            if plan.get('own_versions'):
+                join_use_own_versions(staged, movies, plans, reference_path, speakers)
             # Go through the conversions per clip.
             for i, conversions in enumerate(plans):
                 # Only convert clips that need it.
@@ -41762,6 +41842,8 @@ def run_join_job(job, nested=False, staged=False, batch=False):
                 check_steps.begin(progress, None, job_progress.inner)
             # Everything the build and finish steps need, in one dict (the at function lets them name the step running).
             plan = {'extension': extension, 'layout': layout, 'reference': whole_answer, 'tracks': track_answers, 'speakers': speakers,
+                    # A join saved before this key existed mixes as it always did (D-645).
+                    'own_versions': job.get('truehdOwnVersions') is True,
                     'layered': layered, 'recorded': recorded, 'choices': choices, 'at': at, 'limit': drift_limit, 'agreedDrift': agreed_drifts,
                     'sections': join_section_durations(original_movies, trims)}
             # Notes that build_join adds to, for the final report.

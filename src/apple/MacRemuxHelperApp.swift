@@ -8850,6 +8850,8 @@ final class Workflow: ObservableObject, ListUndoSource {
                                       "quickCheck": UserDefaults.standard.bool(forKey: JoinQuickCheck.key),
                                       // What to do with the finished join's uncompressed sound of 24 bits or more (D-603): the Settings choice.
                                       "deepPCM": DeepPCMChoice.setting(),
+                                      // A TrueHD clip that is mixed down uses the disc's own version when that is not the worse choice (D-645).
+                                      "truehdOwnVersions": true,
                                       // How far the sound of an MP4 or MOV join may drift from its pictures, in ms (D-496); older saved jobs lack it and read as 0.
                                       "mp4SoundDriftLimitMs": JoinSoundDrift.limit,
                                       // What to do when the sound would drift more than that (D-497); older saved jobs lack it and read as "refuse".

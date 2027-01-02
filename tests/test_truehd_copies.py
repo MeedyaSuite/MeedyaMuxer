@@ -4,12 +4,13 @@ import io
 import subprocess
 import tempfile
 import unittest
+from fractions import Fraction
 from pathlib import Path
 from unittest import mock
 
 import remux_helper as helper
 import truehd_versions as tv
-from test_truehd_versions import make
+from test_truehd_versions import FRONT, make
 
 BOTH = {'5.1': {'layout': '5.1(side)', 'channels': 6, 'matrix': None},
         'stereo': {'layout': 'stereo', 'channels': 2, 'matrix': None}}
@@ -282,6 +283,24 @@ class OwnVersionTests(unittest.TestCase):
         self.assertIn("TrueHD track's own stereo", self.title(output))
         self.assertNotIn('Downmix', self.title(output))
 
+    def test_a_mix_that_is_the_ticked_version_is_made_once(self):
+        real = helper.encoder_layouts
+        with mock.patch.object(helper, 'current_downmix_style', return_value='plain'), \
+                mock.patch.object(helper, 'encoder_layouts', side_effect=lambda c: {'stereo'} if c == 'alac' else real(c)):
+            stream = helper.probe(self.front)['streams'][0]
+            mixed, _ = helper.companion_parameters(stream, 'alac', {'stereo'})
+            part = helper.version_track(stream, 'stereo', BOTH['stereo'])
+            ticked = helper.version_target(helper.companion_parameters(part, 'alac', {'stereo'})[0], 'stereo', BOTH['stereo'])
+            lines = []
+            output = self.root / 'once.mkv'
+            approved = {(0, 'alac'): mixed}
+            if ticked['changes']:
+                approved[(0, 'alac', 'stereo')] = ticked
+            helper.remux(self.front, output, lines.append, alac_tracks={0}, lossless_versions={(0, 'alac'): ['stereo']},
+                         approved_audio_changes=approved, own_versions=True)
+        self.assertEqual([s['codec_name'] for s in helper.probe(output)['streams']], ['truehd', 'alac'])
+        self.assertIn('made once', '\n'.join(lines))
+
     def test_a_quieter_stored_version_gives_our_own_mix(self):
         output, log = self.run_mix(self.rear, 'quieter.mkv')
         self.assert_own_mix(self.rear, output)
@@ -325,6 +344,88 @@ class OwnVersionTests(unittest.TestCase):
                     mock.patch('sys.stdout', io.StringIO()):
                 helper.run_native_job(dict(job, **extra), batch=True)
         self.assertEqual(seen, [True, False])
+
+
+class JoinOwnVersionTests(unittest.TestCase):
+    """A join that mixes TrueHD down takes the track's own version for every such clip, or for none (D-645)."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.folder = Path(folder.name)
+
+    def clip(self, name, sound, codec, seconds, extra=()):
+        path = self.folder / name
+        subprocess.run([helper.tool('ffmpeg'), '-v', 'error', '-nostdin', '-f', 'lavfi', '-i',
+                        f'testsrc=size=128x72:rate=25:d={seconds}', '-f', 'lavfi', '-i', sound, '-c:v', 'libx264', '-bf', '0',
+                        '-pix_fmt', 'yuv420p', '-c:a', codec, *extra, str(path)], check=True)
+        return path
+
+    def film(self):
+        return self.clip('film.mkv', 'aevalsrc=0.2*sin(2*PI*200*t)|0.2*sin(2*PI*250*t):c=stereo:s=48000:d=4', 'flac', 4,
+                         ('-sample_fmt', 's32', '-bits_per_raw_sample', '24'))
+
+    def truehd(self, name, expression=FRONT):
+        return self.clip(name, f'aevalsrc={expression}:c=5.1(side):s=48000:d=2', 'truehd', 2,
+                         ('-strict', 'experimental', '-sample_fmt', 's32p'))
+
+    def join(self, clips, own=True):
+        movies = [helper.join_probe(path) for path in clips]
+        durations = [Fraction(movie['format']['duration']) for movie in movies]
+        result = helper.check_join_clips(clips, movies, durations, 'mix-plain', '.mkv')
+        option = next((o for o in result['options'] if o['reference'] == 0), None)
+        self.assertIsNotNone(option, result['differences'])
+        output = self.folder / 'joined.mkv'
+        job = {'sources': [str(path) for path in clips], 'destination': str(output), 'trims': [{} for _ in clips],
+               'convertAudioTo': 0, 'speakers': 'mix-plain', 'acceptedLosses': [item['id'] for item in option['losses']]}
+        if own:
+            job['truehdOwnVersions'] = True
+        with mock.patch.object(helper, 'start_run_log', return_value=(output.with_suffix('.log'), None)), \
+                mock.patch.object(helper, 'close_run_log'), \
+                mock.patch.object(helper, 'report_failure', lambda stage, error: print(f'{stage}: {error}')), \
+                mock.patch('sys.stdout', new_callable=io.StringIO) as printed:
+            try:
+                helper.run_join_job(job)
+            except SystemExit:
+                raise AssertionError(printed.getvalue()[-3000:]) from None
+        return output, printed.getvalue()
+
+    def samples(self, path, version=None, start=0):
+        options = tv.input_options(1, version) if version else ()
+        return subprocess.run([helper.tool('ffmpeg'), '-v', 'error', *options, '-i', str(path), '-map', '0:1', '-af',
+                               f'atrim=start_sample={start}', '-c:a', 'pcm_s24le', '-f', 's24le', '-'],
+                              capture_output=True, check=True).stdout
+
+    def test_the_stored_version_goes_into_the_join(self):
+        clip = self.truehd('front.mkv')
+        output, printed = self.join([self.film(), clip])
+        self.assertIn('using the disc’s own stereo', printed)
+        stored = self.samples(clip, 'stereo')
+        self.assertTrue(self.samples(output, start=4 * 48000).startswith(stored[:48000 * 6]))
+
+    def test_one_clip_that_fails_makes_every_clip_use_our_mix(self):
+        rear = self.truehd('rear.mkv', OwnVersionTests.REAR)
+        front = self.truehd('front.mkv')
+        _, printed = self.join([self.film(), front, rear])
+        self.assertNotIn('using the disc’s own', printed)
+        self.assertEqual(printed.count('made our own stereo mix'), 1, printed[-3000:])
+
+    def test_a_saved_join_without_the_key_is_unchanged(self):
+        _, printed = self.join([self.film(), self.truehd('front.mkv')], own=False)
+        self.assertNotIn('disc’s own stereo, because', printed)
+
+    def test_a_surround_ex_film_always_takes_our_own_mix(self):
+        target = {'index': 1, 'codec_name': 'eac3', 'channels': 6, 'channel_layout': '5.1(side)', 'sample_rate': '48000'}
+        source = track(1, atmos=False)
+        facts = {'5.1': BOTH['5.1']}
+        for mark, expected in ((2, False), (1, True)):
+            plans = [[(source, dict(target))]]
+            with mock.patch.object(helper, 'truehd_versions_of', return_value=facts), \
+                    mock.patch.object(helper, 'join_track_settings', return_value={'dsurex_mode': mark}), \
+                    mock.patch.object(helper, 'truehd_version_decodes', return_value=True), \
+                    mock.patch.object(tv, 'loudness', return_value=-20.0), mock.patch('sys.stdout', io.StringIO()):
+                helper.join_use_own_versions([Path('a.mkv')], [movie(source)], plans, Path('film.mkv'), 'mix')
+            self.assertEqual(plans[0][0][1].get('version') == '5.1', expected)
 
 
 if __name__ == '__main__':
