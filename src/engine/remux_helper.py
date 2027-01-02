@@ -202,6 +202,7 @@ import stereo_kind as sound_kinds
 import meedyameta_fields
 # IAMF (Eclipsa Audio) copies: layout tables, source rules, command and checks (D-309).
 import iamf_create
+import truehd_versions
 # remux_trim: the rules of an optional trim in the Remux workflow (D-154 to D-157).
 import remux_trim
 # lossless: re-compresses the few pictures before a keyframe without loss, and proves it.
@@ -1505,13 +1506,19 @@ def copied_stream_hash(path, index):
 # sample and not only the ones the file's play-time list shows: when sound starts a few milliseconds late, FFmpeg's reader
 # cuts that much off the END of the track while the data is all there, so two sides that hold the same samples hashed
 # differently. Nothing is loosened: all stored samples are compared, none are skipped.
-def decoded_pcm_hash(path, index, codec='pcm_s32le', audio_filter=None, decoder=None, ignore_editlist=False):
+def decoded_pcm_hash(path, index, codec='pcm_s32le', audio_filter=None, decoder=None, ignore_editlist=False,
+                     version_layout=None):
     # An optional audio filter to apply before hashing, as FFmpeg arguments.
     filters = ('-af', audio_filter) if audio_filter else ()
     # An optional decoder to force for this stream, as FFmpeg arguments.
     decoder_option = (f'-c:{index}', decoder) if decoder else ()
     # Read every stored sample of an MP4 or MOV, not the play-time list (see the note above the function).
     decoder_option += ('-ignore_editlist', '1') if ignore_editlist else ()
+    # A version stored inside a TrueHD track: ask the decoder for it, and refuse any silent conversion, which would
+    # otherwise hide a track whose speakers change part-way.
+    if version_layout:
+        decoder_option += (*truehd_versions.guard_input(), *truehd_versions.input_options(index, version_layout))
+        filters = ('-af', truehd_versions.guard_filter(version_layout, audio_filter))
     # Decode the track to raw PCM audio in the chosen sample format (default 32-bit signed little endian), and let
     # FFmpeg's hash muxer print a SHA-256 of that sound.
     digest = run(tool('ffmpeg'), '-v', 'error', '-xerror', '-nostdin', *decoder_option, '-i', str(path),
@@ -3615,13 +3622,18 @@ def stage_apple_alac(source, stream, target, stage):
     # Check first that the source sound is continuous.
     verify_contiguous_audio(source, stream)
     # A temporary CAF file (Apple's uncompressed audio container) for the decoded sound.
-    pcm = stage / f'pcm-{stream["index"]}.caf'
+    pcm = stage / f'pcm-{stream["index"]}{target.get("version") or ""}.caf'
     # Where the Apple-encoded ALAC (in M4A) will be written.
-    encoded = stage / f'alac-{stream["index"]}.m4a'
+    encoded = stage / f'alac-{stream["index"]}{target.get("version") or ""}.m4a'
     # An optional audio filter from the target.
     filters = ('-af', target['filter']) if target['filter'] else ()
+    # A stored TrueHD version is asked for before the input, and guarded against silent conversion.
+    asked = ()
+    if target.get('version_layout'):
+        asked = (*truehd_versions.guard_input(), *truehd_versions.input_options(stream['index'], target['version_layout']))
+        filters = ('-af', truehd_versions.guard_filter(target['version_layout'], target['filter'] or None))
     # Decode the track to 32-bit PCM in the CAF file.
-    run(tool('ffmpeg'), '-v', 'error', '-xerror', '-nostdin', '-i', str(source),
+    run(tool('ffmpeg'), '-v', 'error', '-xerror', '-nostdin', *asked, '-i', str(source),
         '-map', f'0:{stream["index"]}', *filters, '-c:a', 'pcm_s32le', str(pcm))
     # Apple's ALAC encoder flag by bit depth: 20-bit gives 2, 32-bit gives 4.
     flag = {20: 2, 32: 4}[target['depth']]
@@ -7997,7 +8009,7 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
           audio_reencode=None, iamf_in_movie=None, make_chapter_pictures=True, picture_source=None,
           hide_bars_record=None, afd_record=None, afd_wanted=False, hide_bars_skipped=False, held_pictures=None, held_pictures_sidecar=False,
           subtitles_stay_in_folder=False, subtitle_destination=None, package_publishes=False, approved_layouts=None,
-          deep_pcm='compress', original_leaves=False, decode_delay=None, layout_later=False):
+          deep_pcm='compress', original_leaves=False, decode_delay=None, layout_later=False, lossless_versions=None):
     # Replacing the source in place: check it is still the same file.
     if replace_revision is not None:
         # Make the source a Path so the checks below can use its methods.
@@ -8167,6 +8179,8 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
     alac_tracks = set(alac_tracks or ())
     # FLAC tracks to write: an empty set when none were asked for.
     flac_tracks = set(flac_tracks or ())
+    # Copies of the versions inside TrueHD tracks: {(track, codec): ['5.1', 'stereo']} (#812, D-644).
+    lossless_versions = {key: list(names) for key, names in (lossless_versions or {}).items() if names}
     # Tracks to make a stereo matrix companion for: an empty set when none were asked for.
     matrix_tracks = set(matrix_tracks or ())
     # Write the job's choices to the log (LOG is the module's logger).
@@ -8339,7 +8353,8 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
         # Refuse with the reason.
         raise ValueError('Track order must list each original track exactly once.')
     # Audio conversions may only name real tracks (not chapter tracks).
-    if (set(aac_actions) | alac_tracks | flac_tracks | matrix_tracks) - (source_streams.keys() - chapter_indices):
+    version_tracks = {index for index, _ in lossless_versions}
+    if (set(aac_actions) | alac_tracks | flac_tracks | matrix_tracks | version_tracks) - (source_streams.keys() - chapter_indices):
         # Refuse with the reason.
         raise ValueError('An audio conversion refers to an unknown track.')
     # Auro-3D (D-012, D-051): examine every track this export would make a copy from or replace.
@@ -8356,7 +8371,7 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
         if stream['index'] in audio_reencode and (why := reencode_keep_reason(source, before, stream)):
             report(f'Track {stream["index"] + 1} was not re-encoded and is kept as it is: {why}.')
             del audio_reencode[stream['index']]
-    copied_from |= set(audio_reencode)
+    copied_from |= set(audio_reencode) | version_tracks
     # Look for Auro-3D (a 3D sound format) in those tracks and report it.
     detect_auro(source.name, source, before, [source_streams[index] for index in sorted(copied_from)], report)
     # Check each track that is to be replaced by an ALAC copy.
@@ -8368,11 +8383,11 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
     # Encoder channel layouts per codec, filled below.
     layouts = {}
     # ALAC encoder needed.
-    if alac_tracks or alac_replacements:
+    if alac_tracks or alac_replacements or any(codec == 'alac' for _, codec in lossless_versions):
         # Ask which layouts it supports.
         layouts['alac'] = encoder_layouts('alac')
     # FLAC encoder needed.
-    if flac_tracks:
+    if flac_tracks or any(codec == 'flac' for _, codec in lossless_versions):
         # Ask which layouts it supports.
         layouts['flac'] = encoder_layouts('flac')
     # AAC conversion needed.
@@ -8527,6 +8542,23 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
             targets[len(planned)] = target
             # Add the companion to the plan; replacing is true only for AAC replacement.
             planned.append((stream, codec, codec == 'aac' and action == 'replace'))
+        # Copies of the versions stored inside this TrueHD track, after its other copies.
+        for codec in ('flac', 'alac'):
+            for name in lossless_versions.get((stream_index, codec), ()):
+                facts = (truehd_versions_of(source, stream) if stream.get('codec_name') == 'truehd' else {}).get(name)
+                if facts is None:
+                    raise ValueError(f'Track {stream_index + 1} has no {name} version inside it.')
+                if holds_auro(stream):
+                    raise ValueError(f'Track {stream_index + 1} holds Auro-3D sound, which a copy of one of its versions would lose.')
+                part = version_track(stream, name, facts)
+                target, reason = companion_parameters(part, codec, layouts[codec], speaker_fallback)
+                if reason:
+                    raise ValueError(f'Track {stream_index + 1}: {reason}')
+                target = version_target(target, name, facts)
+                if target['changes'] and approved_audio_changes.get((stream_index, codec, name)) != target:
+                    raise ValueError(f'Track {stream_index + 1}: Confirm the {codec.upper()} parameter changes first.')
+                targets[len(planned)] = target
+                planned.append((stream, codec, False))
         # A stereo matrix (downmix) companion.
         if stream_index in matrix_tracks:
             # Auro-3D needs a check before a matrix copy.
@@ -8673,8 +8705,10 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
         'FLAC tracks': sorted(index + 1 for index in flac_tracks),
         'ALAC replacements': {index + 1: donor + 1 for index, donor in alac_replacements.items()},
         'Stereo matrix tracks': sorted(index + 1 for index in matrix_tracks),
-        'Approved audio changes': {f'{index + 1} {codec.upper()}': target.get('changes')
-                                   for (index, codec), target in approved_audio_changes.items()},
+        'Approved audio changes': {f'{index + 1} {codec.upper()}' + ''.join(f' ({name} version)' for name in version):
+                                   target.get('changes') for (index, codec, *version), target in approved_audio_changes.items()},
+        'Versions copied': {f'{index + 1} {codec.upper()}': names
+                            for (index, codec), names in sorted(lossless_versions.items())},
         'Track order': ([index + 1 for index in track_order] if track_order
                         else 'audio by losslessness and channel count' if sort_tracks else 'source order'),
         'Timed text conversion': sorted(stream['index'] + 1 for stream in before['streams']
@@ -9067,6 +9101,16 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
                 and len(before.get('chapters') or []) == 1 and Fraction(before['chapters'][0]['start_time']) > 0):
             # The same chapter, with its start moved to 0 and its end and name kept.
             listed_chapters = [dict(before['chapters'][0], start_time='0.000000', start=0)]
+        # Each stored version needs its own input, because the decoder option applies to a whole input. Added after
+        # every other input, so no other input number changes, and before the first output option.
+        version_inputs = {}
+        for index in range(len(planned)):
+            target = targets.get(index, {})
+            if target.get('version') and index not in apple_inputs:
+                stream = planned[index][0]
+                version_inputs[index] = command.count('-i')
+                command.extend((*truehd_versions.input_options(stream['index'], target['version_layout']),
+                                '-i', str(source)))
         # If a chapter list is to be written as a file.
         if listed_chapters is not None and iamf_in_movie is None:
             # The ffmetadata file name.
@@ -9178,6 +9222,9 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
                         and stream.get('r_frame_rate') == stream.get('avg_frame_rate')):
                     # Output option for this output track only (counted from 0).
                     command.extend((f'-r:{index}', stream['r_frame_rate']))
+            # A stored version, from its own input.
+            elif index in version_inputs:
+                command.extend(('-map', f'{version_inputs[index]}:{stream["index"]}'))
             # Otherwise take it from the source.
             else:
                 # Map it (the donor's index for replacements).
@@ -9399,7 +9446,8 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
                     title = plain
                 # A two-channel copy carries the kind of sound in its name (D-316).
                 # (A Dolby re-encode keeps the marks inside the sound, so it needs no words added to its name.)
-                if target['channels'] == 2 and not target.get('matrix') and not (reencoding and codec != 'aac'):
+                if (target['channels'] == 2 and not target.get('matrix') and not target.get('version')
+                        and not (reencoding and codec != 'aac')):
                     title = sound_kinds.title_with_kinds(title, stereo_findings(before, encoded_from))
                 # Predicted tags start as a copy of the source's.
                 tags = predicted['tags'] = source_tags.copy()
@@ -9536,7 +9584,7 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
                     renamed = f'{title_case_track_label(label)} · {title}'
             # An automatic name of a converted two-channel copy keeps the kind of sound too (D-316).
             if (renamed and codec and stream['codec_type'] == 'audio' and targets[index]['channels'] == 2
-                    and not targets[index].get('matrix')):
+                    and not targets[index].get('matrix') and not targets[index].get('version')):
                 renamed = sound_kinds.title_with_kinds(renamed, stereo_findings(
                     before, source_streams.get(alac_replacements.get(stream['index']), stream)))
             # A new title exists.
@@ -10571,7 +10619,8 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
                 donor_index = alac_replacements.get(original['index'], original['index'])
                 # The decoded sound of the source (through the same filter) and of the output must hash the same.
                 if (not output_hash.get(written['index']) or
-                        decoded_pcm_hash(source, donor_index, pcm_codec, target['filter']) !=
+                        decoded_pcm_hash(source, donor_index, pcm_codec, target['filter'],
+                                         version_layout=target.get('version_layout')) !=
                         decoded_pcm_hash(partial, written['index'], pcm_codec,
                                          decoder='alac_at' if index in apple_inputs else None,
                                          ignore_editlist=Path(partial).suffix.lower() in QUICKTIME_EXTENSIONS)):
@@ -10583,6 +10632,8 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
                     ' through the same mix' if target['filter'] else '')
                 # The layout name for the message.
                 shown = '7.1 wide' if target['layout'] == '7.1(wide)' else target['layout']
+                if target.get('version'):
+                    how = f' the track’s own {"stereo" if target["version"] == "stereo" else "5.1"} version'
                 # Stored (not added): say what was stored and whether it is exact (D-603).
                 if target.get('deep_pcm'):
                     # Name the source format in words and whether 24 bits hold it exactly.
@@ -10596,7 +10647,7 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
                     # Tell the user the result of the comparison.
                     report(f'Track {original["index"] + 1} → {codec.upper()} companion, {shown}, '
                            f'{target["rate"] / 1000:g} kHz, {target["depth"]}-bit. Encoder: '
-                           f'{companion_encoder(codec, target)}. Decoded samples match the source{how}.')
+                           f'{companion_encoder(codec, target)}. Decoded samples match{how if target.get("version") else " the source" + how}.')
             # H.264 with setup data removed: both sides go through the same filter and are compared.
             elif remove_added_setup and original.get('codec_name') == 'h264':
                 # The same for H.264: both sides go through the filter, and the output holds none of the units.
@@ -23289,7 +23340,11 @@ def companion_plans(movie, languages):
             'alac': {setting: plan_lossless_companions(movie, {'alac'}, extension, setting, LOG.info, languages,
                                                        choose=True)['outcomes'] for setting in SPEAKER_FALLBACKS},
             # FLAC outcomes (no speaker setting).
-            'flac': plan_lossless_companions(movie, {'flac'}, extension, None, LOG.info, languages)['outcomes']}
+            'flac': plan_lossless_companions(movie, {'flac'}, extension, None, LOG.info, languages)['outcomes'],
+            # Copies of the versions inside TrueHD tracks (#812), for every version there is; the app shows the ticked ones.
+            'versions': {codec: plan_lossless_companions(movie, {codec}, extension, DEFAULT_SPEAKER_FALLBACK, LOG.info,
+                                                         languages, choose=True, versions=tuple(truehd_versions.VERSIONS))
+                         ['outcomes'] for codec in ('alac', 'flac')}}
     # Return container name to the ALAC and FLAC outcomes.
     return plans
 
@@ -23877,6 +23932,21 @@ WIDE_TITLE_NOTE = '(side surrounds play from the front on Apple players)'
 # Builds the name of an ALAC or FLAC companion of a 7.1 track, or None for other companions (D-109).
 # Input: source (track dict), codec ("alac" or "flac"), target (dict with channels and layout), extended_language (optional language text). Output: title string or None. No side effects.
 def companion_title(source, codec, target, extended_language=None):
+    # A copy of a version stored inside a TrueHD track says which one (#812).
+    if codec in {'alac', 'flac'} and target.get('version'):
+        language, roles = audio_language_and_role(source)
+        shown = '5.1' if target['version'] == '5.1' else 'Stereo'
+        own = f"TrueHD track's own {'5.1' if target['version'] == '5.1' else 'stereo'}"
+        if is_spatial_audio(source) and spatial_bed_name(source) == 'Atmos':
+            own += ', no Atmos'
+        parts = [language_display_name(extended_language or user_tags(source).get('language_ietf') or language),
+                 f'{codec.upper()} {shown}', own]
+        if target.get('version_matrix') in truehd_versions.SURROUND_MARKS:
+            parts.append('Dolby Surround')
+        elif target.get('version_matrix') == 'Dolby Headphone':
+            parts.append('Headphone')
+        parts.extend(title for role, title in ROLE_TITLES if role in roles and title not in parts)
+        return ' · '.join(parts)
     # Only 7.1 sources going to 8 channels qualify.
     if codec not in {'alac', 'flac'} or source.get('channel_layout') != '7.1' or target.get('channels') != 8:
         # Return None so the caller falls back to the automatic title.
@@ -24097,7 +24167,7 @@ def lossless_encoder_layouts(codec):
 # Input: movie, wanted (codecs), extension, speaker_fallback, report (message callback), languages, overrides (user choices of source per group), choose (pick one source per group).
 # Output: dict with 'alac' and 'flac' (sets of track indexes), 'targets' (by (index, codec)) and 'outcomes' (list for the app). Side effects: calls report for skips and logs.
 def plan_lossless_companions(movie, wanted, extension, speaker_fallback, report, languages=None, overrides=None,
-                             choose=False):
+                             choose=False, versions=('fullest',)):
     # All streams of the probed file.
     streams = movie['streams']
     # Indexes of IAMF (immersive) audio tracks.
@@ -24107,7 +24177,7 @@ def plan_lossless_companions(movie, wanted, extension, speaker_fallback, report,
     # Lossless tracks that need no spatial rendering.
     sources = [track for track in streams if is_lossless_source(track) and not needs_spatial_render(track, spatial)]
     # Empty result to fill in.
-    result = {'alac': set(), 'flac': set(), 'targets': {}, 'outcomes': []}
+    result = {'alac': set(), 'flac': set(), 'targets': {}, 'outcomes': [], 'versions': {}}
     # Speaker layouts each available encoder can write, filled in below.
     layouts = {}
     # For each wanted codec, plus FLAC if the ALAC fallback may need it.
@@ -24193,10 +24263,25 @@ def plan_lossless_companions(movie, wanted, extension, speaker_fallback, report,
         extra = picked
     # Merge the fallback ones into the FLAC set.
     flac |= extra
+    # The versions inside TrueHD tracks (#812, D-644): one source for each language and role, its widest TrueHD track.
+    wanted_versions = [name for name in truehd_versions.VERSIONS if name in versions]
+    version_sources = set()
+    if wanted_versions:
+        groups = {}
+        for index in sorted(plans):
+            if by_index[index].get('codec_name') == 'truehd':
+                groups.setdefault(group_key(by_index[index]), []).append(by_index[index])
+        for tracks in groups.values():
+            # The source the person chose for ALAC stands, when it is one of these.
+            mine = [track for track in tracks if track['index'] in (overrides or {}).values()]
+            version_sources.add(best(mine or tracks)['index'])
     # Build the outcomes in track order.
     for index, (targets, skipped, _) in sorted(plans.items()):
         # The source track dict for this index.
         track = by_index[index]
+        # With the fullest version not ticked, a TrueHD track gets no full copy.
+        if 'fullest' not in versions and track.get('codec_name') == 'truehd':
+            targets, skipped = {}, []
         # What is added and what is skipped (copy of the skip list).
         adds, kept = [], list(skipped)
         # Go through each target codec planned for this track.
@@ -24222,9 +24307,15 @@ def plan_lossless_companions(movie, wanted, extension, speaker_fallback, report,
                              track, target, movie), 'changes': list(target['changes'])})
             # Remember the target for the run.
             result['targets'][(index, codec)] = target
+        # Copies of the versions inside this track.
+        if index in version_sources:
+            plan_version_companions(movie, track, wanted, wanted_versions, extension, speaker_fallback, layouts,
+                                    languages, adds, kept, result)
         # Add the outcome for this track.
         result['outcomes'].append({'track': index + 1, 'source': lossless_source_name(track), 'adds': adds,
-                                   'skipped': [{'codec': codec, 'reason': reason} for codec, reason in kept]})
+                                   'skipped': [{'codec': codec, 'reason': reason} for codec, reason in kept],
+                                   # The app drops a TrueHD track's full copy when only its versions are ticked (#812).
+                                   **({'truehd': True} if track.get('codec_name') == 'truehd' else {})})
     # Keep only the ALAC tracks that really got a target.
     result['alac'] = {index for index in alac if (index, 'alac') in result['targets']}
     # Same for FLAC.
@@ -24245,6 +24336,74 @@ def plan_lossless_companions(movie, wanted, extension, speaker_fallback, report,
                 report(f'Skipping {item["codec"].upper()} for track {outcome["track"]}. {item["reason"]}')
     # Return the full plan.
     return result
+
+
+# The versions a TrueHD track really holds, read once for a file that has not changed.
+@lru_cache(maxsize=256)
+def _cached_truehd_versions(path, stamp, index, channels):
+    return truehd_versions.read_versions(tool('ffmpeg'), path, index, channels)
+
+
+def truehd_versions_of(path, track):
+    """{'5.1' or 'stereo': facts} for the versions inside this TrueHD track; empty when the file cannot be read."""
+    try:
+        stamp = os.stat(path).st_mtime_ns
+    except (OSError, TypeError, ValueError):
+        return {}
+    return _cached_truehd_versions(str(path), stamp, track['index'], track.get('channels') or 0)
+
+
+def version_track(track, name, facts):
+    """The track as that version of it: its own speakers, so the ordinary planning makes an exact copy."""
+    return dict(track, channels=facts['channels'], channel_layout=facts['layout'], truehd_version=name)
+
+
+def version_target(target, name, facts):
+    """Mark a companion target as a copy of a stored version, with what the track states about its encoding."""
+    return dict(target, version=name, version_layout=facts['layout'], version_matrix=facts['matrix'])
+
+
+# Plan one TrueHD track's ticked versions, adding to that track's outcome and to result's targets and versions.
+def plan_version_companions(movie, track, wanted, names, extension, speaker_fallback, layouts, languages, adds, kept,
+                            result):
+    index = track['index']
+    number = index + 1
+    codecs = [codec for codec in ('flac', 'alac') if codec in wanted]
+    # Judged on the real track: a version of an Auro-3D track would lose the Auro-3D sound inside it.
+    if holds_auro(track):
+        kept.extend((codec, f'Track {number} holds Auro-3D sound, which a copy of one of its versions would lose.')
+                    for codec in codecs)
+        return
+    found = truehd_versions_of((movie.get('format') or {}).get('filename'), track)
+    language = (languages or {}).get(index)
+    for codec in codecs:
+        for name in names:
+            if name not in found:
+                kept.append((codec, f'Track {number} has no {name} version inside it.'))
+                continue
+            part = version_track(track, name, found[name])
+            targets, skipped, _ = plan_track_companions(part, movie, {codec}, extension, speaker_fallback, layouts,
+                                                        languages)
+            kept.extend(skipped)
+            if codec not in targets:
+                continue
+            target = version_target(targets[codec], name, found[name])
+            adds.append({'codec': codec, 'version': name, 'layout': target['layout'],
+                         'title': companion_title(part, codec, target, language),
+                         'encoder': companion_encoder(codec, target),
+                         'upToBytes': companion_upper_bytes(track, target, movie), 'changes': list(target['changes'])})
+            result['targets'][(index, codec, name)] = target
+            result['versions'].setdefault((index, codec), []).append(name)
+
+
+def truehd_versions_choice(value):
+    """The versions a job asks lossless copies of, as a tuple in a fixed order. None (an older job): the fullest only."""
+    if value is None:
+        return ('fullest',)
+    known = ('fullest', *truehd_versions.VERSIONS)
+    if not isinstance(value, list) or not value or any(name not in known for name in value):
+        raise ValueError('The saved job names Dolby TrueHD versions this version of the app does not know.')
+    return tuple(name for name in known if name in value)
 
 
 # Choose eligible lossless sources without rendering spatial tracks implicitly. This lists every track that can be
@@ -25661,6 +25820,8 @@ def run_native_job(job, batch=False, nested=False):
         # What happens to 24-bit, 32-bit and float PCM sound (D-603): stored as ALAC or FLAC, or kept as it is. A job from an older
         # app names none and gets the default; an unknown word is refused here, before any work.
         deep_pcm = deep_pcm_choice(job.get('deep_pcm'))
+        # Which versions of a Dolby TrueHD track get lossless copies (#812, D-644). A job from an older app names none.
+        versions = truehd_versions_choice(job.get('truehd_versions'))
         # Language per stream, only when needed.
         languages = source_title_languages(source, movie) if job['aac'] or 'alac' in lossless_codecs else {}
         # What may be copied from a track depends on whether it is protected as Auro-3D.
@@ -25673,7 +25834,7 @@ def run_native_job(job, batch=False, nested=False):
         overrides = job.get('alac_sources', {}) if quicktime and same_container(movie, '.mkv') else {}
         # Plan the lossless companions with the job's settings (choose=True picks one source per group).
         planned_lossless = plan_lossless_companions(movie, set(lossless_codecs), extension, speaker_fallback,
-                                                    progress, languages, overrides, choose=True)
+                                                    progress, languages, overrides, choose=True, versions=versions)
         # Keep ALAC/FLAC plans that were requested or that found something.
         lossless = {codec: planned_lossless[codec] for codec in ('alac', 'flac')
                     if codec in lossless_codecs or planned_lossless[codec]}
@@ -25969,6 +26130,7 @@ def run_native_job(job, batch=False, nested=False):
             message = remux(source, target, progress, aac_actions=audio, approved_audio_changes=approved,
                             staged_source=bool(cut),
                             alac_tracks=lossless.get('alac'), flac_tracks=lossless.get('flac'),
+                            lossless_versions=planned_lossless['versions'],
                             auto_titles=job['titles'], pgs_sidecars=bool(quicktime and include and bitmap),
                             reviewed_subtitles=drafts, subtitle_positions=positions, cea_companions=cea,
                             exclude_subtitles=not include,
