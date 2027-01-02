@@ -3617,6 +3617,44 @@ def require_unbroken_join_sound(path, movie, stream):
                          'before the clip ends, which MP4 and MOV cannot keep in step. Choose MKV output.')
 
 
+# Refuse a track whose packets do not follow one another without a gap or overlap. Reads packet times only: nothing is
+# decoded, because the copy takes the packets as they are.
+def verify_packet_run(path, stream):
+    lines = run(tool('ffprobe'), '-v', 'error', '-select_streams', str(stream['index']), '-show_entries',
+                'packet=pts_time,duration_time', '-of', 'compact=p=0', str(path)).splitlines()
+    expected = None
+    # A Dolby Digital frame holds 1,536 samples.
+    frame = 1536 / int(stream['sample_rate'])
+    for line in lines:
+        fields = dict(item.split('=', 1) for item in line.strip().split('|') if '=' in item)
+        if 'pts_time' not in fields:
+            continue
+        if fields['pts_time'] == 'N/A':
+            raise ValueError(f'Track {stream["index"] + 1} has sound without times, so its 5.1 cannot be copied.')
+        start = float(fields['pts_time'])
+        # Times in MKV are rounded to a thousandth of a second, so half a frame is allowed.
+        if expected is not None and abs(start - expected) > frame / 2:
+            raise ValueError(f'Track {stream["index"] + 1} has a gap or overlap in its sound, which a copy of its 5.1 '
+                             'would change.')
+        expected = (start if expected is None else expected) + frame
+    if expected is None:
+        raise ValueError(f'Track {stream["index"] + 1} has no readable sound.')
+
+
+# Copy the stored 5.1 of a Dolby Digital Plus 7.1 track, unchanged, into its own file (D-648). Written straight into the
+# output, the track would be marked as Dolby Digital Plus. Returns the file and what it turns out to hold.
+def stage_core_copy(source, stream, stage):
+    # A raw stream has no times, so a gap in the sound would be closed up.
+    verify_packet_run(source, stream)
+    staged = stage / f'core-{stream["index"]}.eac3'
+    run(tool('ffmpeg'), '-v', 'error', '-xerror', '-nostdin', '-i', str(source), '-map', f'0:{stream["index"]}',
+        '-c', 'copy', '-bsf:a', 'eac3_core', '-f', 'eac3', str(staged))
+    codec = probe(staged)['streams'][0].get('codec_name')
+    if codec not in ('ac3', 'eac3'):
+        raise ValueError(f'Track {stream["index"] + 1}: its own 5.1 could not be taken out.')
+    return staged, codec
+
+
 # Write Apple-encoded ALAC into a temporary file for separate PCM verification.
 def stage_apple_alac(source, stream, target, stage):
     # Check first that the source sound is continuous.
@@ -8561,6 +8599,13 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
                     raise ValueError(f'Track {stream_index + 1}: Confirm the {codec.upper()} parameter changes first.')
                 targets[len(planned)] = target
                 planned.append((stream, codec, False))
+        # An exact copy of the 5.1 stored inside this Dolby Digital Plus track (D-648). It is copied, never encoded.
+        if lossless_versions.get((stream_index, 'ac3')):
+            facts = stored_versions_of(source, stream).get('5.1')
+            if facts is None:
+                raise ValueError(f'Track {stream_index + 1} has no 5.1 version inside it.')
+            targets[len(planned)] = core_copy_target(stream, facts)
+            planned.append((stream, 'ac3', False))
         # A stereo matrix (downmix) companion.
         if stream_index in matrix_tracks:
             # Auro-3D needs a check before a matrix copy.
@@ -8877,7 +8922,19 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
         # Apple ALAC inputs by plan position.
         apple_inputs = {}
         # Go through the plan.
+        # The staged exact copies by plan position, kept for the check after writing.
+        core_copies = {}
         for index, (stream, codec, _) in enumerate(planned):
+            if targets.get(index, {}).get('core_copy'):
+                if stream.get('start_time') is None:
+                    raise ValueError(f'Track {stream["index"] + 1} has no offset for copying its 5.1.')
+                report(f'Taking the 5.1 stored in track {stream["index"] + 1}, unchanged…')
+                core_copies[index], staged_codec = stage_core_copy(source, stream, Path(stage))
+                planned[index] = stream, staged_codec, False
+                # Already encoded, like an Apple ALAC input: mapped from its own file and given no encoder options.
+                apple_inputs[index] = len(apple_inputs) + 1
+                command.extend(('-itsoffset', stream['start_time'], '-i', str(core_copies[index])))
+                continue
             # Only ALAC tracks encoded by Apple's own encoder.
             if codec != 'alac' or not targets[index]['apple_encoder']:
                 # Not an Apple-encoded ALAC track, so there is no staging step; go on to the next.
@@ -10611,6 +10668,10 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
                     # Refuse: the bitstream does not carry the stereo-matrix flag that the matrix companion must have.
                     raise ValueError('The AC-3 stereo matrix flag could not be verified.')
             # ALAC or FLAC companions are proved lossless by comparing decoded PCM (raw sound samples).
+            elif codec and targets[index].get('core_copy'):
+                if copied_stream_hash(core_copies[index], 0) != copied_stream_hash(partial, written['index']):
+                    raise ValueError(f'The Dolby Digital copy differs from the 5.1 in source track {original["index"] + 1}.')
+                report(f'Track {original["index"] + 1}: the copy matches the track’s own 5.1, byte for byte.')
             elif codec in {'alac', 'flac'}:
                 # Tell the user which track is being compared; decoding can take a while on a long track.
                 report(f'Comparing decoded PCM for the {codec.upper()} {"track" if targets[index].get("deep_pcm") else "companion"} to track {original["index"] + 1}…')
@@ -15835,6 +15896,9 @@ def refuse_without_space_for_companions(source, destination, movie, planned, tar
                 # Only tracks planned as ALAC or FLAC need space estimates; enumerate gives the index into targets.
                 for index, (stream, codec, _) in enumerate(planned) if codec in {'alac', 'flac'})
     # No lossless companions means nothing extra to check.
+    # An exact copy of a stored 5.1 takes at most the highest Dolby Digital rate, 640 kb/s.
+    extra += sum(int(float(movie['format'].get('duration') or 0) * 640000 / 8)
+                 for index in range(len(planned)) if targets.get(index, {}).get('core_copy'))
     if not extra:
         # Return early with no result.
         return
@@ -23420,7 +23484,7 @@ def companion_plans(movie, languages):
             # Copies of the versions inside TrueHD tracks (#812), for every version there is; the app shows the ticked ones.
             'versions': {codec: plan_lossless_companions(movie, {codec}, extension, DEFAULT_SPEAKER_FALLBACK, LOG.info,
                                                          languages, choose=True, versions=tuple(stored_versions.VERSIONS))
-                         ['outcomes'] for codec in ('alac', 'flac')}}
+                         ['outcomes'] for codec in ('alac', 'flac')} | {'copy': core_copy_outcomes(movie, languages)}}
     # Return container name to the ALAC and FLAC outcomes.
     return plans
 
@@ -24009,15 +24073,16 @@ WIDE_TITLE_NOTE = '(side surrounds play from the front on Apple players)'
 # Input: source (track dict), codec ("alac" or "flac"), target (dict with channels and layout), extended_language (optional language text). Output: title string or None. No side effects.
 def companion_title(source, codec, target, extended_language=None):
     # A copy of a version stored inside a Dolby or DTS track says which one (#812).
-    if codec in {'alac', 'flac', 'aac'} and target.get('version'):
+    if codec in {'alac', 'flac', 'aac', 'ac3', 'eac3'} and target.get('version'):
         language, roles = audio_language_and_role(source)
         shown = '5.1' if target['version'] == '5.1' else 'Stereo'
         kind = {'dts': 'DTS-HD MA', 'eac3': 'Dolby Digital Plus'}.get(source.get('codec_name'), 'TrueHD')
         own = f"{kind} track's own {'5.1' if target['version'] == '5.1' else 'stereo'}"
         if is_spatial_audio(source) and (bed := spatial_bed_name(source)):
             own += f', no {bed}'
+        named = {'ac3': 'Dolby Digital', 'eac3': 'Dolby Digital Plus'}.get(codec, codec.upper())
         parts = [language_display_name(extended_language or user_tags(source).get('language_ietf') or language),
-                 f'{codec.upper()} {shown}', own]
+                 f'{named} {shown}', own]
         if target.get('version_matrix') in stored_versions.SURROUND_MARKS:
             parts.append('Dolby Surround')
         elif target.get('version_matrix') == 'Dolby Headphone':
@@ -24499,6 +24564,57 @@ def plan_version_companions(movie, track, wanted, names, extension, speaker_fall
                          'upToBytes': companion_upper_bytes(track, target, movie), 'changes': list(target['changes'])})
             result['targets'][(index, codec, name)] = target
             result['versions'].setdefault((index, codec), []).append(name)
+
+
+def core_copy_target(stream, facts):
+    """The target of an exact copy of a stored 5.1: nothing is encoded, so there is no encoder, depth or filter."""
+    return {'layout': facts['layout'], 'channels': facts['channels'], 'rate': int(stream['sample_rate']),
+            'sample_format': None, 'depth': None, 'depth_reduced': False, 'filter': '', 'changes': [],
+            'apple_encoder': None, 'version': '5.1', 'version_layout': facts['layout'], 'version_matrix': None,
+            'core_copy': True}
+
+
+def plan_core_copies(movie, versions, languages, lossless_versions, report):
+    """The exact Dolby Digital copies a job makes (D-648): {(index, 'ac3'): ['5.1']}. Only when 5.1 is ticked, from a
+    Dolby Digital Plus 7.1 track, one for each language and role, and none where a 5.1 of that language and role is already
+    in the file or is being copied from a lossless track."""
+    if '5.1' not in versions:
+        return {}
+    audio = {track['index']: track for track in movie['streams'] if track.get('codec_type') == 'audio'}
+
+    def group(track):
+        language, roles, separate = companion_source_group(track, languages, movie)
+        return ('track', track['index']) if separate is not None else (language, roles)
+
+    covered = {group(audio[index]) for (index, _), names in lossless_versions.items() if '5.1' in names}
+    covered |= {group(track) for track in audio.values()
+                if track.get('codec_name') == 'ac3' and track.get('channels') == 6}
+    copies = {}
+    for track in audio.values():
+        if track.get('codec_name') != 'eac3' or not stored_versions.names_for(track) or group(track) in covered:
+            continue
+        if '5.1' not in stored_versions_of((movie.get('format') or {}).get('filename'), track):
+            report(f'Track {track["index"] + 1} has no 5.1 version inside it.')
+            continue
+        covered.add(group(track))
+        copies[(track['index'], 'ac3')] = ['5.1']
+    return copies
+
+
+# The same, as the app's screen lists it before a job.
+def core_copy_outcomes(movie, languages):
+    tracks = {track['index']: track for track in movie['streams'] if track.get('codec_type') == 'audio'}
+    outcomes = []
+    for index, _ in plan_core_copies(movie, ('5.1',), languages, {}, LOG.info):
+        track = tracks[index]
+        facts = stored_versions_of(movie['format'].get('filename'), track)['5.1']
+        target = core_copy_target(track, facts)
+        seconds = float(track.get('duration') or movie['format'].get('duration') or 0)
+        outcomes.append({'track': index + 1, 'source': lossless_source_name(track), 'skipped': [], 'truehd': True, 'adds': [
+            {'codec': 'ac3', 'version': '5.1', 'layout': facts['layout'], 'encoder': 'copied unchanged', 'changes': [],
+             'title': companion_title(version_track(track, '5.1', facts), 'ac3', target, (languages or {}).get(index)),
+             'upToBytes': int(seconds * 640000 / 8)}]})
+    return outcomes
 
 
 def truehd_versions_choice(value):
@@ -25940,6 +26056,9 @@ def run_native_job(job, batch=False, nested=False):
         # Plan the lossless companions with the job's settings (choose=True picks one source per group).
         planned_lossless = plan_lossless_companions(movie, set(lossless_codecs), extension, speaker_fallback,
                                                     progress, languages, overrides, choose=True, versions=versions)
+        # The exact Dolby Digital copies are made whether or not a lossless copy is switched on (D-648).
+        planned_lossless['versions'] = {**planned_lossless['versions'], **plan_core_copies(
+            movie, versions, languages or source_title_languages(source, movie), planned_lossless['versions'], progress)}
         # Keep ALAC/FLAC plans that were requested or that found something.
         lossless = {codec: planned_lossless[codec] for codec in ('alac', 'flac')
                     if codec in lossless_codecs or planned_lossless[codec]}

@@ -4,6 +4,7 @@
 DTS-HD Master Audio cannot be made with FFmpeg, so those cases are mocked. Set MEEDYA_DTSHD_SAMPLE to a real DTS-HD MA 7.1
 file to run the one test that needs it.
 """
+import io
 import os
 import subprocess
 import tempfile
@@ -203,6 +204,80 @@ class MixDownTests(unittest.TestCase):
         _, title, log = self.run_mix('old.mkv', False)
         self.assertNotIn('disc’s own', log)
         self.assertNotIn('own 5.1', title)
+
+
+class CoreCopyTests(unittest.TestCase):
+    """5.1 ticked for a Dolby Digital Plus 7.1 track makes an exact Dolby Digital copy of the stored 5.1 (D-648)."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.folder = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(cls.folder.cleanup)
+        cls.root = Path(cls.folder.name)
+        sound = cls.root / 'seven.mka'
+        cls.core = eac3_fixture.make(sound)
+        cls.source = cls.root / 'source.mkv'
+        ffmpeg('-f', 'lavfi', '-i', 'color=size=160x120:rate=25:duration=2', '-i', sound, '-map', '0:v', '-map', '1:a',
+               '-c:v', 'mpeg4', '-c:a', 'copy', '-metadata:s:a:0', 'language=eng', cls.source)
+
+    def job(self, name, versions, source=None, codecs=()):
+        output = self.root / name
+        job = {'source': str(source or self.source), 'destination': str(output), 'subtitles': True, 'aac': False,
+               'audio_changes': False, 'titles': [], 'lossless_codecs': list(codecs)}
+        if versions is not None:
+            job['truehd_versions'] = versions
+        printed = io.StringIO()
+        with mock.patch('sys.stdout', printed), mock.patch('sys.stderr', printed), \
+                mock.patch.object(helper, 'check_dependencies', return_value=True):
+            helper.run_native_job(job, batch=True)
+        self.assertTrue(output.is_file(), printed.getvalue()[-3000:])
+        return output, [s for s in helper.probe(output)['streams'] if s['codec_type'] == 'audio'], printed.getvalue()
+
+    def check(self, name, codecs=()):
+        output, sound, log = self.job(name, ['fullest', '5.1'], codecs=codecs)
+        self.assertEqual([(s['codec_name'], s['channels']) for s in sound], [('eac3', 8), ('ac3', 6)], log[-3000:])
+        self.assertEqual(ffmpeg('-i', output, '-map', f'0:{sound[1]["index"]}', '-c', 'copy', '-f', 'ac3', '-'),
+                         self.core.read_bytes())
+        self.assertEqual(sound[1]['disposition']['default'], 0)
+        tags = sound[1]['tags']
+        self.assertEqual(tags.get('title') or tags['handler_name'],
+                         "English · Dolby Digital 5.1 · Dolby Digital Plus track's own 5.1")
+        self.assertIn('matches the track’s own 5.1, byte for byte', log)
+        return output
+
+    def test_mkv_and_a_second_run_adds_nothing(self):
+        output = self.check('copy.mkv')
+        _, sound, _ = self.job('again.mkv', ['fullest', '5.1'], source=output)
+        self.assertEqual(len(sound), 2)
+
+    def test_mp4_with_alac_switched_on_too(self):
+        self.check('copy.mp4', ('alac',))
+
+    def test_nothing_without_the_tick(self):
+        for name, versions in (('plain.mkv', None), ('fullest.mkv', ['fullest']), ('two.mkv', ['stereo'])):
+            self.assertEqual(len(self.job(name, versions)[1]), 1, name)
+
+    def test_a_lossless_five_one_in_the_same_role_replaces_the_copy(self):
+        movie = {'streams': [audio(0, 'eac3', 8, '7.1'), audio(1, 'truehd', 8, '7.1')], 'format': {'filename': 'x'}}
+        with mock.patch.object(helper, 'stored_versions_of', return_value=FIVE):
+            self.assertEqual(helper.plan_core_copies(movie, ('5.1',), {}, {(1, 'alac'): ['5.1']}, lambda text: None), {})
+            self.assertEqual(helper.plan_core_copies(movie, ('5.1',), {}, {}, lambda text: None), {(0, 'ac3'): ['5.1']})
+
+    def test_a_gap_in_the_sound_is_refused(self):
+        stream = {'index': 0, 'sample_rate': '48000'}
+        with mock.patch.object(helper, 'run', return_value='pts_time=0.000000\npts_time=0.032000\npts_time=0.200000\n'):
+            with self.assertRaisesRegex(ValueError, 'gap or overlap'):
+                helper.verify_packet_run('x', stream)
+        with mock.patch.object(helper, 'run', return_value='pts_time=0.000000\npts_time=0.032000\npts_time=0.064000\n'):
+            helper.verify_packet_run('x', stream)
+
+    def test_the_screen_plan_lists_the_copy(self):
+        plans = helper.companion_plans(helper.probe(self.source), {})
+        for container in ('MKV', 'MP4', 'MOV'):
+            [outcome] = plans[container]['versions']['copy']
+            [add] = outcome['adds']
+            self.assertEqual((add['codec'], add['version'], outcome['truehd']), ('ac3', '5.1', True))
+            self.assertGreater(add['upToBytes'], 0)
 
 
 class JoinChoiceTests(unittest.TestCase):
