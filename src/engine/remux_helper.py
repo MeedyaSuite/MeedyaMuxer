@@ -3644,8 +3644,6 @@ def verify_packet_run(path, stream):
 # Copy the stored 5.1 of a Dolby Digital Plus 7.1 track, unchanged, into its own file (D-648). Written straight into the
 # output, the track would be marked as Dolby Digital Plus. Returns the file and what it turns out to hold.
 def stage_core_copy(source, stream, stage):
-    # A raw stream has no times, so a gap in the sound would be closed up.
-    verify_packet_run(source, stream)
     staged = stage / f'core-{stream["index"]}.eac3'
     run(tool('ffmpeg'), '-v', 'error', '-xerror', '-nostdin', '-i', str(source), '-map', f'0:{stream["index"]}',
         '-c', 'copy', '-bsf:a', 'eac3_core', '-f', 'eac3', str(staged))
@@ -8418,6 +8416,14 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
         if auro_protection(source_streams[slot]):
             # Refuse with the specific reason.
             raise ValueError(auro_replacement_refusal(source_streams[slot]))
+    # Copies that cannot be made without losing sound: each is left out, and the Run Log and the result say why.
+    copies_not_made = []
+
+    def leave_out(why):
+        if f'Not copied: {why}' not in copies_not_made:
+            copies_not_made.append(f'Not copied: {why}')
+            report(copies_not_made[-1])
+
     # Encoder channel layouts per codec, filled below.
     layouts = {}
     # ALAC encoder needed.
@@ -8587,7 +8593,8 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
                 if facts is None:
                     raise ValueError(f'Track {stream_index + 1} has no {name} version inside it.')
                 if stream.get('codec_name') == 'dts' and not stored_version_complete(source, stream):
-                    raise ValueError(f'Track {stream_index + 1}’s own 5.1 leaves out its back speakers.')
+                    leave_out(f'Track {stream_index + 1}’s own 5.1 leaves out its back speakers.')
+                    continue
                 if holds_auro(stream):
                     raise ValueError(f'Track {stream_index + 1} holds Auro-3D sound, which a copy of one of its versions would lose.')
                 part = version_track(stream, name, facts)
@@ -8604,8 +8611,16 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
             facts = stored_versions_of(source, stream).get('5.1')
             if facts is None:
                 raise ValueError(f'Track {stream_index + 1} has no 5.1 version inside it.')
-            targets[len(planned)] = core_copy_target(stream, facts)
-            planned.append((stream, 'ac3', False))
+            try:
+                if stream.get('start_time') is None:
+                    raise ValueError(f'Track {stream_index + 1} has no offset for copying its 5.1.')
+                # A raw stream has no times, so a gap in the sound would be closed up.
+                verify_packet_run(source, stream)
+            except ValueError as why:
+                leave_out(str(why))
+            else:
+                targets[len(planned)] = core_copy_target(stream, facts)
+                planned.append((stream, 'ac3', False))
         # A stereo matrix (downmix) companion.
         if stream_index in matrix_tracks:
             # Auro-3D needs a check before a matrix copy.
@@ -8926,8 +8941,6 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
         core_copies = {}
         for index, (stream, codec, _) in enumerate(planned):
             if targets.get(index, {}).get('core_copy'):
-                if stream.get('start_time') is None:
-                    raise ValueError(f'Track {stream["index"] + 1} has no offset for copying its 5.1.')
                 report(f'Taking the 5.1 stored in track {stream["index"] + 1}, unchanged…')
                 core_copies[index], staged_codec = stage_core_copy(source, stream, Path(stage))
                 planned[index] = stream, staged_codec, False
@@ -11353,7 +11366,7 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
     # The final message: how many tracks were saved and verified, and what was added.
     return (f'Saved and verified {len(tracks) + caption_count} tracks, including {added_aac} new AAC tracks '
             f'and {len(alac_indices)} new ALAC tracks.{default_summary}{fallback_summary}'
-            f'{flac_summary}{subtitle_summary}\n{destination}')
+            f'{flac_summary}{subtitle_summary}' + ''.join(f'\n{line}' for line in copies_not_made) + f'\n{destination}')
 
 
 # Decode one subtitle stream to SRT for text and timing comparison.
@@ -24419,7 +24432,7 @@ def plan_lossless_companions(movie, wanted, extension, speaker_fallback, report,
     if wanted_versions:
         groups = {}
         for index in sorted(plans):
-            if by_index[index].get('codec_name') == 'truehd' or stored_versions.names_for(by_index[index]):
+            if holds_versions(by_index[index]):
                 groups.setdefault(group_key(by_index[index]), []).append(by_index[index])
         for tracks in groups.values():
             # The source the person chose for ALAC stands, when it is one of these.
@@ -24432,7 +24445,10 @@ def plan_lossless_companions(movie, wanted, extension, speaker_fallback, report,
         # With the fullest version not ticked, a track that can hold versions gets no full copy, unless the track itself is as
         # wide as a ticked version: then its full copy is that version.
         if 'fullest' not in versions and holds_versions(track) and track.get('channels') not in ticked_widths:
-            targets, skipped = {}, []
+            # A full copy is never dropped without a replacement or a reason. The version source gets one or the other below.
+            skipped = [] if index in version_sources else [
+                (codec, 'Another track’s versions are copied for this language and role.') for codec in sorted(targets)]
+            targets = {}
         # What is added and what is skipped (copy of the skip list).
         adds, kept = [], list(skipped)
         # Go through each target codec planned for this track.
@@ -24497,11 +24513,11 @@ def plan_lossless_companions(movie, wanted, extension, speaker_fallback, report,
     return result
 
 
-# Whether a track is of a kind whose versions the "Lossless copies" ticks apply to: TrueHD and DTS-HD Master Audio. Dolby
-# Digital Plus is not one: its stored 5.1 is lossy, so no lossless copy is ever made from it.
+# Whether the "Lossless copies" ticks apply to a track: any TrueHD track, and a DTS-HD Master Audio track wide enough to
+# hold a second version. Dolby Digital Plus is not one: its stored 5.1 is lossy, so no lossless copy is ever made from it.
 def holds_versions(track):
     codec = track.get('codec_name')
-    return codec == 'truehd' or codec == 'dts' and str(track.get('profile') or '').startswith('DTS-HD MA')
+    return codec == 'truehd' or codec != 'eac3' and bool(stored_versions.names_for(track))
 
 
 # The versions a track really holds, read once for a file that has not changed.

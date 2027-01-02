@@ -3,8 +3,8 @@
 Updated 2 January 2027.
 
 ## Now
-- Version 0.38.0, **internal test build 122** (from `7bf25856`): made, notarised, not published. **Do not use it for HEVC joins**: its one check did not pass (#811): with unusual setup data a join can lose the second clip and report success. Build 121 gets that case right. The fix (D-646) is on `wip`, **not reviewed**, not yet in a build.
-- All work is on branch `wip`. Main AI tool: Claude Code. Next build number: 123.
+- Version 0.38.0, **internal test build 123** (from `bb4d23af`): made, notarised, not published. It adds the versions inside TrueHD, DTS-HD MA and Dolby Digital Plus tracks (#812). Its review found four serious faults there, now fixed on `wip` (**not re-reviewed**, not in a build): until the next build leave that setting on "Fullest version only".
+- All work is on branch `wip`. Main AI tool: Claude Code. Next build number: 124. Smaller review findings: #814.
 - Apps are in the main checkout's `build/test/` (older ones in its `build<N>/` folders). Check joins after each join point by watching them. The private Plus FFmpeg folder is `build/tool-builds/plus-ffmpeg-full`.
 - Builds 118 to 120: corrected and rounded space figures (D-635 to D-639), joins without needless copies (D-638), a sound-only failure goes straight to FFmpeg (D-640). Full test suite last run at `336458a0` (build 117's code), not since. Open: #808, #809, #810, #811.
 - Newest published build: 88 (0.36.1, pre-release on `alpha`).

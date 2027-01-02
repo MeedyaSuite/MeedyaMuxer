@@ -10,6 +10,7 @@ from unittest import mock
 
 import remux_helper as helper
 import stored_versions as tv
+from swift_source import app_source
 from test_truehd_versions import FRONT, make
 
 BOTH = {'5.1': {'layout': '5.1(side)', 'channels': 6, 'matrix': None},
@@ -114,6 +115,18 @@ class PlanTests(unittest.TestCase):
         for wrong in ([], ['7.1'], 'stereo', ['stereo', 3]):
             with self.assertRaises(ValueError):
                 helper.truehd_versions_choice(wrong)
+
+
+class AskAnswerTests(unittest.TestCase):
+    """The answer to "Ask for each file" is applied before the options are judged (#812, review finding S3): judged first,
+    ALAC and FLAC were switched off when the fullest copy alone would add nothing, and the ticked versions were never made."""
+
+    def test_the_answer_comes_before_the_options_are_judged(self):
+        app = app_source()
+        applied = app.index('selected.truehdVersions = TrueHDVersions.stored(answer)')
+        self.assertLess(applied, app.index('selected = selected.effective(for: info, trimmed: trimmed)'))
+        self.assertIn('truehd_versions: selected.effectiveTrueHDVersions', app)
+        self.assertIn('no lossless copy can be made of the versions you ticked', app)
 
 
 class RemuxTests(unittest.TestCase):

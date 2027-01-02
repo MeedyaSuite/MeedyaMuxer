@@ -161,7 +161,8 @@ class PlanTests(unittest.TestCase):
         for codec, profile in (('dts', 'DTS-HD MA'), ('truehd', '')):
             plan = self.plan([audio(0, codec, 6, '5.1(side)', profile)], ('5.1',), facts={})
             self.assertEqual(list(plan['targets']), [(0, 'alac')], codec)
-            self.assertEqual(plan['outcomes'][0]['fullAs'], '5.1')
+            # A DTS-HD MA 5.1 holds no second version, so it is an ordinary lossless track; a TrueHD 5.1 is kept as "the 5.1".
+            self.assertEqual(plan['outcomes'][0].get('fullAs'), '5.1' if codec == 'truehd' else None)
         narrower = self.plan([audio(0, 'dts', 8, '7.1', 'DTS-HD MA')], ('stereo',), facts=FIVE)
         self.assertEqual(narrower['targets'], {})
 
@@ -204,6 +205,59 @@ class MixDownTests(unittest.TestCase):
         _, title, log = self.run_mix('old.mkv', False)
         self.assertNotIn('disc’s own', log)
         self.assertNotIn('own 5.1', title)
+
+
+class NothingSilentlyLostTests(unittest.TestCase):
+    """Unticking "fullest" never drops a full copy without a replacement or a reason (#812, review finding S4)."""
+
+    def plan(self, tracks, versions, facts=None):
+        return PlanTests.plan(self, tracks, versions, facts={} if facts is None else facts)
+
+    def test_a_dts_hd_track_with_no_second_version_keeps_its_full_copy(self):
+        for channels, layout, versions in ((2, 'stereo', ('5.1',)), (6, '5.1(side)', ('stereo',)),
+                                           (5, '5.0', ('5.1', 'stereo')), (1, 'mono', ('5.1', 'stereo'))):
+            plan = self.plan([audio(0, 'dts', channels, layout, 'DTS-HD MA')], versions)
+            self.assertEqual(list(plan['targets']), [(0, 'alac')], channels)
+            self.assertNotIn('truehd', plan['outcomes'][0], channels)
+
+    def test_a_track_whose_full_copy_is_dropped_always_says_why(self):
+        for tracks in ([audio(0, 'truehd', 8, '7.1'), audio(1, 'truehd', 8, '7.1')],
+                       [audio(0, 'truehd', 8, '7.1'), audio(1, 'dts', 8, '7.1', 'DTS-HD MA')]):
+            plan = self.plan(tracks, ('stereo',))
+            self.assertEqual(len(plan['outcomes']), 2)
+            for outcome in plan['outcomes']:
+                self.assertTrue(outcome['adds'] or outcome['skipped'], outcome)
+
+
+class LeftOutCopyTests(unittest.TestCase):
+    """A stored 5.1 that cannot be copied is left out with the reason; the job still saves the rest (findings S1, S2)."""
+
+    @classmethod
+    def setUpClass(cls):
+        CoreCopyTests.setUpClass.__func__(cls)
+
+    def test_a_gap_leaves_the_dolby_digital_copy_out(self):
+        why = 'Track 2 has a gap or overlap in its sound, which a copy of its 5.1 would change.'
+        for name in ('gap.mkv', 'gap.mp4'):
+            with mock.patch.object(helper, 'verify_packet_run', side_effect=ValueError(why)):
+                _, sound, log = CoreCopyTests.job(self, name, ['fullest', '5.1'])
+            self.assertEqual([(s['codec_name'], s['channels']) for s in sound], [('eac3', 8)], log[-3000:])
+            self.assertIn(f'Not copied: {why}', log)
+
+    def test_a_dts_five_one_without_its_back_speakers_is_left_out(self):
+        source = self.root / 'dts.mkv'
+        ffmpeg('-f', 'lavfi', '-i', 'color=size=160x120:rate=25:duration=2', '-f', 'lavfi', '-i',
+               'anullsrc=r=48000:cl=5.1(side)', '-t', '2', '-c:v', 'mpeg4', '-c:a', 'dca', '-strict', '-2',
+               '-b:a', '1509k', source)
+        output, lines = self.root / 'dts-out.mkv', []
+        with mock.patch.object(helper, 'stored_versions_of', return_value=FIVE), \
+                mock.patch.object(helper, 'stored_version_complete', return_value=False):
+            message = helper.remux(source, output, lines.append, lossless_versions={(1, 'alac'): ['5.1']},
+                                   speaker_fallback=helper.DEFAULT_SPEAKER_FALLBACK)
+        self.assertEqual(len([s for s in helper.probe(output)['streams'] if s['codec_type'] == 'audio']), 1)
+        why = 'Not copied: Track 2’s own 5.1 leaves out its back speakers.'
+        self.assertIn(why, '\n'.join(lines))
+        self.assertIn(why, message)
 
 
 class CoreCopyTests(unittest.TestCase):

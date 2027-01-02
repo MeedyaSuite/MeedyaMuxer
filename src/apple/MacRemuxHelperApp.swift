@@ -7595,6 +7595,9 @@ final class Workflow: ObservableObject, ListUndoSource {
             }
             // The options to use, as a copy that this function may adjust.
             var selected = effectiveOptions(for: source)
+            // The answer to "Ask for each file" is this file's choice from here on. It goes in before the options are judged:
+            // judged first, ALAC and FLAC could be switched off although a ticked version still needs them (#812).
+            if let answer = versionChoices[source] { selected.truehdVersions = TrueHDVersions.stored(answer) }
             // Audio files and whole-file copies take no video options.
             if selected.isAudio || info.copiesWhole(selected.format) {
                 // Video options have no meaning for an audio file, and nothing may be replaced in place.
@@ -7673,7 +7676,13 @@ final class Workflow: ObservableObject, ListUndoSource {
             let types = info.capabilities
             // A choice that does not apply to this file is not applied; the stored choice is untouched (OptionRules, #388).
             // Switch off options that do not apply to this file; the stored choice is untouched.
+            let wantedLossless = selected.addALAC || selected.addFLAC
             selected = selected.effective(for: info, trimmed: trimmed)
+            // A ticked version that cannot be made is said, never dropped quietly.
+            if wantedLossless, !selected.addALAC, !selected.addFLAC,
+               versionChoices[source]?.contains(where: { $0 != "fullest" }) == true {
+                transcript.append("\(source.lastPathComponent): no lossless copy can be made of the versions you ticked in this format.\n")
+            }
             // Track kinds whose titles are renamed.
             let titles = [(selected.renameVideo, "video"), (selected.renameAudio, "audio"),
                           (selected.renameSubtitles, "subtitle")]
@@ -7714,8 +7723,8 @@ final class Workflow: ObservableObject, ListUndoSource {
                                accept_losses: agreed,
                                // Speaker layout to fall back on when a channel layout is not known.
                                speaker_fallback: selected.effectiveSpeakerFallback,
-                               // The TrueHD versions to copy: the answer just given, else this file's own choice or the setting (#812).
-                               truehd_versions: versionChoices[source] ?? selected.effectiveTrueHDVersions,
+                               // The versions to copy: the answer just given, else this file's own choice or the setting (#812).
+                               truehd_versions: selected.effectiveTrueHDVersions,
                                // Uncompressed sound of 24 bits or more: stored as ALAC or FLAC unless this file or the setting says keep it (D-603).
                                deep_pcm: selected.effectiveDeepPCM,
                                // How a downmix is made: this file's own choice or the setting (#793, D-630).
