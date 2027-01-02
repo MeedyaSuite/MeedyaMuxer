@@ -9,7 +9,7 @@ from pathlib import Path
 from unittest import mock
 
 import remux_helper as helper
-import truehd_versions as tv
+import stored_versions as tv
 from test_truehd_versions import FRONT, make
 
 BOTH = {'5.1': {'layout': '5.1(side)', 'channels': 6, 'matrix': None},
@@ -30,7 +30,7 @@ def movie(*tracks):
 class PlanTests(unittest.TestCase):
     def plan(self, film, versions=None, wanted=('alac',), extension='.mkv', facts=BOTH):
         extra = {} if versions is None else {'versions': versions}
-        with mock.patch.object(helper, 'truehd_versions_of', return_value=facts):
+        with mock.patch.object(helper, 'stored_versions_of', return_value=facts):
             return helper.plan_lossless_companions(film, set(wanted), extension, helper.DEFAULT_SPEAKER_FALLBACK, lambda text: None,
                                                    choose=True, **extra)
 
@@ -185,7 +185,7 @@ class RemuxTests(unittest.TestCase):
         plan = helper.plan_lossless_companions(facts, {'alac'}, '.mkv', helper.DEFAULT_SPEAKER_FALLBACK, lambda text: None,
                                                versions=('stereo',), choose=True)
         # The decoder option goes missing: FFmpeg then returns the full track without complaint.
-        with mock.patch.object(helper, 'truehd_versions_of', return_value={'stereo': BOTH['stereo']}), \
+        with mock.patch.object(helper, 'stored_versions_of', return_value={'stereo': BOTH['stereo']}), \
                 mock.patch.object(tv, 'input_options', lambda index, layout: ()):
             with self.assertRaises((ValueError, RuntimeError, subprocess.CalledProcessError)):
                 helper.remux(self.source, self.root / 'wrong.mkv', lambda text: None, alac_tracks=set(),
@@ -248,7 +248,7 @@ class OwnVersionTests(unittest.TestCase):
                    mock.patch.object(helper, 'selected_aac_encoder',
                                      return_value=(real_aac[0], real_aac[1], {'stereo'}))]
         if facts:
-            patches.append(mock.patch.object(helper, 'truehd_versions_of', return_value=facts))
+            patches.append(mock.patch.object(helper, 'stored_versions_of', return_value=facts))
         if measure:
             patches.append(mock.patch.object(tv, 'loudness', measure))
         for patch in patches:
@@ -420,9 +420,9 @@ class JoinOwnVersionTests(unittest.TestCase):
         facts = {'5.1': BOTH['5.1']}
         for mark, expected in ((2, False), (1, True)):
             plans = [[(source, dict(target))]]
-            with mock.patch.object(helper, 'truehd_versions_of', return_value=facts), \
+            with mock.patch.object(helper, 'stored_versions_of', return_value=facts), \
                     mock.patch.object(helper, 'join_track_settings', return_value={'dsurex_mode': mark}), \
-                    mock.patch.object(helper, 'truehd_version_decodes', return_value=True), \
+                    mock.patch.object(helper, 'stored_version_decodes', return_value=True), \
                     mock.patch.object(tv, 'loudness', return_value=-20.0), mock.patch('sys.stdout', io.StringIO()):
                 helper.join_use_own_versions([Path('a.mkv')], [movie(source)], plans, Path('film.mkv'), 'mix')
             self.assertEqual(plans[0][0][1].get('version') == '5.1', expected)

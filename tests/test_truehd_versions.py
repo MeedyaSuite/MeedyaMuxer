@@ -7,7 +7,7 @@ from pathlib import Path
 from unittest import mock
 
 import remux_helper as helper
-import truehd_versions as tv
+import stored_versions as tv
 
 FRONT = ('0.5*sin(2*PI*300*t)|0.5*sin(2*PI*400*t)|0.01*sin(2*PI*500*t)|0|0.01*sin(2*PI*600*t)|0.01*sin(2*PI*700*t)')
 
