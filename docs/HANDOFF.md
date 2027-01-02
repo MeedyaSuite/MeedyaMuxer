@@ -3,10 +3,10 @@
 Updated 2 January 2027.
 
 ## Now
-- Version 0.38.0, **internal test build 123** (from `bb4d23af`): made, notarised, not published. It adds the versions inside TrueHD, DTS-HD MA and Dolby Digital Plus tracks (#812). Its review found four serious faults there, now fixed on `wip` (**not re-reviewed**, not in a build): until the next build leave that setting on "Fullest version only".
-- All work is on branch `wip`. Main AI tool: Claude Code. Next build number: 124. Smaller review findings: #814.
+- Version 0.38.0, **internal test build 124** (from `90ea94ff`): made, notarised, not published. It has the versions inside TrueHD, DTS-HD MA and Dolby Digital Plus tracks (D-644, D-645, D-647, D-648, #812) and the stricter HEVC join rule (D-646, #811).
+- All work is on branch `wip`. Main AI tool: Claude Code. Next build number: 125. Smaller review findings: #814.
 - Apps are in the main checkout's `build/test/` (older ones in its `build<N>/` folders). Check joins after each join point by watching them. The private Plus FFmpeg folder is `build/tool-builds/plus-ffmpeg-full`.
-- Builds 118 to 120: corrected and rounded space figures (D-635 to D-639), joins without needless copies (D-638), a sound-only failure goes straight to FFmpeg (D-640). Full test suite last run at `336458a0` (build 117's code), not since. Open: #808, #809, #810, #811.
+- Builds 118 to 120: corrected and rounded space figures (D-635 to D-639), joins without needless copies (D-638), a sound-only failure goes straight to FFmpeg (D-640). Full test suite at `bb4d23af` (build 123's code): 6,223 tests, 0 failures, 6 skipped; not run on the four fixes after it (their modules passed). Open: #808, #809, #810, #811, #813, #814.
 - Newest published build: 88 (0.36.1, pre-release on `alpha`).
 
 - Joining mixed frame rates (#791, #207, D-629) is built and pushed, after build 115. Opus review round 1 found five serious faults and round 2 two more, caused by those fixes (the 16:9 choice refused ordinary files; long films refused because Apple's decoder ran out of time). All fixed; round 3, the last allowed, passed except that the 16:9 choice (engine only, no button yet) still refuses MPEG-2 MKVs made by MKVToolNix: #798. Speed-up of that check: #797. Smaller points: #796. Full suite at `1ff74607`: 6,008 tests, 1 failure (a working folder not on the clean-up list, fixed in `ae5faac2`). No Codex review, no real files or players. The "this video is really 16:9 / 4:3" choice is in the engine only (`declaredShape` job field); the app has no control for it.
@@ -20,11 +20,11 @@ Updated 2 January 2027.
 - The app's windows by a person; VoiceOver; a Mac without Homebrew or developer tools.
 - A review by a different AI tool (rule A6), for anything since build 88. Decisions D-583 to D-615 are marked "not yet reviewed" in their commits; some had Opus review rounds.
 - The full list is #769.
-- **TrueHD stored versions (D-644, D-645, #812):** built (lossless copies, mix-downs, joins), **not reviewed**, no Codex review, not seen on screen; full suite not run on it. The 7.1, 5.1 and stereo copies were checked on 60 s of one real film. DTS-HD MA and Dolby Digital Plus 7.1 (D-647, D-648) are built too, **not reviewed**; tried by hand on a 33 s DTS-HD MA clip and 20 s of a real Dolby Digital Plus film. DTS-HD High Resolution, DTS-ES, DTS 96/24 and Express wait for samples.
+- **Stored versions (#812):** Opus review found four serious faults, fixed and re-checked clean. No Codex review, not seen on screen. Checked on short clips only; DTS:X not at all. The join fix D-646 was tested against the reviewer's examples, **not independently reviewed**. DTS-HD High Resolution, DTS-ES, DTS 96/24 and Express wait for samples (#813).
 
 ## Next
 1. Sidecar file names (D-616) and saving all sing-along files (D-617, #768): built and pushed; review faults fixed (D-619, D-620), then D-621 (the owner: never touch existing pictures without a lookup), which had a focused review with nothing serious. Not tried in Plex, Jellyfin, Emby, Kodi or Infuse (#778). Smaller items: #776, #777, #781, #782. Possible faults still to check: #783 to #786.
-2. Make build 123 with the D-646 fix. Then act on what trying it shows. Open from this work: #794, #795, #796, #797, #798, #799, #800, #801.
+2. Act on what trying build 124 shows. Open from this work: #794, #795, #796, #797, #798, #799, #800, #801.
 3. Codex review, starting with joins and uncompressed sound (D-560 to D-592), then the file layout and repair (D-594 to D-610).
 4. EIDR (D-623 to D-628, #788) and the `.nfo` switch (D-622, #787): built and pushed. The old-title setting (D-627, D-628) is not yet reviewed; this is the last review round allowed for EIDR. Not seen on screen, not in build 115. The shared tag names are on a branch in MeedyaSuite-specs, not merged.
 5. #765: the workflow that copies updates from `main` to the other branches does not start.
