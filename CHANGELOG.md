@@ -8,6 +8,7 @@ Version 0.38.0, internal test builds 89 to 115. Not published.
 
 ### Added
 
+- Dolby TrueHD: lossless copies can now be made from the 5.1 and stereo mixes stored inside the track (setting **Lossless copies from Dolby TrueHD**, also per file). When TrueHD has to be mixed down, including in joins, the track's own 5.1 or stereo is used unless it is quieter than the app's mix or, for a Dolby Surround stereo, does not say it has it.
 - EIDR, the industry number for films and television: type or paste it, or have it filled from Wikidata after a lookup; it is saved in the file and the `.nfo`. A setting chooses what happens to an old EIDR when a file is matched to a different title; by default it is replaced only when a new one is found.
 - When surround sound is folded into fewer speakers, the surround is now hidden in the mix so a surround receiver can bring it out again (Dolby Surround / Pro Logic; Surround EX for 7.1 or 6.1 into 5.1). A setting and each file's options can choose a plain mix instead. In joins the surround mark is written only when the whole track has it, which also stops a plainly mixed clip being labelled Dolby Surround. The extra Pro Logic II stereo copy is turned down to leave room, so it clips far less and can be up to about 10 dB quieter than before; very loud, heavily limited sound can still peak over full scale. Jobs already waiting in the queue keep the plain mix they were queued with.
 - A switch in Settings, Catalogs, to stop saving `.nfo` files. It is on unless you turn it off.

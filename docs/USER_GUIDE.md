@@ -164,6 +164,24 @@ The setting **When ALAC cannot hold the speakers** is in **Settings**, under **A
 
 Before anything runs, the file's line in the list says what each lossless track will get, for example **Lossless: track 2 → FLAC 7.1 + ALAC 7.1 wide**, or **No lossless copy for track 2 (see Edit Options)**. **Edit Options…**, under **Lossless copies**, lists each track with what it gets and the most the copy can take (for example "up to 4.1 GB"), and the reason for anything that is skipped. The app only shows what the worker planned; it does not work this out itself. Sound with other eight-channel layouts, or more than eight channels, gets a FLAC copy only where FLAC can hold it, and no ALAC copy.
 
+### Dolby TrueHD: the stereo and 5.1 stored inside
+
+A Dolby TrueHD track often holds its own stereo and 5.1 mixes beside the 7.1, made when the disc was made. A remux that keeps the track keeps all of them. The app can also copy them out as lossless sound. The setting **Lossless copies from Dolby TrueHD** (**Settings**, **Audio**) chooses:
+
+- **Fullest only (Recommended)**, the default: lossless copies come from the widest version, as before.
+- **Versions I choose**: tick any of the fullest version, 5.1 and stereo.
+- **Ask for each file**: a question appears before each file that has versions.
+
+**Edit Options…** can make the same choice for one file, which wins over the setting. Only versions the file really has are offered. Each copy is checked sample for sample against its own version, and its name says which it is, for example **English · ALAC Stereo · TrueHD track's own stereo, no Atmos**. Atmos sound objects cannot be copied this way. The free-space check counts every copy. Where there are several TrueHD tracks for one language and role, the copies come from the one with the most speakers.
+
+**When sound is mixed down.** When the app has to mix TrueHD down to 5.1 or stereo (because the chosen format cannot hold all the speakers, or to match another clip in a join), it uses the track's own 5.1 or stereo unless that is the worse choice:
+
+- if it is more than 1 LU (a unit of loudness) quieter than the mix the app would make, the app makes its own;
+- for stereo, if the surround setting asks for Dolby Surround and the stored stereo does not say it has it, the app makes its own;
+- if it cannot be compared or decoded, the app makes its own.
+
+In a join, every TrueHD clip of a track is treated the same way, so the level does not jump between clips, and a film marked Surround EX always gets the app's own mix. The Run Log says which was used and why. Measuring adds some minutes to a long film. Jobs already waiting in the queue are mixed as before.
+
 ### Surround sound folded into fewer speakers
 
 When sound is folded into fewer speakers, the app hides the surround inside the remaining ones by default, so a surround receiver can bring it out again. Into two channels this is a **Dolby Surround / Pro Logic mix**; 6.1 or 7.1 into 5.1 puts the back surrounds into the surround pair (**Surround EX / Pro Logic IIx**). On ordinary speakers it plays as normal sound, slightly quieter than a plain mix. It is made with FFmpeg, not a Dolby encoder. The setting **When surround sound is folded into fewer speakers** (**Settings**, **Audio**) chooses **Dolby Surround / Pro Logic mix (Recommended)** or **Plain mix**, and each file can use its own choice in **Edit Options…**. It applies to joins, to lossless copies mixed down to fewer speakers and to other copies with fewer speakers. The extra Dolby Pro Logic II stereo copy always uses the surround mix; its level is now turned down to leave room, so it can be up to about 10 dB quieter than before. Very loud, heavily limited sound in every speaker at once can still peak over full scale in a surround mix. Layouts the fold does not know (such as 7.1 wide) stay a plain mix.

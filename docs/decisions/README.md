@@ -645,3 +645,4 @@ machine-detectable:
 | [D-644](644-lossless-copies-of-the-versions-inside-a-truehd-track.md) | 2027-01-02 | Lossless copies can be made from each version inside a Dolby TrueHD track | in force |
 | [D-645](645-a-downmix-uses-the-tracks-own-version-unless-it-is-quieter-or-lacks-surround-encoding.md) | 2027-01-02 | A downmix uses the TrueHD track's own version unless it is quieter or lacks Dolby Surround encoding | in force |
 | [D-646](646-for-hevc-video-and-sequence-sets-keep-the-stricter-rule.md) | 2027-01-02 | For HEVC video and sequence sets, keep the stricter rule (supersedes D-643 in part) | in force |
+| [D-647](647-the-next-test-build-includes-multi-layout-dolby-and-dts-handling.md) | 2027-01-02 | The next test builds include the new handling of TrueHD and other Dolby and DTS tracks with several channel layouts | in force |
