@@ -101,7 +101,17 @@ struct QueueInspection: Decodable {
         let wantALAC = options.losslessCodecs(for: capabilities).contains("alac")
         // Build the rows from the plan for this format.
         return CompanionRows.outcomes(companionPlans?.value?[options.format], wantALAC: wantALAC, wantFLAC: wantFLAC,
-                                      fallback: options.effectiveSpeakerFallback)
+                                      fallback: options.effectiveSpeakerFallback, versions: options.effectiveTrueHDVersions)
+    }
+
+    /// The TrueHD versions ("5.1", "stereo") the lossless copies switched on could be made from, for the chosen format.
+    func truehdVersionsOffered(for options: QueueOptions) -> [String] {
+        let outcomes = CompanionRows.outcomes(companionPlans?.value?[options.format],
+                                              wantALAC: options.losslessCodecs(for: capabilities).contains("alac"),
+                                              wantFLAC: options.losslessCodecs(for: capabilities).contains("flac"),
+                                              fallback: options.effectiveSpeakerFallback, versions: TrueHDVersions.names)
+        let found = Set((outcomes ?? []).flatMap(\.adds).compactMap(\.version))
+        return TrueHDVersions.names.filter(found.contains)
     }
 
     /// True when this format is written as a complete copy of the tracks (an Apple spatial-audio copy or a plain copy), so no track options apply.

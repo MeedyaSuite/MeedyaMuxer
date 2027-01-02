@@ -31,6 +31,8 @@ struct CompanionAdd: Decodable {
     /// Plain-English notes on what the copy changes, such as "Speaker labels: 5.1(side) → 5.1. Every channel is kept."
     /// (D-517). Nil when an older worker sends none; empty or absent means the copy changes nothing.
     var changes: [String]? = nil
+    /// "5.1" or "stereo" for a copy of a version stored inside a Dolby TrueHD track (#812); nil for any other copy.
+    var version: String? = nil
 }
 
 /// A companion that will not be made, and why.
@@ -55,6 +57,8 @@ struct CompanionOutcome: Decodable, Identifiable {
     let adds: [CompanionAdd]
     // The companions that will not be made.
     let skipped: [CompanionSkip]
+    /// True for a Dolby TrueHD source track (#812); nil for any other.
+    var truehd: Bool? = nil
     // SwiftUI needs a stable identity for each row: the track number.
     var id: Int { track }
 }
@@ -67,6 +71,8 @@ struct CompanionContainerPlans: Decodable {
     let alac: [String: [CompanionOutcome]]
     // The FLAC plans, the same for every setting.
     let flac: [CompanionOutcome]
+    /// Copies of every version inside TrueHD tracks, keyed "alac" and "flac" (#812). Nil from an older worker.
+    var versions: [String: [CompanionOutcome]]? = nil
 }
 
 /// What the app reads from an inspection about companions (the same field `QueueInspection` holds).
@@ -118,6 +124,60 @@ enum SpeakerFallback {
         let stored = defaults.object(forKey: key) as? String ?? standard
         // Guard against a damaged or outdated value: only a known one is accepted.
         return all.contains(stored) ? stored : standard
+    }
+}
+
+/// Settings, Audio: "Lossless copies from Dolby TrueHD" (#812, D-644). A TrueHD track can hold its own 5.1 and stereo beside the
+/// 7.1; this says which of them get lossless copies. A file's own choice in Edit Options wins over the setting, and the setting wins
+/// over this default (D-518). Stored as "fullest", "ask", or "choose:" followed by the ticked names; the names are the worker's own.
+enum TrueHDVersions {
+    /// The UserDefaults key the setting is saved under.
+    static let key = "truehdVersions"
+    /// The default: the fullest version only, as before.
+    static let standard = "fullest"
+    /// The stored word that asks when files are added to the queue.
+    static let ask = "ask"
+    /// Every version that can be ticked, in the order shown.
+    static let names = ["fullest", "5.1", "stereo"]
+    /// The setting's title.
+    static let title = "Lossless copies from Dolby TrueHD"
+
+    /// The words beside a tick.
+    static func words(_ name: String) -> String {
+        switch name {
+        case "fullest": return "The fullest version"
+        case "5.1": return "The track's own 5.1"
+        case "stereo": return "The track's own stereo"
+        default: return name
+        }
+    }
+
+    /// The stored setting. A missing or damaged value is the fullest version only.
+    static func setting(_ defaults: SettingsStore = UserDefaults.standard) -> String {
+        let stored = defaults.object(forKey: key) as? String ?? standard
+        return stored == ask || stored == standard || !ticked(stored).isEmpty ? stored : standard
+    }
+
+    /// The names a stored "choose:" value ticks, in the order of `names`; empty for any other value.
+    private static func ticked(_ stored: String) -> [String] {
+        guard stored.hasPrefix("choose:") else { return [] }
+        let found = stored.dropFirst("choose:".count).split(separator: ",").map(String.init)
+        return found.allSatisfy(names.contains) ? names.filter(found.contains) : []
+    }
+
+    /// The stored form of a set of ticks.
+    static func stored(_ list: [String]) -> String { "choose:" + names.filter(list.contains).joined(separator: ",") }
+
+    /// What a stored value asks for. "ask" that has not been answered, and anything unknown, is the fullest version only.
+    static func list(_ stored: String) -> [String] {
+        let found = ticked(stored)
+        return found.isEmpty ? [standard] : found
+    }
+
+    /// The ticks after one name is switched: the last one cannot be cleared.
+    static func toggled(_ list: [String], _ name: String, on: Bool) -> [String] {
+        let next = names.filter { $0 == name ? on : list.contains($0) }
+        return next.isEmpty ? list : next
     }
 }
 
@@ -225,7 +285,11 @@ enum CompanionRows {
     /// The words for one added track, for example "FLAC 7.1".
     /// - Parameter add: the companion to describe.
     /// - Returns: the upper-case codec name, a space, then the layout in words.
-    static func addWords(_ add: CompanionAdd) -> String { "\(add.codec.uppercased()) \(layoutWords(add.layout))" }
+    static func addWords(_ add: CompanionAdd) -> String {
+        guard let version = add.version else { return "\(add.codec.uppercased()) \(layoutWords(add.layout))" }
+        // A stored version is named as the track's own, so it is not mistaken for a mix made by the app.
+        return "\(add.codec.uppercased()) \(version) (own version)"
+    }
 
     /// Whether a reason only says the track is covered already, so that nothing needs explaining.
     ///
@@ -245,11 +309,28 @@ enum CompanionRows {
     ///   - fallback: the stored speaker-fallback setting, which picks the ALAC list.
     /// - Returns: one outcome per source track (sorted by track number), or nil when there are no plans or neither companion is wanted.
     static func outcomes(_ plans: CompanionContainerPlans?, wantALAC: Bool, wantFLAC: Bool,
-                         fallback: String) -> [CompanionOutcome]? {
+                         fallback: String, versions: [String] = [TrueHDVersions.standard]) -> [CompanionOutcome]? {
         // No plans, or neither companion switched on: nothing to report.
         guard let plans, wantALAC || wantFLAC else { return nil }
         // The lists to merge: the ALAC list chosen by the fallback (empty if the setting has none) and/or the FLAC list.
-        let lists = (wantALAC ? [plans.alac[fallback] ?? []] : []) + (wantFLAC ? [plans.flac] : [])
+        var lists = (wantALAC ? [plans.alac[fallback] ?? []] : []) + (wantFLAC ? [plans.flac] : [])
+        // Without the fullest version ticked, a TrueHD track gets no full copy (#812).
+        if !versions.contains(TrueHDVersions.standard) {
+            lists = lists.map { list in
+                list.map { $0.truehd == true ? CompanionOutcome(track: $0.track, source: $0.source, adds: [], skipped: [], truehd: true) : $0 }
+            }
+        }
+        // The ticked versions: only their own copies and the reasons one of them cannot be made.
+        for codec in (wantALAC ? ["alac"] : []) + (wantFLAC ? ["flac"] : []) {
+            lists.append((plans.versions?[codec] ?? []).filter { $0.truehd == true }.map { outcome in
+                CompanionOutcome(track: outcome.track, source: outcome.source,
+                                 adds: outcome.adds.filter { versions.contains($0.version ?? "") },
+                                 skipped: outcome.skipped.filter { skip in
+                                     versions.contains { $0 != TrueHDVersions.standard && (skip.reason.contains("no \($0) version")
+                                         || skip.reason.contains("one of its versions")) }
+                                 }, truehd: true)
+            })
+        }
         // Every track number that appears in any list, once each (reduce builds an array and adds a number only if it is not there yet).
         let tracks = lists.flatMap { $0.map(\.track) }.reduce(into: [Int]()) { if !$0.contains($1) { $0.append($1) } }
         // For each track number in order, build one merged outcome (compactMap drops the tracks for which nil is returned).
@@ -260,8 +341,10 @@ enum CompanionRows {
             guard let first = mine.first else { return nil }
             // The merged list of companions to add.
             var adds: [CompanionAdd] = []
-            // Keep the first add for each codec, so a codec is not listed twice.
-            for add in mine.flatMap(\.adds) where !adds.contains(where: { $0.codec == add.codec }) { adds.append(add) }
+            // Keep the first add for each codec and version, so the same copy is not listed twice.
+            for add in mine.flatMap(\.adds) where !adds.contains(where: { $0.codec == add.codec && $0.version == add.version }) {
+                adds.append(add)
+            }
             // Put FLAC first, then the rest, so the order on screen is always FLAC then ALAC. (Swift's sort is not documented as stable; with at most two codecs the result is the same.)
             adds.sort { $0.codec == "flac" && $1.codec != "flac" }
             // The merged list of companions that are not made.
@@ -269,12 +352,13 @@ enum CompanionRows {
             // Keep a skip only if that codec is not being added for this track and is not already listed.
             for skip in mine.flatMap(\.skipped)
             // `where` filters the loop: the skip is kept only when its codec is neither being added nor already listed.
-            where !adds.contains(where: { $0.codec == skip.codec }) && !skipped.contains(where: { $0.codec == skip.codec }) {
+            where skip.reason.contains("version") ? !skipped.contains(where: { $0.reason == skip.reason })
+                : !adds.contains(where: { $0.codec == skip.codec }) && !skipped.contains(where: { $0.codec == skip.codec }) {
                 // Add the skip to the list.
                 skipped.append(skip)
             }
             // The merged outcome; the source description comes from the first list that had this track.
-            return CompanionOutcome(track: track, source: first.source, adds: adds, skipped: skipped)
+            return CompanionOutcome(track: track, source: first.source, adds: adds, skipped: skipped, truehd: first.truehd)
         }
     }
 

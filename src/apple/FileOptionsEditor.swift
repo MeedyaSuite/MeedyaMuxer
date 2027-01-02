@@ -154,6 +154,23 @@ struct QueueFileEditor: View {
             if let why = judge(.speakerFallback).caption {
                 Text(why).font(.caption).foregroundStyle(.secondary)
             }
+            // Which versions inside a TrueHD track get copies, for this file (#812). Shown only when the file has some.
+            let offered = inspection.truehdVersionsOffered(for: options)
+            if !offered.isEmpty {
+                Picker(TrueHDVersions.title, selection: Binding(
+                    get: { options.truehdVersions == nil ? "setting" : "own" },
+                    set: { options.truehdVersions = $0 == "setting" ? nil : TrueHDVersions.stored(options.effectiveTrueHDVersions) })) {
+                    Text("Use setting").tag("setting")
+                    Text("Choose for this file").tag("own")
+                }
+                if options.truehdVersions != nil {
+                    ForEach(["fullest"] + offered, id: \.self) { name in
+                        Toggle(TrueHDVersions.words(name), isOn: Binding(
+                            get: { options.effectiveTrueHDVersions.contains(name) },
+                            set: { options.truehdVersions = TrueHDVersions.stored(TrueHDVersions.toggled(options.effectiveTrueHDVersions, name, on: $0)) }))
+                    }
+                }
+            }
             // How surround sound is folded into fewer speakers, for this file (#793, D-630).
             Picker("When surround sound is folded into fewer speakers", selection: Binding(
                 get: { options.downmixStyle ?? "setting" },

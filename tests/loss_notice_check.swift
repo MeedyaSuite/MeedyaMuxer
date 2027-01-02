@@ -317,6 +317,34 @@ struct LossNoticeCheck {
         expect(SpeakerFallback.title("flac-and-alac-wide") == "FLAC with the same speakers, and ALAC 7.1 wide (Recommended)",
                "setting wording")
         // Layout words: "7.1(wide)" reads "7.1 wide"; "5.1" stays.
+        // Versions inside a Dolby TrueHD track (#812): what is stored, what is ticked and what is listed.
+        expect(TrueHDVersions.list("fullest") == ["fullest"] && TrueHDVersions.list("ask") == ["fullest"]
+               && TrueHDVersions.list("choose:7.1") == ["fullest"] && TrueHDVersions.list("choose:") == ["fullest"],
+               "a missing, unanswered or damaged version choice is the fullest only")
+        expect(TrueHDVersions.list("choose:stereo,fullest") == ["fullest", "stereo"], "the ticks are read in a fixed order")
+        expect(TrueHDVersions.stored(TrueHDVersions.toggled(["stereo"], "stereo", on: false)) == "choose:stereo",
+               "the last tick cannot be cleared")
+        let full = CompanionAdd(codec: "alac", layout: "7.1(wide)", title: "t", encoder: "e", upToBytes: 10)
+        let own = CompanionAdd(codec: "alac", layout: "stereo", title: "t", encoder: "e", upToBytes: 1, changes: nil, version: "stereo")
+        let versioned = CompanionContainerPlans(
+            alac: ["skip": [CompanionOutcome(track: 2, source: "TrueHD 7.1", adds: [full], skipped: [], truehd: true)]], flac: [],
+            versions: ["alac": [CompanionOutcome(track: 2, source: "TrueHD 7.1", adds: [own],
+                                                 skipped: [CompanionSkip(codec: "alac", reason: "Track 2 has no 5.1 version inside it.")],
+                                                 truehd: true)]])
+        func rows(_ versions: [String]) -> [CompanionOutcome] {
+            CompanionRows.outcomes(versioned, wantALAC: true, wantFLAC: false, fallback: "skip", versions: versions) ?? []
+        }
+        expect(rows(["fullest"]).flatMap(\.adds).map(\.version) == [nil], "by default only the full copy")
+        expect(rows(["fullest", "stereo"]).flatMap(\.adds).map(\.version) == [nil, "stereo"], "each ticked version is listed too")
+        expect(rows(["stereo"]).flatMap(\.adds).map(\.version) == ["stereo"], "without the fullest only the version")
+        expect(CompanionRows.addWords(own) == "ALAC stereo (own version)", "a stored version is named as the track's own")
+        expect(CompanionRows.spaceNote(rows(["fullest", "stereo"])) == CompanionRows.spaceNote(
+            [CompanionOutcome(track: 2, source: "", adds: [full, own], skipped: [])]), "the total counts every copy")
+        expect(rows(["5.1"]).flatMap(CompanionRows.detailLines).contains { $0.contains("no 5.1 version inside it") },
+               "a missing version is said")
+        let older = CompanionContainerPlans(alac: ["skip": versioned.alac["skip"] ?? []], flac: [])
+        expect((CompanionRows.outcomes(older, wantALAC: true, wantFLAC: false, fallback: "skip", versions: ["fullest", "stereo"]) ?? [])
+            .flatMap(\.adds).count == 1, "an older worker without versions still lists the full copy")
         expect(CompanionRows.layoutWords("7.1(wide)") == "7.1 wide" && CompanionRows.layoutWords("5.1") == "5.1", "layout words")
         // Size words round to GB or MB with "up to".
         expect(CompanionRows.sizeWords(9_800_000_000) == "up to 9.8 GB" && CompanionRows.sizeWords(250_000_000) == "up to 250 MB",

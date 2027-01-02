@@ -112,6 +112,8 @@ private struct AudioSettings: View {
     @AppStorage(Self.protectUncheckedKey) var protectUnchecked = true
     // What to do when a speaker layout does not fit ALAC (Apple Lossless); see SpeakerFallback.
     @AppStorage(SpeakerFallback.key) private var speakerFallback = SpeakerFallback.standard
+    // Which versions of a Dolby TrueHD track get lossless copies (#812); see TrueHDVersions.
+    @AppStorage(TrueHDVersions.key) private var truehdVersions = TrueHDVersions.standard
     // What to do with uncompressed sound of 24 bits or more (D-603); see DeepPCMChoice.
     @AppStorage(DeepPCMChoice.key) private var deepPCM = DeepPCMChoice.standard
     // How surround sound is folded into fewer speakers (#793, D-630); see DownmixStyle.
@@ -213,6 +215,25 @@ private struct AudioSettings: View {
                         + "FLAC copy with exactly the same speakers and an ALAC copy marked 7.1 wide, whose side surrounds "
                         + "play from the front on Apple players. MOV cannot hold FLAC, so it gets the ALAC copy only. Nothing "
                         + "is mixed down unless you choose that. Each file can override this in Edit Options.")
+            // Which versions inside a Dolby TrueHD track get lossless copies (#812, D-644).
+            Picker(TrueHDVersions.title, selection: Binding(
+                get: { truehdVersions.hasPrefix("choose:") ? "choose" : truehdVersions == TrueHDVersions.ask ? TrueHDVersions.ask : TrueHDVersions.standard },
+                set: { truehdVersions = $0 == "choose" ? TrueHDVersions.stored(TrueHDVersions.names) : $0 })) {
+                Text("Fullest version only (Recommended)").tag(TrueHDVersions.standard)
+                Text("Versions I choose").tag("choose")
+                Text("Ask for each file").tag(TrueHDVersions.ask)
+            }
+            if truehdVersions.hasPrefix("choose:") {
+                ForEach(TrueHDVersions.names, id: \.self) { name in
+                    Toggle(TrueHDVersions.words(name), isOn: Binding(
+                        get: { TrueHDVersions.list(truehdVersions).contains(name) },
+                        set: { truehdVersions = TrueHDVersions.stored(TrueHDVersions.toggled(TrueHDVersions.list(truehdVersions), name, on: $0)) }))
+                }
+            }
+            SettingNote(summary: "A TrueHD track can hold its own 5.1 and stereo beside the 7.1. Each file can override this in Edit Options.",
+                        detail: "This applies when a lossless copy is switched on. Each ticked version is copied exactly as the track "
+                        + "stores it, and checked against it. A track only offers the versions it really has. Dolby Atmos objects "
+                        + "cannot be copied, so keep the original track for Atmos. Each file can override this in Edit Options.")
             // Whether jobs count on space macOS can clear (D-633).
             Picker(ClearableSpace.title, selection: $usesClearableSpace) {
                 Text("Also use space macOS can clear (Recommended)").tag(true)
@@ -1270,6 +1291,8 @@ private struct RemuxJob: Encodable {
     let accept_losses: [LossItem]
     /// What to do for a track whose speakers ALAC cannot hold (D-109). A worker without this field ignores it.
     let speaker_fallback: String
+    /// Which versions of a Dolby TrueHD track get lossless copies: "fullest", "5.1", "stereo" (#812). A worker without this field copies the fullest.
+    let truehd_versions: [String]
     /// What to do with uncompressed sound of 24 bits or more: "compress" (ALAC or FLAC) or "keep" (D-603). A worker without this field uses "compress".
     let deep_pcm: String
     /// How surround sound is folded into fewer speakers: "surround" (hidden in the mix) or "plain" (#793, D-630).
@@ -7332,6 +7355,45 @@ final class Workflow: ObservableObject, ListUndoSource {
         return answers
     }
 
+    /// When the setting says to ask, ask once for each file being added that has a lossless copy switched on, holds TrueHD versions
+    /// and has no choice of its own (#812). Returns the answers by file, an empty dictionary when nobody needed asking, or nil on Cancel.
+    private func askTrueHDVersions(_ files: [URL]) -> [URL: [String]]? {
+        var answers: [URL: [String]] = [:]
+        // Set by "Use for all files being added".
+        var forAll: [String]?
+        guard TrueHDVersions.setting() == TrueHDVersions.ask else { return answers }
+        for source in files {
+            guard let info = inspections[source] else { continue }
+            let selected = effectiveOptions(for: source)
+            let offered = info.truehdVersionsOffered(for: selected)
+            guard selected.truehdVersions == nil, !offered.isEmpty else { continue }
+            if let forAll { answers[source] = forAll; continue }
+            let alert = NSAlert()
+            alert.messageText = "\(source.lastPathComponent) has more than one version in its Dolby TrueHD sound"
+            alert.informativeText = "Which should get lossless copies? The original track is kept either way. Dolby Atmos objects cannot be copied."
+            let boxes = (["fullest"] + offered).map { name -> NSButton in
+                let box = NSButton(checkboxWithTitle: TrueHDVersions.words(name), target: nil, action: nil)
+                box.identifier = NSUserInterfaceItemIdentifier(name)
+                box.state = name == "fullest" ? .on : .off
+                return box
+            }
+            let every = NSButton(checkboxWithTitle: "Use for all files being added", target: nil, action: nil)
+            let stack = NSStackView(views: boxes + (files.count > 1 ? [every] : []))
+            stack.orientation = .vertical
+            stack.alignment = .leading
+            stack.frame = NSRect(x: 0, y: 0, width: 360, height: CGFloat(stack.views.count) * 24)
+            alert.accessoryView = stack
+            alert.addButton(withTitle: "Add to Queue")
+            alert.addButton(withTitle: "Cancel").keyEquivalent = "\u{1b}"
+            guard alert.runModal() == .alertFirstButtonReturn else { return nil }
+            let ticked = boxes.filter { $0.state == .on }.compactMap { $0.identifier?.rawValue }
+            // Nothing ticked is read as the fullest version, the safe default.
+            answers[source] = ticked.isEmpty ? ["fullest"] : ticked
+            if every.state == .on { forAll = answers[source] }
+        }
+        return answers
+    }
+
     /// The channels to save, or nil for all of them. A choice that names every channel is the same as no choice.
     /// - Parameters: options the choices; info the file's facts. Returns the sorted channel numbers to save, or nil to save every channel.
     private static func chosenProgrammes(_ options: QueueOptions, _ info: QueueInspection) -> [Int]? {
@@ -7507,6 +7569,8 @@ final class Workflow: ObservableObject, ListUndoSource {
         guard approveDetailLoss(ready) else { return [] }
         // Ask which picture shape an MKV should state, where needed; Cancel queues nothing.
         guard let shapeChoices = askPictureShapes(ready) else { return [] }
+        // Ask which TrueHD versions to copy, when the setting says to ask (#812); Cancel queues nothing.
+        guard let versionChoices = askTrueHDVersions(ready) else { return [] }
         // The IAMF copies to make, after the person has agreed to any that are not exact; Cancel queues nothing (D-309).
         guard let iamfCopies = askIAMFCopies(ready) else { return [] }
         // The names the list shows, read again from the drive.
@@ -7648,6 +7712,8 @@ final class Workflow: ObservableObject, ListUndoSource {
                                accept_losses: agreed,
                                // Speaker layout to fall back on when a channel layout is not known.
                                speaker_fallback: selected.effectiveSpeakerFallback,
+                               // The TrueHD versions to copy: the answer just given, else this file's own choice or the setting (#812).
+                               truehd_versions: versionChoices[source] ?? selected.effectiveTrueHDVersions,
                                // Uncompressed sound of 24 bits or more: stored as ALAC or FLAC unless this file or the setting says keep it (D-603).
                                deep_pcm: selected.effectiveDeepPCM,
                                // How a downmix is made: this file's own choice or the setting (#793, D-630).

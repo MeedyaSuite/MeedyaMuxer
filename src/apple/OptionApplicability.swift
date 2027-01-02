@@ -481,6 +481,7 @@ struct OptionChoice: Equatable {
     var iamfInMovie = false // default off
     /// What to do when ALAC cannot hold the speakers (the effective setting: this file's own, or the global one).
     var speakerFallback = "flac-and-alac-wide" // raw setting value from the app's settings; "flac-and-alac-wide" is the default fallback
+    var truehdVersions = ["fullest"] // which versions of a Dolby TrueHD track get lossless copies (#812)
     /// replace the original (OptionText.replaceSources).
     var overwrite = false // default off (D-519): a same-format result gets a new name unless Settings or the file turns replacing on
     /// move the original to the Trash (OptionText.trashSource).
@@ -935,7 +936,9 @@ enum OptionRules {
             // No plan for this format (older worker): fall back to the capability word.
             return facts.capabilities.contains("companion-\(codec)") ? .unknown("") : .doesNotApply(none)
         }
-        let outcomes = codec == "alac" ? (plans.alac[choice.speakerFallback] ?? []) : plans.flac // the plan to read
+        // the plan to read, with the ticked TrueHD versions
+        let outcomes = CompanionRows.outcomes(plans, wantALAC: codec == "alac", wantFLAC: codec == "flac",
+                                              fallback: choice.speakerFallback, versions: choice.truehdVersions) ?? []
         let added = outcomes.flatMap(\.adds).filter { $0.codec == codec } // the copies of this codec that would be made
         if !added.isEmpty {
             // D-517: say in plain words what a copy changes (an older worker sends none): each distinct note once, in order.

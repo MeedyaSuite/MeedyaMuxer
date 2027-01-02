@@ -96,6 +96,8 @@ struct QueueOptions {
     var deepPCM: String? = nil
     /// How surround sound is folded into fewer speakers, for this file: "surround" or "plain" (#793, D-630). Nil follows the Settings choice (D-518).
     var downmixStyle: String? = nil
+    /// Which versions of a Dolby TrueHD track get lossless copies, for this file: "choose:" and the names (#812). Nil follows the Settings choice (D-518).
+    var truehdVersions: String? = nil
 
     /// Every option a file can change for itself, one line each (OptionResolver, D-518). A new option added to this struct must be
     /// added here too, or a change made for one file is not remembered; tests/test_option_resolver.py checks the two lists agree.
@@ -114,7 +116,8 @@ struct QueueOptions {
         OptionField("reencodeByStream", \.reencodeByStream), OptionField("programmes", \.programmes),
         OptionField("pictureShape", \.pictureShape), OptionField("stereoscopic", \.stereoscopic),
         OptionField("speakerFallback", \.speakerFallback), OptionField("dvdSubtitlesMP4", \.dvdSubtitlesMP4),
-        OptionField("deepPCM", \.deepPCM), OptionField("downmixStyle", \.downmixStyle)
+        OptionField("deepPCM", \.deepPCM), OptionField("downmixStyle", \.downmixStyle),
+        OptionField("truehdVersions", \.truehdVersions)
     ]
 
     /// Plain words for each option, by its field name: the "Custom" tooltip and the "Use for Other Files" sheet name changes with these.
@@ -129,7 +132,8 @@ struct QueueOptions {
         "hdr": "HDR choices", "measureEveryScene": "Measure every scene", "hdrByStream": "HDR choices for single video tracks",
         "hdrAddScope": "Add Dolby Vision to", "reencodeByStream": "Sound re-encodes", "programmes": "Channels",
         "pictureShape": "Picture shape", "stereoscopic": "Stereoscopic", "speakerFallback": "Speaker fallback",
-        "dvdSubtitlesMP4": "DVD subtitles in MP4", "deepPCM": "Large uncompressed sound", "downmixStyle": "Surround folded into fewer speakers"
+        "dvdSubtitlesMP4": "DVD subtitles in MP4", "deepPCM": "Large uncompressed sound", "downmixStyle": "Surround folded into fewer speakers",
+        "truehdVersions": "Lossless copies from Dolby TrueHD"
     ]
 
     /// The options tied to one file's own tracks or channels, which "Use for Other Files" never copies (D-532): another file has other tracks.
@@ -151,6 +155,8 @@ struct QueueOptions {
     var effectiveDeepPCM: String { deepPCM ?? DeepPCMChoice.setting() }
     /// The downmix choice that applies: this file's own, else the Settings choice, else the surround mix (#793, D-630, D-518).
     var effectiveDownmixStyle: String { downmixStyle ?? DownmixStyle.setting() }
+    /// The TrueHD versions that apply: this file's own ticks, else the Settings choice, else the fullest only (#812, D-518).
+    var effectiveTrueHDVersions: [String] { TrueHDVersions.list(truehdVersions ?? TrueHDVersions.setting()) }
     /// The DVD subtitle choice that applies: this file's own, else the Settings choice, else both (D-547, D-518).
     var effectiveDVDSubtitles: String { DVDSubtitleChoice.resolved(own: dvdSubtitlesMP4) }
 
@@ -161,7 +167,7 @@ struct QueueOptions {
         OptionChoice(format: format, keepSubtitles: includeSubtitles, cea608: cea608, cea708: cea708,
                      renameVideo: renameVideo, renameAudio: renameAudio, renameSubtitles: renameSubtitles,
                      aac: aac, audioChanges: audioChanges, addALAC: addALAC, addFLAC: addFLAC, iamf: iamf, iamfInMovie: iamfInMovie,
-                     speakerFallback: effectiveSpeakerFallback, overwrite: overwrite,
+                     speakerFallback: effectiveSpeakerFallback, truehdVersions: effectiveTrueHDVersions, overwrite: overwrite,
                      trashSource: trashSourceAfterExport, package: package, lookup: lookup,
                      catalogArtwork: catalogArtwork, musicLookup: musicLookup, trickplay: trickplay,
                      hdrAddScope: effectiveHDRAddScope)
