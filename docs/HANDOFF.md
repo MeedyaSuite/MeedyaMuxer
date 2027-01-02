@@ -20,6 +20,7 @@ Updated 2 January 2027.
 - The app's windows by a person; VoiceOver; a Mac without Homebrew or developer tools.
 - A review by a different AI tool (rule A6), for anything since build 88. Decisions D-583 to D-615 are marked "not yet reviewed" in their commits; some had Opus review rounds.
 - The full list is #769.
+- **TrueHD stored versions (D-644, D-645, #812):** built (lossless copies, mix-downs, joins), **not reviewed**, no Codex review, not seen on screen; full suite not run on it. The 7.1, 5.1 and stereo copies were checked on 60 s of one real film. Other Dolby and DTS multi-layout tracks (D-647) are not built.
 
 ## Next
 1. Sidecar file names (D-616) and saving all sing-along files (D-617, #768): built and pushed; review faults fixed (D-619, D-620), then D-621 (the owner: never touch existing pictures without a lookup), which had a focused review with nothing serious. Not tried in Plex, Jellyfin, Emby, Kodi or Infuse (#778). Smaller items: #776, #777, #781, #782. Possible faults still to check: #783 to #786.
