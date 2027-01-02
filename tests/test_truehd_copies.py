@@ -186,7 +186,7 @@ class RemuxTests(unittest.TestCase):
                                                versions=('stereo',), choose=True)
         # The decoder option goes missing: FFmpeg then returns the full track without complaint.
         with mock.patch.object(helper, 'stored_versions_of', return_value={'stereo': BOTH['stereo']}), \
-                mock.patch.object(tv, 'input_options', lambda index, layout: ()):
+                mock.patch.object(tv, 'input_options', lambda *a: ()):
             with self.assertRaises((ValueError, RuntimeError, subprocess.CalledProcessError)):
                 helper.remux(self.source, self.root / 'wrong.mkv', lambda text: None, alac_tracks=set(),
                              lossless_versions=plan['versions'],
