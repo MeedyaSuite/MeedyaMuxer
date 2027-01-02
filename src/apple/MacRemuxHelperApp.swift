@@ -230,10 +230,12 @@ private struct AudioSettings: View {
                         set: { truehdVersions = TrueHDVersions.stored(TrueHDVersions.toggled(TrueHDVersions.list(truehdVersions), name, on: $0)) }))
                 }
             }
-            SettingNote(summary: "A TrueHD track can hold its own 5.1 and stereo beside the 7.1. Each file can override this in Edit Options.",
-                        detail: "This applies when a lossless copy is switched on. Each ticked version is copied exactly as the track "
-                        + "stores it, and checked against it. A track only offers the versions it really has. Dolby Atmos objects "
-                        + "cannot be copied, so keep the original track for Atmos. Each file can override this in Edit Options.")
+            SettingNote(summary: "Some Dolby and DTS tracks hold their own 5.1 or stereo beside the full sound. Each file can override this in Edit Options.",
+                        detail: "A Dolby TrueHD track can hold its own 5.1 and stereo beside the 7.1, and a DTS-HD Master Audio 7.1 "
+                        + "track its own 5.1: these are copied when a lossless copy is switched on. A Dolby Digital Plus 7.1 track holds a "
+                        + "5.1 that has already lost some detail, so ticking 5.1 copies it unchanged as Dolby Digital, with or without a "
+                        + "lossless copy. Each copy is checked against its own version, and a track only offers the versions it really "
+                        + "has. Dolby Atmos and DTS:X objects cannot be copied, so keep the original track for those.")
             // Whether jobs count on space macOS can clear (D-633).
             Picker(ClearableSpace.title, selection: $usesClearableSpace) {
                 Text("Also use space macOS can clear (Recommended)").tag(true)
@@ -7355,7 +7357,7 @@ final class Workflow: ObservableObject, ListUndoSource {
         return answers
     }
 
-    /// When the setting says to ask, ask once for each file being added that has a lossless copy switched on, holds TrueHD versions
+    /// When the setting says to ask, ask once for each file being added that could get a copy of a version inside its sound
     /// and has no choice of its own (#812). Returns the answers by file, an empty dictionary when nobody needed asking, or nil on Cancel.
     private func askTrueHDVersions(_ files: [URL]) -> [URL: [String]]? {
         var answers: [URL: [String]] = [:]
@@ -7369,8 +7371,8 @@ final class Workflow: ObservableObject, ListUndoSource {
             guard selected.truehdVersions == nil, !offered.isEmpty else { continue }
             if let forAll { answers[source] = forAll; continue }
             let alert = NSAlert()
-            alert.messageText = "\(source.lastPathComponent) has more than one version in its Dolby TrueHD sound"
-            alert.informativeText = "Which should get lossless copies? The original track is kept either way. Dolby Atmos objects cannot be copied."
+            alert.messageText = "\(source.lastPathComponent) has more than one version in its sound"
+            alert.informativeText = "Which should get copies? The original track is kept either way. Dolby Atmos and DTS:X objects cannot be copied."
             let boxes = (["fullest"] + offered).map { name -> NSButton in
                 let box = NSButton(checkboxWithTitle: TrueHDVersions.words(name), target: nil, action: nil)
                 box.identifier = NSUserInterfaceItemIdentifier(name)

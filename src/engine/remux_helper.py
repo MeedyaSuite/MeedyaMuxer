@@ -23484,7 +23484,14 @@ def companion_plans(movie, languages):
             # Copies of the versions inside TrueHD tracks (#812), for every version there is; the app shows the ticked ones.
             'versions': {codec: plan_lossless_companions(movie, {codec}, extension, DEFAULT_SPEAKER_FALLBACK, LOG.info,
                                                          languages, choose=True, versions=tuple(stored_versions.VERSIONS))
-                         ['outcomes'] for codec in ('alac', 'flac')} | {'copy': core_copy_outcomes(movie, languages)}}
+                         ['outcomes'] for codec in ('alac', 'flac')}}
+        # The exact Dolby Digital copies (D-648): as listed beside the lossless copies above, and on their own.
+        lossless = {}
+        for codec in ('alac', 'flac'):
+            lossless.update(plan_lossless_companions(movie, {codec}, extension, DEFAULT_SPEAKER_FALLBACK, LOG.info, languages,
+                                                     choose=True, versions=tuple(stored_versions.VERSIONS))['versions'])
+        plans[container]['versions']['copy'] = core_copy_outcomes(movie, languages, lossless)
+        plans[container]['versions']['copyAlone'] = core_copy_outcomes(movie, languages, {})
     # Return container name to the ALAC and FLAC outcomes.
     return plans
 
@@ -24602,10 +24609,10 @@ def plan_core_copies(movie, versions, languages, lossless_versions, report):
 
 
 # The same, as the app's screen lists it before a job.
-def core_copy_outcomes(movie, languages):
+def core_copy_outcomes(movie, languages, lossless_versions):
     tracks = {track['index']: track for track in movie['streams'] if track.get('codec_type') == 'audio'}
     outcomes = []
-    for index, _ in plan_core_copies(movie, ('5.1',), languages, {}, LOG.info):
+    for index, _ in plan_core_copies(movie, ('5.1',), languages, lossless_versions, LOG.info):
         track = tracks[index]
         facts = stored_versions_of(movie['format'].get('filename'), track)['5.1']
         target = core_copy_target(track, facts)

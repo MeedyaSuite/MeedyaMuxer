@@ -275,6 +275,7 @@ class CoreCopyTests(unittest.TestCase):
         plans = helper.companion_plans(helper.probe(self.source), {})
         for container in ('MKV', 'MP4', 'MOV'):
             [outcome] = plans[container]['versions']['copy']
+            self.assertEqual(plans[container]['versions']['copyAlone'], [outcome])
             [add] = outcome['adds']
             self.assertEqual((add['codec'], add['version'], outcome['truehd']), ('ac3', '5.1', True))
             self.assertGreater(add['upToBytes'], 0)

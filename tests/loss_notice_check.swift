@@ -342,6 +342,30 @@ struct LossNoticeCheck {
             [CompanionOutcome(track: 2, source: "", adds: [full, own], skipped: [])]), "the total counts every copy")
         expect(rows(["5.1"]).flatMap(CompanionRows.detailLines).contains { $0.contains("no 5.1 version inside it") },
                "a missing version is said")
+        // DTS-HD Master Audio and Dolby Digital Plus (#812, D-648): saved settings read as before, a track as wide as a ticked
+        // version keeps its full copy, and the exact Dolby Digital copy is listed only when 5.1 is ticked.
+        expect(TrueHDVersions.list("choose:fullest,5.1") == ["fullest", "5.1"] && TrueHDVersions.title == "Copies of the versions inside Dolby and DTS tracks",
+               "saved choices are read as before")
+        let narrow = CompanionContainerPlans(
+            alac: ["skip": [CompanionOutcome(track: 3, source: "DTS-HD MA 5.1", adds: [full], skipped: [], truehd: true, fullAs: "5.1")]],
+            flac: [])
+        expect(CompanionRows.outcomes(narrow, wantALAC: true, wantFLAC: false, fallback: "skip", versions: ["5.1"])?.flatMap(\.adds).count == 1,
+               "a 5.1 track keeps its full copy when 5.1 is ticked")
+        expect(CompanionRows.outcomes(narrow, wantALAC: true, wantFLAC: false, fallback: "skip", versions: ["stereo"])?.flatMap(\.adds).isEmpty == true,
+               "and loses it when only stereo is ticked")
+        let exact = CompanionAdd(codec: "ac3", layout: "5.1(side)", title: "t", encoder: "e", upToBytes: 7, changes: [], version: "5.1")
+        let copyRow = CompanionOutcome(track: 4, source: "EAC3 7.1", adds: [exact], skipped: [], truehd: true)
+        let plus = CompanionContainerPlans(alac: [:], flac: [], versions: ["copy": [], "copyAlone": [copyRow]])
+        func copies(_ alac: Bool, _ versions: [String], allowed: Bool = true) -> [CompanionAdd] {
+            CompanionRows.outcomes(plus, wantALAC: alac, wantFLAC: false, fallback: "skip", versions: versions, copies: allowed)?.flatMap(\.adds) ?? []
+        }
+        expect(copies(false, ["5.1"]).map(\.codec) == ["ac3"], "the copy needs no lossless switch")
+        expect(copies(false, ["fullest"]).isEmpty, "no copy without the tick")
+        expect(copies(true, ["5.1"]).isEmpty, "with a lossless copy on, the list that allows for it is used")
+        expect(copies(false, ["5.1"], allowed: false).isEmpty, "a question about ALAC or FLAC alone leaves the copy out")
+        expect(CompanionRows.addWords(exact) == "Dolby Digital 5.1 (own version)", "the copy is called Dolby Digital")
+        expect(CompanionRows.rowLine([copyRow]) == "Added: track 4 → Dolby Digital 5.1 (own version)", "it is not called lossless")
+        expect(CompanionRows.spaceNote([copyRow]) == "Together the copies add up to 1 MB.", "nor in the total")
         let older = CompanionContainerPlans(alac: ["skip": versioned.alac["skip"] ?? []], flac: [])
         expect((CompanionRows.outcomes(older, wantALAC: true, wantFLAC: false, fallback: "skip", versions: ["fullest", "stereo"]) ?? [])
             .flatMap(\.adds).count == 1, "an older worker without versions still lists the full copy")

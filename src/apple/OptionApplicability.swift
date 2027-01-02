@@ -938,7 +938,7 @@ enum OptionRules {
         }
         // the plan to read, with the ticked TrueHD versions
         let outcomes = CompanionRows.outcomes(plans, wantALAC: codec == "alac", wantFLAC: codec == "flac",
-                                              fallback: choice.speakerFallback, versions: choice.truehdVersions) ?? []
+                                              fallback: choice.speakerFallback, versions: choice.truehdVersions, copies: false) ?? []
         let added = outcomes.flatMap(\.adds).filter { $0.codec == codec } // the copies of this codec that would be made
         if !added.isEmpty {
             // D-517: say in plain words what a copy changes (an older worker sends none): each distinct note once, in order.

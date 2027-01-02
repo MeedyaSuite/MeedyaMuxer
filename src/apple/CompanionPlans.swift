@@ -31,7 +31,7 @@ struct CompanionAdd: Decodable {
     /// Plain-English notes on what the copy changes, such as "Speaker labels: 5.1(side) → 5.1. Every channel is kept."
     /// (D-517). Nil when an older worker sends none; empty or absent means the copy changes nothing.
     var changes: [String]? = nil
-    /// "5.1" or "stereo" for a copy of a version stored inside a Dolby TrueHD track (#812); nil for any other copy.
+    /// "5.1" or "stereo" for a copy of a version stored inside a Dolby or DTS track (#812); nil for any other copy.
     var version: String? = nil
 }
 
@@ -57,8 +57,10 @@ struct CompanionOutcome: Decodable, Identifiable {
     let adds: [CompanionAdd]
     // The companions that will not be made.
     let skipped: [CompanionSkip]
-    /// True for a Dolby TrueHD source track (#812); nil for any other.
+    /// True for a source track that can hold versions inside it (#812): the name dates from when only Dolby TrueHD did.
     var truehd: Bool? = nil
+    /// "5.1" or "stereo" when the track itself is as wide as that version, so ticking it keeps the full copy (#812).
+    var fullAs: String? = nil
     // SwiftUI needs a stable identity for each row: the track number.
     var id: Int { track }
 }
@@ -71,7 +73,8 @@ struct CompanionContainerPlans: Decodable {
     let alac: [String: [CompanionOutcome]]
     // The FLAC plans, the same for every setting.
     let flac: [CompanionOutcome]
-    /// Copies of every version inside TrueHD tracks, keyed "alac" and "flac" (#812). Nil from an older worker.
+    /// Copies of every version inside tracks, keyed "alac" and "flac", and the exact Dolby Digital copies (D-648): "copy"
+    /// allows for the lossless copies made at the same time, "copyAlone" is for when none is switched on. Nil from an older worker.
     var versions: [String: [CompanionOutcome]]? = nil
 }
 
@@ -127,8 +130,8 @@ enum SpeakerFallback {
     }
 }
 
-/// Settings, Audio: "Lossless copies from Dolby TrueHD" (#812, D-644). A TrueHD track can hold its own 5.1 and stereo beside the
-/// 7.1; this says which of them get lossless copies. A file's own choice in Edit Options wins over the setting, and the setting wins
+/// Settings, Audio: "Copies of the versions inside Dolby and DTS tracks" (#812, D-644, D-648). Some tracks hold their own 5.1 or
+/// stereo beside the full sound; this says which of them get copies. The saved key and words date from when only TrueHD did. A file's own choice in Edit Options wins over the setting, and the setting wins
 /// over this default (D-518). Stored as "fullest", "ask", or "choose:" followed by the ticked names; the names are the worker's own.
 enum TrueHDVersions {
     /// The UserDefaults key the setting is saved under.
@@ -140,7 +143,7 @@ enum TrueHDVersions {
     /// Every version that can be ticked, in the order shown.
     static let names = ["fullest", "5.1", "stereo"]
     /// The setting's title.
-    static let title = "Lossless copies from Dolby TrueHD"
+    static let title = "Copies of the versions inside Dolby and DTS tracks"
 
     /// The words beside a tick.
     static func words(_ name: String) -> String {
@@ -288,7 +291,7 @@ enum CompanionRows {
     static func addWords(_ add: CompanionAdd) -> String {
         guard let version = add.version else { return "\(add.codec.uppercased()) \(layoutWords(add.layout))" }
         // A stored version is named as the track's own, so it is not mistaken for a mix made by the app.
-        return "\(add.codec.uppercased()) \(version) (own version)"
+        return "\(add.codec == "ac3" ? "Dolby Digital" : add.codec.uppercased()) \(version) (own version)"
     }
 
     /// Whether a reason only says the track is covered already, so that nothing needs explaining.
@@ -309,17 +312,25 @@ enum CompanionRows {
     ///   - fallback: the stored speaker-fallback setting, which picks the ALAC list.
     /// - Returns: one outcome per source track (sorted by track number), or nil when there are no plans or neither companion is wanted.
     static func outcomes(_ plans: CompanionContainerPlans?, wantALAC: Bool, wantFLAC: Bool,
-                         fallback: String, versions: [String] = [TrueHDVersions.standard]) -> [CompanionOutcome]? {
-        // No plans, or neither companion switched on: nothing to report.
-        guard let plans, wantALAC || wantFLAC else { return nil }
+                         fallback: String, versions: [String] = [TrueHDVersions.standard], copies: Bool = true) -> [CompanionOutcome]? {
+        guard let plans else { return nil }
+        // The exact Dolby Digital copy needs the 5.1 tick but no lossless switch (D-648). `copies` false leaves it out, for
+        // a question about ALAC or FLAC alone.
+        let exact = copies && versions.contains("5.1") ? plans.versions?[wantALAC || wantFLAC ? "copy" : "copyAlone"] ?? [] : []
+        // Neither companion switched on and no exact copy: nothing to report.
+        guard wantALAC || wantFLAC || !exact.isEmpty else { return nil }
         // The lists to merge: the ALAC list chosen by the fallback (empty if the setting has none) and/or the FLAC list.
         var lists = (wantALAC ? [plans.alac[fallback] ?? []] : []) + (wantFLAC ? [plans.flac] : [])
         // Without the fullest version ticked, a TrueHD track gets no full copy (#812).
         if !versions.contains(TrueHDVersions.standard) {
             lists = lists.map { list in
-                list.map { $0.truehd == true ? CompanionOutcome(track: $0.track, source: $0.source, adds: [], skipped: [], truehd: true) : $0 }
+                list.map { outcome in
+                    outcome.truehd == true && !(outcome.fullAs.map(versions.contains) ?? false)
+                        ? CompanionOutcome(track: outcome.track, source: outcome.source, adds: [], skipped: [], truehd: true) : outcome
+                }
             }
         }
+        if !exact.isEmpty { lists.append(exact) }
         // The ticked versions: only their own copies and the reasons one of them cannot be made.
         for codec in (wantALAC ? ["alac"] : []) + (wantFLAC ? ["flac"] : []) {
             lists.append((plans.versions?[codec] ?? []).filter { $0.truehd == true }.map { outcome in
@@ -381,8 +392,10 @@ enum CompanionRows {
         var parts: [String] = []
         // Some tracks get a companion.
         if !made.isEmpty {
+            // An exact Dolby Digital copy is not lossless sound, so the list is not called that.
+            let word = made.flatMap(\.adds).allSatisfy { $0.codec == "alac" || $0.codec == "flac" } ? "Lossless" : "Added"
             // "Lossless: " then, for each such track, "track N -> codecs" joined with commas; the codecs are joined with " + ".
-            parts.append("Lossless: " + made.map { outcome in
+            parts.append("\(word): " + made.map { outcome in
                 "track \(outcome.track) → " + outcome.adds.map(addWords).joined(separator: " + ")
             }.joined(separator: ", "))
         }
@@ -448,6 +461,7 @@ enum CompanionRows {
         // Sum every added track's upper bound (the start value is typed as Int64 so the sum is too).
         let total = (outcomes ?? []).flatMap(\.adds).reduce(Int64(0)) { $0 + $1.upToBytes }
         // Nothing added: no sentence. Otherwise the total, worded like one size.
-        return total == 0 ? nil : "Together the lossless copies add \(sizeWords(total))."
+        let lossless = (outcomes ?? []).flatMap(\.adds).allSatisfy { $0.codec == "alac" || $0.codec == "flac" }
+        return total == 0 ? nil : "Together the \(lossless ? "lossless copies add" : "copies add") \(sizeWords(total))."
     }
 }

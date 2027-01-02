@@ -133,7 +133,7 @@ struct QueueOptions {
         "hdrAddScope": "Add Dolby Vision to", "reencodeByStream": "Sound re-encodes", "programmes": "Channels",
         "pictureShape": "Picture shape", "stereoscopic": "Stereoscopic", "speakerFallback": "Speaker fallback",
         "dvdSubtitlesMP4": "DVD subtitles in MP4", "deepPCM": "Large uncompressed sound", "downmixStyle": "Surround folded into fewer speakers",
-        "truehdVersions": "Lossless copies from Dolby TrueHD"
+        "truehdVersions": "Copies of the versions inside Dolby and DTS tracks"
     ]
 
     /// The options tied to one file's own tracks or channels, which "Use for Other Files" never copies (D-532): another file has other tracks.
