@@ -646,3 +646,4 @@ machine-detectable:
 | [D-645](645-a-downmix-uses-the-tracks-own-version-unless-it-is-quieter-or-lacks-surround-encoding.md) | 2027-01-02 | A downmix uses the TrueHD track's own version unless it is quieter or lacks Dolby Surround encoding | in force |
 | [D-646](646-for-hevc-video-and-sequence-sets-keep-the-stricter-rule.md) | 2027-01-02 | For HEVC video and sequence sets, keep the stricter rule (supersedes D-643 in part) | in force |
 | [D-647](647-the-next-test-build-includes-multi-layout-dolby-and-dts-handling.md) | 2027-01-02 | The next test builds include the new handling of TrueHD and other Dolby and DTS tracks with several channel layouts | in force |
+| [D-648](648-a-ticked-5-1-makes-an-exact-dolby-digital-copy-from-dolby-digital-plus.md) | 2027-01-02 | A ticked 5.1 makes an exact Dolby Digital copy of the 5.1 inside a Dolby Digital Plus 7.1 track | in force |

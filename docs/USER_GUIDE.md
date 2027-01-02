@@ -164,23 +164,28 @@ The setting **When ALAC cannot hold the speakers** is in **Settings**, under **A
 
 Before anything runs, the file's line in the list says what each lossless track will get, for example **Lossless: track 2 → FLAC 7.1 + ALAC 7.1 wide**, or **No lossless copy for track 2 (see Edit Options)**. **Edit Options…**, under **Lossless copies**, lists each track with what it gets and the most the copy can take (for example "up to 4.1 GB"), and the reason for anything that is skipped. The app only shows what the worker planned; it does not work this out itself. Sound with other eight-channel layouts, or more than eight channels, gets a FLAC copy only where FLAC can hold it, and no ALAC copy.
 
-### Dolby TrueHD: the stereo and 5.1 stored inside
+### Dolby and DTS: the other mixes stored inside a track
 
-A Dolby TrueHD track often holds its own stereo and 5.1 mixes beside the 7.1, made when the disc was made. A remux that keeps the track keeps all of them. The app can also copy them out as lossless sound. The setting **Lossless copies from Dolby TrueHD** (**Settings**, **Audio**) chooses:
+A Dolby TrueHD track often holds its own stereo and 5.1 mixes beside the 7.1, made when the disc was made. A remux that keeps the track keeps all of them. The app can also copy them out as lossless sound. Two other kinds of track hold a 5.1 inside a 7.1:
+
+- **DTS-HD Master Audio 7.1**: the 5.1 is copied out as lossless sound, like TrueHD.
+- **Dolby Digital Plus 7.1**: the 5.1 is ordinary Dolby Digital. Ticking 5.1 copies it out exactly as it is, as a Dolby Digital track; nothing is re-encoded. No such copy is made where the file already has a Dolby Digital 5.1, or a lossless 5.1 copy, for that language and role.
+
+The setting **Copies of the versions inside Dolby and DTS tracks** (**Settings**, **Audio**) chooses:
 
 - **Fullest only (Recommended)**, the default: lossless copies come from the widest version, as before.
 - **Versions I choose**: tick any of the fullest version, 5.1 and stereo.
 - **Ask for each file**: a question appears before each file that has versions.
 
-**Edit Options…** can make the same choice for one file, which wins over the setting. Only versions the file really has are offered. Each copy is checked sample for sample against its own version, and its name says which it is, for example **English · ALAC Stereo · TrueHD track's own stereo, no Atmos**. Atmos sound objects cannot be copied this way. The free-space check counts every copy. Where there are several TrueHD tracks for one language and role, the copies come from the one with the most speakers.
+**Edit Options…** can make the same choice for one file, which wins over the setting. Only versions the file really has are offered. Each copy is checked sample for sample against its own version, and its name says which it is, for example **English · ALAC Stereo · TrueHD track's own stereo, no Atmos**. Atmos and DTS:X sound objects cannot be copied this way. The free-space check counts every copy. Where there are several TrueHD tracks for one language and role, the copies come from the one with the most speakers.
 
-**When sound is mixed down.** When the app has to mix TrueHD down to 5.1 or stereo (because the chosen format cannot hold all the speakers, or to match another clip in a join), it uses the track's own 5.1 or stereo unless that is the worse choice:
+**When sound is mixed down.** When the app has to mix one of these tracks down to 5.1 or stereo (because the chosen format cannot hold all the speakers, or to match another clip in a join), it uses the track's own 5.1, or TrueHD's own stereo, unless that is the worse choice:
 
 - if it is more than 1 LU (a unit of loudness) quieter than the mix the app would make, the app makes its own;
 - for stereo, if the surround setting asks for Dolby Surround and the stored stereo does not say it has it, the app makes its own;
 - if it cannot be compared or decoded, the app makes its own.
 
-In a join, every TrueHD clip of a track is treated the same way, so the level does not jump between clips, and a film marked Surround EX always gets the app's own mix. The Run Log says which was used and why. Measuring adds some minutes to a long film. Jobs already waiting in the queue are mixed as before.
+In a join, every clip of such a track is treated the same way, so the level does not jump between clips, and a film marked Surround EX always gets the app's own mix. The Run Log says which was used and why. Measuring adds some minutes to a long film. Jobs already waiting in the queue are mixed as before.
 
 ### Surround sound folded into fewer speakers
 
