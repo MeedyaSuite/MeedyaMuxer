@@ -1507,17 +1507,17 @@ def copied_stream_hash(path, index):
 # cuts that much off the END of the track while the data is all there, so two sides that hold the same samples hashed
 # differently. Nothing is loosened: all stored samples are compared, none are skipped.
 def decoded_pcm_hash(path, index, codec='pcm_s32le', audio_filter=None, decoder=None, ignore_editlist=False,
-                     version_layout=None):
+                     version_layout=None, version_codec='truehd'):
     # An optional audio filter to apply before hashing, as FFmpeg arguments.
     filters = ('-af', audio_filter) if audio_filter else ()
     # An optional decoder to force for this stream, as FFmpeg arguments.
     decoder_option = (f'-c:{index}', decoder) if decoder else ()
     # Read every stored sample of an MP4 or MOV, not the play-time list (see the note above the function).
     decoder_option += ('-ignore_editlist', '1') if ignore_editlist else ()
-    # A version stored inside a TrueHD track: ask the decoder for it, and refuse any silent conversion, which would
+    # A version stored inside a Dolby or DTS track: ask for it, and refuse any silent conversion, which would
     # otherwise hide a track whose speakers change part-way.
     if version_layout:
-        decoder_option += (*stored_versions.guard_input(), *stored_versions.input_options(index, version_layout))
+        decoder_option += (*stored_versions.guard_input(), *stored_versions.input_options(index, version_layout, version_codec))
         filters = ('-af', stored_versions.guard_filter(version_layout, audio_filter))
     # Decode the track to raw PCM audio in the chosen sample format (default 32-bit signed little endian), and let
     # FFmpeg's hash muxer print a SHA-256 of that sound.
@@ -3627,10 +3627,10 @@ def stage_apple_alac(source, stream, target, stage):
     encoded = stage / f'alac-{stream["index"]}{target.get("version") or ""}.m4a'
     # An optional audio filter from the target.
     filters = ('-af', target['filter']) if target['filter'] else ()
-    # A stored TrueHD version is asked for before the input, and guarded against silent conversion.
+    # A stored version is asked for before the input, and guarded against silent conversion.
     asked = ()
     if target.get('version_layout'):
-        asked = (*stored_versions.guard_input(), *stored_versions.input_options(stream['index'], target['version_layout']))
+        asked = (*stored_versions.guard_input(), *stored_versions.input_options(stream['index'], target['version_layout'], stream['codec_name']))
         filters = ('-af', stored_versions.guard_filter(target['version_layout'], target['filter'] or None))
     # Decode the track to 32-bit PCM in the CAF file.
     run(tool('ffmpeg'), '-v', 'error', '-xerror', '-nostdin', *asked, '-i', str(source),
@@ -8542,12 +8542,14 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
             targets[len(planned)] = target
             # Add the companion to the plan; replacing is true only for AAC replacement.
             planned.append((stream, codec, codec == 'aac' and action == 'replace'))
-        # Copies of the versions stored inside this TrueHD track, after its other copies.
+        # Copies of the versions stored inside this track, after its other copies.
         for codec in ('flac', 'alac'):
             for name in lossless_versions.get((stream_index, codec), ()):
-                facts = (stored_versions_of(source, stream) if stream.get('codec_name') == 'truehd' else {}).get(name)
+                facts = stored_versions_of(source, stream).get(name)
                 if facts is None:
                     raise ValueError(f'Track {stream_index + 1} has no {name} version inside it.')
+                if stream.get('codec_name') == 'dts' and not stored_version_complete(source, stream):
+                    raise ValueError(f'Track {stream_index + 1}’s own 5.1 leaves out its back speakers.')
                 if holds_auro(stream):
                     raise ValueError(f'Track {stream_index + 1} holds Auro-3D sound, which a copy of one of its versions would lose.')
                 part = version_track(stream, name, facts)
@@ -9111,7 +9113,7 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
             if target.get('version') and index not in apple_inputs:
                 stream = planned[index][0]
                 version_inputs[index] = command.count('-i')
-                command.extend((*stored_versions.input_options(stream['index'], target['version_layout']),
+                command.extend((*stored_versions.input_options(stream['index'], target['version_layout'], stream['codec_name']),
                                 '-i', str(source)))
         # If a chapter list is to be written as a file.
         if listed_chapters is not None and iamf_in_movie is None:
@@ -10622,7 +10624,8 @@ def _remux(source, destination, report, aac_actions=None, alac_tracks=None, appr
                 # The decoded sound of the source (through the same filter) and of the output must hash the same.
                 if (not output_hash.get(written['index']) or
                         decoded_pcm_hash(source, donor_index, pcm_codec, target['filter'],
-                                         version_layout=target.get('version_layout')) !=
+                                         version_layout=target.get('version_layout'),
+                                         version_codec=original.get('codec_name', 'truehd')) !=
                         decoded_pcm_hash(partial, written['index'], pcm_codec,
                                          decoder='alac_at' if index in apple_inputs else None,
                                          ignore_editlist=Path(partial).suffix.lower() in QUICKTIME_EXTENSIONS)):
@@ -15758,7 +15761,7 @@ def size_words(count):
 OWN_VERSION_NOTE = 'The disc’s own version is used when it is not quieter.'
 
 
-# An ordinary mix down of a TrueHD track takes the track's own stored 5.1 or stereo unless that is the worse choice (D-645):
+# An ordinary mix down of a TrueHD, DTS-HD MA or Dolby Digital Plus track takes the track's own stored 5.1 or stereo unless that is the worse choice (D-645):
 # quieter than the mix made here, or (for stereo, with the surround choice) not stating Dolby Surround. A version that
 # cannot be judged is not used. Input: the source, its probe, the planned streams, the targets (changed in place) and
 # `report`. Only the mix is replaced; layout, rate and depth stay as approved, and the copy is checked as a version copy.
@@ -15768,13 +15771,15 @@ def use_own_version(source, before, planned, targets, report):
     twice = set()
     for index, (stream, codec, _) in enumerate(planned):
         target = targets.get(index)
-        if (not codec or not target or stream.get('codec_name') != 'truehd' or target.get('version')
+        if (not codec or not target or target.get('version')
                 or target.get('matrix') or target['channels'] >= (stream.get('channels') or 0)):
             continue
-        name = next((name for name, (_, count) in stored_versions.VERSIONS.items() if count == target['channels']), None)
+        name = next((name for name in stored_versions.names_for(stream)
+                     if stored_versions.VERSIONS[name][1] == target['channels']), None)
         facts = stored_versions_of(source, stream).get(name) if name else None
         if facts is None:
             continue
+        kind = stream.get('codec_name', 'truehd')
         # The stored 5.1 uses side speakers; an encoder that wants the other name only needs them relabelled.
         relabel = None
         if target['layout'] != facts['layout']:
@@ -15785,12 +15790,16 @@ def use_own_version(source, before, planned, targets, report):
         stored = own = None
         if stored_versions.needs_measuring(name, style, facts['matrix']):
             report(f'Track {stream["index"] + 1}: comparing the disc’s own {name} with a mix made here…')
-            stored = stored_versions.loudness(tool('ffmpeg'), source, stream['index'], seconds, layout=facts['layout'])
+            stored = stored_versions.loudness(tool('ffmpeg'), source, stream['index'], seconds, layout=facts['layout'],
+                                              codec=kind)
             own = stored_versions.loudness(tool('ffmpeg'), source, stream['index'], seconds,
                                            audio_filter=target['filter'] or None)
         use, why = stored_versions.choose(name, style, facts['matrix'], stored, own)
         # A lossy copy cannot be compared sample by sample, so the whole version is decoded once with the guard.
-        if use and codec not in ('alac', 'flac') and not stored_version_decodes(source, stream['index'], facts['layout']):
+        if use and kind == 'dts' and not stored_version_complete(source, stream):
+            use, why = False, f'the stored {name} leaves out the back speakers'
+        if use and codec not in ('alac', 'flac') and not stored_version_decodes(source, stream['index'], facts['layout'],
+                                                                              kind):
             use, why = False, f'the stored {name} could not be decoded from start to end'
         if not use:
             report(f'Track {stream["index"] + 1}: made our own {name} mix, because {why}.')
@@ -15811,11 +15820,12 @@ def use_own_version(source, before, planned, targets, report):
         targets.update(moved)
 
 
-def stored_version_decodes(source, index, layout):
+def stored_version_decodes(source, index, layout, codec='truehd', decode=()):
+    floating = codec == 'eac3'
     done = subprocess.run([tool('ffmpeg'), '-v', 'error', '-nostdin', *stored_versions.guard_input(),
-                           *stored_versions.input_options(index, layout), '-i', str(source), '-map', f'0:{index}',
-                           '-af', stored_versions.guard_filter(layout),
-                           '-c:a', 'pcm_s32le', '-f', 'null', '-'], capture_output=True)
+                           *stored_versions.input_options(index, layout, codec), *decode, '-i', str(source),
+                           '-map', f'0:{index}', '-af', stored_versions.guard_filter(layout, floating=floating),
+                           '-c:a', 'pcm_f32le' if floating else 'pcm_s32le', '-f', 'null', '-'], capture_output=True)
     return done.returncode == 0
 
 
@@ -23998,13 +24008,14 @@ WIDE_TITLE_NOTE = '(side surrounds play from the front on Apple players)'
 # Builds the name of an ALAC or FLAC companion of a 7.1 track, or None for other companions (D-109).
 # Input: source (track dict), codec ("alac" or "flac"), target (dict with channels and layout), extended_language (optional language text). Output: title string or None. No side effects.
 def companion_title(source, codec, target, extended_language=None):
-    # A copy of a version stored inside a TrueHD track says which one (#812).
+    # A copy of a version stored inside a Dolby or DTS track says which one (#812).
     if codec in {'alac', 'flac', 'aac'} and target.get('version'):
         language, roles = audio_language_and_role(source)
         shown = '5.1' if target['version'] == '5.1' else 'Stereo'
-        own = f"TrueHD track's own {'5.1' if target['version'] == '5.1' else 'stereo'}"
-        if is_spatial_audio(source) and spatial_bed_name(source) == 'Atmos':
-            own += ', no Atmos'
+        kind = {'dts': 'DTS-HD MA', 'eac3': 'Dolby Digital Plus'}.get(source.get('codec_name'), 'TrueHD')
+        own = f"{kind} track's own {'5.1' if target['version'] == '5.1' else 'stereo'}"
+        if is_spatial_audio(source) and (bed := spatial_bed_name(source)):
+            own += f', no {bed}'
         parts = [language_display_name(extended_language or user_tags(source).get('language_ietf') or language),
                  f'{codec.upper()} {shown}', own]
         if target.get('version_matrix') in stored_versions.SURROUND_MARKS:
@@ -24331,11 +24342,12 @@ def plan_lossless_companions(movie, wanted, extension, speaker_fallback, report,
     flac |= extra
     # The versions inside TrueHD tracks (#812, D-644): one source for each language and role, its widest TrueHD track.
     wanted_versions = [name for name in stored_versions.VERSIONS if name in versions]
+    ticked_widths = {stored_versions.VERSIONS[name][1] for name in wanted_versions}
     version_sources = set()
     if wanted_versions:
         groups = {}
         for index in sorted(plans):
-            if by_index[index].get('codec_name') == 'truehd':
+            if by_index[index].get('codec_name') == 'truehd' or stored_versions.names_for(by_index[index]):
                 groups.setdefault(group_key(by_index[index]), []).append(by_index[index])
         for tracks in groups.values():
             # The source the person chose for ALAC stands, when it is one of these.
@@ -24345,8 +24357,9 @@ def plan_lossless_companions(movie, wanted, extension, speaker_fallback, report,
     for index, (targets, skipped, _) in sorted(plans.items()):
         # The source track dict for this index.
         track = by_index[index]
-        # With the fullest version not ticked, a TrueHD track gets no full copy.
-        if 'fullest' not in versions and track.get('codec_name') == 'truehd':
+        # With the fullest version not ticked, a track that can hold versions gets no full copy, unless the track itself is as
+        # wide as a ticked version: then its full copy is that version.
+        if 'fullest' not in versions and holds_versions(track) and track.get('channels') not in ticked_widths:
             targets, skipped = {}, []
         # What is added and what is skipped (copy of the skip list).
         adds, kept = [], list(skipped)
@@ -24372,8 +24385,8 @@ def plan_lossless_companions(movie, wanted, extension, speaker_fallback, report,
                          'encoder': companion_encoder(codec, target), 'upToBytes': companion_upper_bytes(
                              track, target, movie), 'changes': list(target['changes'])})
             # Said before the job, on screen only; the approved change stays as it is (D-645).
-            if (track.get('codec_name') == 'truehd' and target['channels'] < (track.get('channels') or 0)
-                    and target['channels'] in {count for _, count in stored_versions.VERSIONS.values()}):
+            if (target['channels'] < (track.get('channels') or 0)
+                    and target['channels'] in {stored_versions.VERSIONS[n][1] for n in stored_versions.names_for(track)}):
                 adds[-1]['changes'].append(OWN_VERSION_NOTE)
             # Remember the target for the run.
             result['targets'][(index, codec)] = target
@@ -24384,8 +24397,12 @@ def plan_lossless_companions(movie, wanted, extension, speaker_fallback, report,
         # Add the outcome for this track.
         result['outcomes'].append({'track': index + 1, 'source': lossless_source_name(track), 'adds': adds,
                                    'skipped': [{'codec': codec, 'reason': reason} for codec, reason in kept],
-                                   # The app drops a TrueHD track's full copy when only its versions are ticked (#812).
-                                   **({'truehd': True} if track.get('codec_name') == 'truehd' else {})})
+                                   # The app drops such a track's full copy when only its versions are ticked, unless the track
+                                   # is itself as wide as one of them (`fullAs`) (#812).
+                                   **({'truehd': True} if holds_versions(track) else {}),
+                                   **({'fullAs': same} if holds_versions(track) and (same := next(
+                                       (n for n, (_, count) in stored_versions.VERSIONS.items()
+                                        if count == track.get('channels')), None)) else {})})
     # Keep only the ALAC tracks that really got a target.
     result['alac'] = {index for index in alac if (index, 'alac') in result['targets']}
     # Same for FLAC.
@@ -24408,19 +24425,37 @@ def plan_lossless_companions(movie, wanted, extension, speaker_fallback, report,
     return result
 
 
-# The versions a TrueHD track really holds, read once for a file that has not changed.
+# Whether a track is of a kind whose versions the "Lossless copies" ticks apply to: TrueHD and DTS-HD Master Audio. Dolby
+# Digital Plus is not one: its stored 5.1 is lossy, so no lossless copy is ever made from it.
+def holds_versions(track):
+    codec = track.get('codec_name')
+    return codec == 'truehd' or codec == 'dts' and str(track.get('profile') or '').startswith('DTS-HD MA')
+
+
+# The versions a track really holds, read once for a file that has not changed.
 @lru_cache(maxsize=256)
-def _cached_stored_versions(path, stamp, index, channels):
-    return stored_versions.read_versions(tool('ffmpeg'), path, index, channels)
+def _cached_stored_versions(path, stamp, index, channels, codec, profile):
+    return stored_versions.read_versions(tool('ffmpeg'), path, index, channels, codec, profile)
+
+
+@lru_cache(maxsize=256)
+def _cached_version_complete(path, stamp, index):
+    return stored_versions.complete(tool('ffmpeg'), path, index)
+
+
+def stored_version_complete(path, track):
+    """Whether a DTS track's own 5.1 keeps its back speakers' sound (reads the whole track, once)."""
+    return _cached_version_complete(str(path), os.stat(path).st_mtime_ns, track['index'])
 
 
 def stored_versions_of(path, track):
-    """{'5.1' or 'stereo': facts} for the versions inside this TrueHD track; empty when the file cannot be read."""
+    """{'5.1' or 'stereo': facts} for the versions inside this track; empty when it has none or cannot be read."""
     try:
         stamp = os.stat(path).st_mtime_ns
     except (OSError, TypeError, ValueError):
         return {}
-    return _cached_stored_versions(str(path), stamp, track['index'], track.get('channels') or 0)
+    return _cached_stored_versions(str(path), stamp, track['index'], track.get('channels') or 0,
+                                   str(track.get('codec_name') or 'truehd'), str(track.get('profile') or ''))
 
 
 def version_track(track, name, facts):
@@ -24433,7 +24468,7 @@ def version_target(target, name, facts):
     return dict(target, version=name, version_layout=facts['layout'], version_matrix=facts['matrix'])
 
 
-# Plan one TrueHD track's ticked versions, adding to that track's outcome and to result's targets and versions.
+# Plan one track's ticked versions, adding to that track's outcome and to result's targets and versions.
 def plan_version_companions(movie, track, wanted, names, extension, speaker_fallback, layouts, languages, adds, kept,
                             result):
     index = track['index']
@@ -31322,8 +31357,8 @@ def speaker_note(track, target, mode, matrix=None):
     if old < new:
         return ', upmixed'
     # The stored version may take the place of the fold described here (D-645).
-    own = (' (the disc’s own version is used when it is not quieter)' if track.get('codec_name') == 'truehd'
-           and new in {count for _, count in stored_versions.VERSIONS.values()} else '')
+    own = (' (the disc’s own version is used when it is not quieter)'
+           if new in {stored_versions.VERSIONS[n][1] for n in stored_versions.names_for(track)} else '')
     kind = join_fold_kind(track, target, mode)
     if kind == 'surround':
         return ', downmixed with the surround hidden in the mix (Dolby Surround / Pro Logic II)' + own
@@ -32517,14 +32552,15 @@ def join_use_own_versions(sources, movies, plans, reference_path, speakers):
     outputs = {}
     for clip, plan in enumerate(plans):
         for number, (track, target) in enumerate(plan):
-            if track.get('codec_name') != 'truehd' or (target.get('channels') or 0) >= (track.get('channels') or 0):
+            if not stored_versions.names_for(track) or (target.get('channels') or 0) >= (track.get('channels') or 0):
                 continue
             group = next((n for n, peers in enumerate(groups) if peers[clip]['index'] == track['index']), (clip, number))
             outputs.setdefault(group, []).append((clip, number, track, target))
     for parts in outputs.values():
         chosen = []
         for clip, number, track, target in parts:
-            name = next((name for name, (_, count) in stored_versions.VERSIONS.items() if count == target['channels']), None)
+            name = next((name for name in stored_versions.names_for(track)
+                         if stored_versions.VERSIONS[name][1] == target['channels']), None)
             facts = stored_versions_of(sources[clip], track).get(name) if name else None
             if facts is None:
                 break
@@ -32534,6 +32570,9 @@ def join_use_own_versions(sources, movies, plans, reference_path, speakers):
                     break
                 relabel = plain_copy.layout_alias_filter(facts['layout'], facts['channels'])[0]
             say = f'{sources[clip].name}, audio track {track["index"] + 1}'
+            kind = track.get('codec_name', 'truehd')
+            # Both sides of the comparison are decoded as the join decodes them.
+            decode = tuple(full_range_decode_options([track]))
             reference = target.get('reference_path', reference_path)
             stored = own = None
             if target['channels'] != 2 and join_track_settings(reference, target).get('dsurex_mode') == 2:
@@ -32543,11 +32582,13 @@ def join_use_own_versions(sources, movies, plans, reference_path, speakers):
                     progress(f'{say}: comparing the disc’s own {name} with a mix made here…')
                     seconds = float((movies[clip].get('format') or {}).get('duration') or 0)
                     stored = stored_versions.loudness(tool('ffmpeg'), sources[clip], track['index'], seconds,
-                                                      layout=facts['layout'])
+                                                      layout=facts['layout'], codec=kind, decode=decode)
                     own = stored_versions.loudness(tool('ffmpeg'), sources[clip], track['index'], seconds,
-                                                   audio_filter=speaker_filter(track, target, speakers))
+                                                   audio_filter=speaker_filter(track, target, speakers), decode=decode)
                 use, why = stored_versions.choose(name, style, facts['matrix'], stored, own)
-            if use and not stored_version_decodes(sources[clip], track['index'], facts['layout']):
+            if use and kind == 'dts' and not stored_version_complete(sources[clip], track):
+                use, why = False, f'the stored {name} leaves out the back speakers'
+            if use and not stored_version_decodes(sources[clip], track['index'], facts['layout'], kind, decode):
                 use, why = False, f'the stored {name} could not be decoded from start to end'
             if not use:
                 progress(f'{say}: made our own {name} mix, because {why}.'
@@ -32847,8 +32888,8 @@ def convert_join_audio(source, movie, conversions, reference_path, folder, speak
     # Output MKV.
     output = folder / f'{source.stem}.mkv'
     # Start the command: quiet, never overwrite, full-range Dolby decode for converted tracks, then the input.
-    # A stored TrueHD version is asked of the decoder before the input (D-645).
-    asked = {track['index']: stored_versions.input_options(track['index'], target['version_layout'])
+    # A stored version is asked for before the input (D-645).
+    asked = {track['index']: stored_versions.input_options(track['index'], target['version_layout'], track['codec_name'])
              for track, target in conversions if target.get('version_layout')}
     command = [tool('ffmpeg'), '-v', 'error', '-nostdin', '-n',
                *full_range_decode_options([track for track, _ in conversions]),

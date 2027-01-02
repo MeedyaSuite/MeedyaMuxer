@@ -122,6 +122,108 @@ class BackSpeakerTests(unittest.TestCase):
                 self.assertEqual(sv.complete(helper.tool('ffmpeg'), path, 0), expected, name)
 
 
+FIVE = {'5.1': {'layout': '5.1(side)', 'channels': 6, 'matrix': None}}
+
+
+def audio(index, codec, channels, layout, profile='', **more):
+    return dict({'index': index, 'codec_type': 'audio', 'codec_name': codec, 'channels': channels,
+                 'channel_layout': layout, 'profile': profile, 'sample_rate': '48000', 'bits_per_raw_sample': '24',
+                 'tags': {'language': 'eng'}, 'disposition': {}, 'duration': '100'}, **more)
+
+
+class PlanTests(unittest.TestCase):
+    def plan(self, tracks, versions, wanted=('alac',), facts=FIVE):
+        movie = {'streams': list(tracks), 'format': {'filename': '/films/example.mkv', 'duration': '100', 'tags': {}}}
+        with mock.patch.object(helper, 'stored_versions_of', return_value=facts):
+            return helper.plan_lossless_companions(movie, set(wanted), '.mkv', helper.DEFAULT_SPEAKER_FALLBACK,
+                                                   lambda text: None, choose=True, versions=versions)
+
+    def titles(self, plan):
+        return [item['title'] for outcome in plan['outcomes'] for item in outcome['adds']]
+
+    def test_a_dts_hd_master_audio_five_one_is_copied_and_named(self):
+        plan = self.plan([audio(0, 'dts', 8, '7.1', 'DTS-HD MA')], ('5.1',))
+        self.assertEqual(plan['versions'], {(0, 'alac'): ['5.1']})
+        self.assertEqual(self.titles(plan), ["English · ALAC 5.1 · DTS-HD MA track's own 5.1"])
+        objects = self.plan([audio(0, 'dts', 8, '7.1', 'DTS-HD MA + DTS:X')], ('5.1',))
+        self.assertEqual(self.titles(objects), ["English · ALAC 5.1 · DTS-HD MA track's own 5.1, no DTS:X"])
+
+    def test_truehd_and_dts_in_one_role_give_one_source(self):
+        plan = self.plan([audio(0, 'dts', 8, '7.1', 'DTS-HD MA'), audio(1, 'truehd', 8, '7.1')], ('5.1',))
+        self.assertEqual(plan['versions'], {(1, 'alac'): ['5.1']})
+
+    def test_dolby_digital_plus_is_never_copied_to_a_lossless_format(self):
+        plan = self.plan([audio(0, 'eac3', 8, '7.1')], ('fullest', '5.1'), wanted=('alac', 'flac'))
+        self.assertEqual((plan['targets'], plan['versions'], plan['outcomes']), ({}, {}, []))
+
+    def test_a_track_as_wide_as_the_tick_keeps_its_full_copy(self):
+        for codec, profile in (('dts', 'DTS-HD MA'), ('truehd', '')):
+            plan = self.plan([audio(0, codec, 6, '5.1(side)', profile)], ('5.1',), facts={})
+            self.assertEqual(list(plan['targets']), [(0, 'alac')], codec)
+            self.assertEqual(plan['outcomes'][0]['fullAs'], '5.1')
+        narrower = self.plan([audio(0, 'dts', 8, '7.1', 'DTS-HD MA')], ('stereo',), facts=FIVE)
+        self.assertEqual(narrower['targets'], {})
+
+
+class MixDownTests(unittest.TestCase):
+    """A Dolby Digital Plus 7.1 mixed down takes its stored 5.1 (D-645)."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.folder = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(cls.folder.cleanup)
+        cls.root = Path(cls.folder.name)
+        sound = cls.root / 'seven.mka'
+        eac3_fixture.make(sound)
+        cls.source = cls.root / 'source.mkv'
+        ffmpeg('-f', 'lavfi', '-i', 'color=size=160x120:rate=25:duration=2', '-i', sound, '-map', '0:v', '-map', '1:a',
+               '-c:v', 'mpeg4', '-c:a', 'copy', cls.source)
+
+    def run_mix(self, name, own):
+        real = helper.selected_aac_encoder()
+        lines = []
+        with mock.patch.object(helper, 'selected_aac_encoder', return_value=(real[0], real[1], {'5.1'})), \
+                mock.patch.object(sv, 'loudness', return_value=-20.0):
+            stream = helper.probe(self.source)['streams'][1]
+            target, reason = helper.companion_parameters(stream, 'aac', {'5.1'})
+            self.assertIsNone(reason)
+            helper.remux(self.source, self.root / name, lines.append, approved_audio_changes={(1, 'aac'): target},
+                         aac_actions={1: 'add'}, own_versions=own)
+        streams = helper.probe(self.root / name)['streams']
+        tags = streams[2]['tags']
+        return streams, tags.get('title') or tags['handler_name'], '\n'.join(lines)
+
+    def test_the_stored_five_one_is_used(self):
+        streams, title, log = self.run_mix('own.mkv', True)
+        self.assertIn('using the disc’s own 5.1', log)
+        self.assertIn("Dolby Digital Plus track's own 5.1", title)
+        self.assertEqual((streams[2]['codec_name'], streams[2]['channels']), ('aac', 6))
+
+    def test_an_old_job_mixes_it_here(self):
+        _, title, log = self.run_mix('old.mkv', False)
+        self.assertNotIn('disc’s own', log)
+        self.assertNotIn('own 5.1', title)
+
+
+class JoinChoiceTests(unittest.TestCase):
+    def test_both_sides_of_the_comparison_are_decoded_as_the_join_decodes(self):
+        source = audio(0, 'eac3', 8, '7.1')
+        target = {'index': 0, 'codec_name': 'aac', 'channels': 6, 'channel_layout': '5.1', 'sample_rate': '48000'}
+        plans = [[(source, dict(target))]]
+        movie = {'streams': [source], 'format': {'duration': '100'}}
+        with mock.patch.object(helper, 'stored_versions_of', return_value=FIVE), \
+                mock.patch.object(helper, 'join_track_settings', return_value={}), \
+                mock.patch.object(helper, 'speaker_filter', return_value='pan=5.1|FL=FL'), \
+                mock.patch.object(helper, 'stored_version_decodes', return_value=True), \
+                mock.patch.object(sv, 'loudness', return_value=-20.0) as measured, mock.patch('sys.stdout'):
+            helper.join_use_own_versions([Path('a.mkv')], [movie], plans, Path('film.mkv'), 'mix')
+        self.assertEqual(plans[0][0][1].get('version'), '5.1')
+        self.assertEqual([call.kwargs['decode'] for call in measured.call_args_list],
+                         [('-drc_scale:0', '0')] * 2)
+        # Only the stored side needs to know the codec: it decides how the version is asked for.
+        self.assertEqual(measured.call_args_list[0].kwargs['codec'], 'eac3')
+
+
 @unittest.skipUnless(os.environ.get('MEEDYA_DTSHD_SAMPLE'), 'set MEEDYA_DTSHD_SAMPLE to a real DTS-HD MA 7.1 file')
 class RealDTSTests(unittest.TestCase):
     def test_a_real_track_holds_a_complete_five_one(self):
